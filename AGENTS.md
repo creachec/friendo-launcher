@@ -27,7 +27,7 @@ Este documento orienta tanto agentes de IA quanto o **CodeRabbit** (`reviews.beh
 ```mermaid
 flowchart LR
   A["1. Tarefa<br/>AgEnFK + Obsidian"] --> B["2. Branch dedicada<br/>feat/ ou fix/"]
-  B --> C["3. Código + testes<br/>verify.ps1 local"]
+  B --> C["3. Código + verify.ps1<br/>+ CodeRabbit CLI local"]
   C --> D["4. Pull Request<br/>para main"]
   D --> E["5. Portão Duplo<br/>CI Windows + CodeRabbit V3"]
   E -->|Achados válidos| F["6. Correção + push<br/>revisão incremental"]
@@ -40,7 +40,9 @@ flowchart LR
 
 1. **Planejar e rastrear:** criar ou retomar o cartão no quadro do projeto (AgEnFK) e a nota consolidada (e ADR para decisões arquiteturais).
 2. **Criar branch a partir de `main`:** usar `feat/<slug>`, `fix/<slug>` ou `chore/<slug>`. Evitar commits diretos na `main` para código de produto.
-3. **Implementar e testar localmente:** rodar `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1` e garantir `tsc`, Vitest, `vite build` e `cargo test` 100% verdes.
+3. **Implementar, testar e pré-revisar localmente:**
+   - Rodar `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1` e garantir `tsc`, Vitest, `vite build` e `cargo test` 100% verdes.
+   - Rodar o **CodeRabbit CLI** localmente antes do push (`coderabbit review --agent --uncommitted --include-untracked` para alterações locais incluindo arquivos novos, ou `coderabbit review --agent --base main` após commitar na branch; no plano Free OSS do repositório há **3 revisões locais por hora**). Corrigir achados válidos já na máquina antes de abrir o PR.
 4. **Abrir Pull Request para `main`:**
    - **Abrir pela conta humana (`gh pr create`):** no plano Free OSS do CodeRabbit, PRs abertos por contas `[bot]` são pulados (`Bot user detected`). Abra o PR sempre como usuário humano (`creachec`).
    - Usar o template `.github/PULL_REQUEST_TEMPLATE.md` (mantendo o marcador `@coderabbitai summary`).
@@ -70,3 +72,12 @@ flowchart LR
 | `@coderabbitai resolve` | Marca como resolvidos os comentários já atendidos |
 | `@coderabbitai configuration` | Mostra a configuração efetiva resolvida (YAML + painel) |
 | `@coderabbitai pause` / `resume` | Pausa ou retoma revisões automáticas neste PR |
+
+## Comandos úteis do CodeRabbit CLI (local, antes do PR)
+
+| Comando | O que faz |
+|---|---|
+| `coderabbit review --agent --uncommitted --include-untracked` | Revisa alterações locais ainda não commitadas, incluindo arquivos novos (saída estruturada para agentes) |
+| `coderabbit review --agent --base main` | Revisa toda a branch atual já commitada comparada com `main` antes de abrir PR |
+| `coderabbit usage` | Mostra a cota restante de revisões incluídas no repositório |
+| `coderabbit auth status` / `coderabbit update` | Confere login ativo ou atualiza o CLI nativo no Windows |
