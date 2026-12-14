@@ -8,7 +8,7 @@ exclude:
   - "**/*.lock"
 ---
 
-Falhe este check se o Pull Request introduzir qualquer um dos itens abaixo em arquivos rastreados pelo Git:
+Sinalize alerta (`warning`) neste check se o Pull Request introduzir qualquer um dos itens abaixo em arquivos rastreados pelo Git:
 
 - Chaves privadas, tokens de sessão, senhas ou chaves de API reais (Tauri signing key, SteamGridDB, IGDB, Twitch, RetroAchievements, Friendo Voice).
 - Caminhos pessoais absolutos de máquina local (como `C:\Users\<usuario>\...`) em código-fonte, configurações ou documentação pública.

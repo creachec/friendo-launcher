@@ -42,19 +42,23 @@ flowchart LR
 2. **Criar branch a partir de `main`:** usar `feat/<slug>`, `fix/<slug>` ou `chore/<slug>`. Evitar commits diretos na `main` para código de produto.
 3. **Implementar e testar localmente:** rodar `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1` e garantir `tsc`, Vitest, `vite build` e `cargo test` 100% verdes.
 4. **Abrir Pull Request para `main`:**
-   - **Abrir pela conta humana (`gh pr create`):** no plano Free OSS do CodeRabbit, PRs abertos por contas `[bot]` são pulados (`Bot user detected`). Abra o PR sempre como usuário humano (`creachec`) para ativar a revisão automática completa.
+   - **Abrir pela conta humana (`gh pr create`):** no plano Free OSS do CodeRabbit, PRs abertos por contas `[bot]` são pulados (`Bot user detected`). Abra o PR sempre como usuário humano (`creachec`).
    - Usar o template `.github/PULL_REQUEST_TEMPLATE.md` (mantendo o marcador `@coderabbitai summary`).
-   - Se o trabalho ainda estiver em rascunho, abrir como **Draft PR** (o CodeRabbit aguarda você marcar como *Ready for review* sem gastar revisão antes da hora).
+   - Se o trabalho ainda estiver em rascunho, abrir como **Draft PR** (economiza a cota de **1 revisão por hora** do plano Free OSS enquanto você ainda está iterando).
+   - Enquanto o repositório tiver menos de **10 estrelas**, o CodeRabbit não dispara sozinho na abertura do PR: comente `@coderabbitai review` pela conta humana quando o PR estiver pronto (a partir de 10 estrelas passa a ser automático).
    - Para pular revisão automática em um PR específico, aplicar a label `wip`.
 5. **Aguardar o Portão Duplo:**
    - **CI (`Typecheck, Tests & Build (Windows)`):** valida compilação, testes e build em `windows-latest`.
    - **CodeRabbit V3:** revisa em `pt-BR` com perfil `assertive`, executa `clippy`, `oxc`, `stylelint`, `psscriptanalyzer`, `actionlint`, `zizmor`, `gitleaks`, `trufflehog`, `osvScanner`, `opengrep`, `markdownlint`, `yamllint` e checa as regras em `.coderabbit/`.
 6. **Loop de correção assistido por IA:**
-   - Ler todos os comentários do CodeRabbit (incluindo os blocos *Prompt for AI Agents* ativados via `agent_fixes: true`).
-   - Corrigir bugs reais, regressões e alertas de segurança em novos commits na mesma branch (o CodeRabbit dispara revisão incremental automaticamente a cada push).
+   - Ler todos os comentários do CodeRabbit (incluindo os blocos *Prompt to fix issue* ativados via `agent_fixes: true`).
+   - Agrupar as correções dos bugs reais, regressões e alertas de segurança em um commit limpo na mesma branch (economiza a cota horária; em revisões automáticas, o `.coderabbit.yaml` pausa após **5 pushes revisados** até você comentar `@coderabbitai resume`).
    - Para falsos positivos, responder diretamente no fio do comentário explicando o motivo técnico.
 7. **Merge limpo:** com CI verde e achados críticos/importantes resolvidos, fazer **Squash and merge** na `main` (o GitHub apaga a branch automaticamente).
-8. **Release (quando publicar nova versão):** a partir da `main` já revisada, atualizar a versão (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src/system/autoUpdater.ts`), publicar a tag `vX.Y.Z`, conferir `Release Windows` + atestações Sigstore, assinar o `.exe` com `tauri signer sign --app-version X.Y.Z`, subir `.sig` + `latest.json` e validar a assinatura contra o manifesto publicado.
+8. **Release (quando publicar nova versão):** a partir da `main` já revisada:
+   - Atualizar a versão nos 4 arquivos (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src/system/autoUpdater.ts`), rodar `scripts/verify.ps1`, fazer **commit e push na `main`** antes de criar a tag (o workflow `Release Windows` faz checkout da tag e lê `package.json` desse commit).
+   - Criar e enviar a tag anotada `vX.Y.Z` (`git tag -a vX.Y.Z -m "..."` e `git push origin vX.Y.Z`) e aguardar `Release Windows` + atestações Sigstore no `.exe` e `.zip`.
+   - Se `TAURI_SIGNING_PRIVATE_KEY` não estiver configurado nos secrets do CI, baixar o `.exe` atestado da release, definir `TAURI_SIGNING_PRIVATE_KEY_PATH` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` via variáveis de ambiente, assinar com o arquivo posicional (`tauri signer sign --app-version X.Y.Z <caminho-do-instalador.exe>`), gerar `latest.json` com a assinatura e URL do instalador, subir `.exe.sig` + `latest.json` na release e validar a assinatura Ed25519 contra a `pubkey` embutida antes de anunciar.
 
 ## Comandos úteis do CodeRabbit nos PRs
 
