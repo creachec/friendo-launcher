@@ -177,7 +177,7 @@ jobs:
           @"
           ## Friendo Launcher $tag
 
-          Primeira release pública para Windows 10/11 (x64), com assistente de configuração inicial, 8 temas completos, interface WebGPU HDR e atualização automática conectada ao GitHub Releases.
+          Release pública para Windows 10/11 (x64) com assistente de configuração inicial, 8 temas completos, interface WebGPU HDR e atualização automática conectada ao GitHub Releases.
 
           ### Downloads
           - **Instalador Windows (NSIS):** ``$exeName``

@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod clipboard;
 pub mod diag;
 pub mod hud_focus;
 pub mod open;

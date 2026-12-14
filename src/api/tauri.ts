@@ -251,9 +251,9 @@ export function createDefaultShellSettings(): ShellSettings {
     raHardcoreOnly: false,
     raUnlockNotifications: true,
     raBarMaximized: false,
-    friendoVoiceApiUrl: "",
-    friendoVoiceGatewayUrl: "",
-    friendoVoiceMediaUrl: "",
+    friendoVoiceApiUrl: "https://150-230-87-223.sslip.io/api/v9",
+    friendoVoiceGatewayUrl: "wss://150-230-87-223.sslip.io/?encoding=json&v=9",
+    friendoVoiceMediaUrl: "https://friendo.137-131-179-91.sslip.io",
     friendoVoiceEmail: "",
     discordRpcEnabled: true,
     notificationsEnabled: true,
@@ -413,6 +413,7 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "export_backup_zip",
   "import_theme_zip",
   "friendo_login",
+  "friendo_connect_from_app",
   "join_voice_channel",
   "create_netplay_room",
   "join_netplay_room",
@@ -598,9 +599,14 @@ export interface PlatformSyncReport {
 }
 
 /** Steam / Xbox / Nintendo playtime and achievements from the Friendo Voice profile. */
-/** Covers for games without art, from public sources (see `fill_missing_art`). */
-export function fillMissingArt(): Promise<number> {
-  return safeInvoke("fill_missing_art", undefined, () => 0);
+/** Covers, heroes, logos and HD widescreen backdrops for games missing artwork. */
+export function fillMissingArt(force = false): Promise<number> {
+  return safeInvoke("fill_missing_art", { force }, () => 0);
+}
+
+/** Prefetches short game music themes in the background after library sync. */
+export function prefetchGameThemes(limit = 10): Promise<number> {
+  return safeInvoke("prefetch_game_themes", { limit }, () => 0);
 }
 
 export interface DriveInfo { root:string; free:number; total:number }
@@ -1366,6 +1372,27 @@ export function saveSettings(settings: ShellSettings): Promise<ShellSettings> {
       presence: settings.presenceMode,
     };
     return { ...memSettings };
+  });
+}
+
+export function detectFriendoVoiceApp(): Promise<boolean> {
+  return safeInvoke("detect_friendo_voice_app", undefined, () => false);
+}
+
+export function friendoConnectFromApp(): Promise<SocialStateResponse> {
+  return safeInvoke("friendo_connect_from_app", undefined, () => {
+    memProfile = { ...memProfile, connectedFriendoVoice: true };
+    return { profile: { ...memProfile }, friends: [...memFriends], voiceCall: { ...memVoiceCall } };
+  });
+}
+
+export function readClipboardText(): Promise<string | null> {
+  return safeInvoke("read_clipboard_text", undefined, async () => {
+    try {
+      return (await navigator.clipboard?.readText?.()) || null;
+    } catch {
+      return null;
+    }
   });
 }
 

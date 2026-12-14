@@ -129,19 +129,31 @@ export function focusRadius(css: string, width: number, height: number, scale: n
   return Math.min(width / 2, height / 2, (parseFloat(css) || 0) * unit);
 }
 
-// Draw a tight contour over the selected control, including the non-console
-// themes. Text stays at the system paper white. Only redraw after movement.
+// Draw a tight contour over the selected control on dark themes.
+// Keep one persistent WebGPU canvas context per device lifetime instead of
+// tearing down and recreating a DXGI HDR swapchain on every D-pad press
+// (which triggers Windows 11 DWM/MPO blackouts in fullscreen WebView2).
 function FocusLight({ device }: {device: GPUDevice}) {
   const id = focusedId.value;
   const ref = useRef<HTMLCanvasElement>(null);
+  const ctxRef = useRef<GPUCanvasContext | null>(null);
   const screen = topScreen.value.key;
+
+  // Release the WebGPU canvas context only when device changes or component unmounts.
+  useEffect(() => {
+    return () => {
+      ctxRef.current?.unconfigure();
+      ctxRef.current = null;
+    };
+  }, [device]);
+
   useLayoutEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    let ctx: GPUCanvasContext | undefined;
     let timer = 0;
     const paint = () => {
       canvas.style.visibility = "hidden";
+      if (document.documentElement.dataset.mode === "light") return;
       const control = activeScreenRoot()?.querySelector<HTMLElement>("[data-focused]");
       if (!control || control.dataset.focusId !== id) return;
       const el = focusVisual(control);
@@ -185,17 +197,24 @@ function FocusLight({ device }: {device: GPUDevice}) {
       swatch.fillStyle = style.getPropertyValue("--focus").trim() || "white";
       swatch.fillRect(0,0,1,1);
       const [r,g,b] = swatch.getImageData(0,0,1,1).data;
-      const peak = document.documentElement.dataset.mode === "light" ? 255 : Math.max(r,g,b,1);
-      canvas.width=w; canvas.height=h;
+      const peak = Math.max(r,g,b,1);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
       const data = new Float32Array([w,h,(radius+edge)*scale,line*scale,r/peak,g/peak,b/peak,1]);
       const buffer = device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
       try {
-        ctx ??= configure(canvas,device,true);
+        ctxRef.current ??= configure(canvas,device,true);
         device.queue.writeBuffer(buffer,0,data);
-        draw(device,ctx,contour,{buffer});
+        draw(device,ctxRef.current,contour,{buffer});
         Object.assign(canvas.style,{left:(rect.left-pad)+"px",top:(rect.top-pad)+"px",
           width:(rect.width+2*pad)+"px",height:(rect.height+2*pad)+"px",visibility:"visible"});
-      } catch { canvas.style.visibility="hidden"; }
+      } catch {
+        canvas.style.visibility="hidden";
+        ctxRef.current?.unconfigure();
+        ctxRef.current = null;
+      }
       finally { buffer.destroy(); }
     };
     const update = () => {
@@ -230,15 +249,16 @@ function FocusLight({ device }: {device: GPUDevice}) {
       window.removeEventListener("resize",update);
       document.removeEventListener("scroll",update,true);
       canvas.style.visibility="hidden";
-      ctx?.unconfigure();
     };
   },[device,id,screen]);
   return <canvas ref={ref} class="hdr-focus" aria-hidden="true" />;
 }
 
-export function HdrInterface({enabled}:{enabled:boolean}) {
+export function HdrInterface({enabled, lightMode = false}:{enabled:boolean; lightMode?:boolean}) {
   const screen = topScreen.value.id;
-  const active = enabled && !["viewer","stream","idle"].includes(screen);
+  // Light themes (e.g. Cristal) stay on crisp SDR UI compositing so Windows 11
+  // extended-HDR scRGB swapchains never wash out light surfaces or drop MPO planes to black.
+  const active = enabled && !lightMode && !["viewer","stream","idle"].includes(screen);
   useEffect(() => {
     const mq = window.matchMedia?.("(dynamic-range: high)");
     let seq = 0;

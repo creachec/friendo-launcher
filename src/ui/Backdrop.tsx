@@ -61,14 +61,16 @@ export interface BackdropProps {
   theme: ResolvedTheme;
   /** Hero art of the focused game (themes with `background.heroArt`). */
   heroUrl?: string | null;
+  /** False on non-game menus (Ajustes, Onboarding, Contas, Mídia...) so game art never bleeds behind them. */
+  allowGameBackdrop?: boolean;
 }
 
-function Wallpaper({ theme, heroUrl, live }: BackdropProps & { live: boolean }) {
+function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropProps & { live: boolean }) {
   const mode = settings.value.wallpaperMode;
   const base = `/themes/${theme.manifest.id}.webp`;
   const [shown, setShown] = useState<string | null>(null);
   const [rotation, setRotation] = useState<string | null>(null);
-  const pool = [...favoriteGames.value, ...recentGames.value];
+  const pool = allowGameBackdrop ? [...favoriteGames.value, ...recentGames.value] : [];
   const cycle = Array.from(new Set([base, ...pool.flatMap(g => {
     const hero = resolveGameArtwork(g,"hero");
     return hero ? [hero] : [];
@@ -76,12 +78,12 @@ function Wallpaper({ theme, heroUrl, live }: BackdropProps & { live: boolean }) 
   const key = cycle.join("\n");
   useEffect(() => {
     setRotation(null);
-    if (!live || mode !== "dynamic" || cycle.length < 2) return;
+    if (!allowGameBackdrop || !live || mode !== "dynamic" || cycle.length < 2) return;
     let i = heroUrl ? 0 : 1;
     const timer = window.setInterval(() => setRotation(cycle[i++ % cycle.length]), 24000);
     return () => window.clearInterval(timer);
-  }, [key, live, mode, heroUrl]);
-  const next = mode === "theme" ? base : rotation || heroUrl || base;
+  }, [key, live, mode, heroUrl, allowGameBackdrop]);
+  const next = !allowGameBackdrop || mode === "theme" ? base : rotation || heroUrl || base;
   useEffect(() => {
     // Wait out rapid D-pad navigation. Only one pending artwork decode.
     const id = window.setTimeout(() => setShown(next), next === base ? 0 : 180);
@@ -97,7 +99,7 @@ function Wallpaper({ theme, heroUrl, live }: BackdropProps & { live: boolean }) 
 }
 
 /** The background is part of the theme: streaks, WebGL silk, CRT... */
-export function Backdrop({ theme, heroUrl }: BackdropProps) {
+export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropProps) {
   const s = settings.value;
   const [hidden, setHidden] = useState(document.hidden);
   useEffect(() => {
@@ -113,7 +115,7 @@ export function Backdrop({ theme, heroUrl }: BackdropProps) {
   return (
     <div class="bg-layer" aria-hidden="true">
       {kind === "wallpaper" ? (
-        <Wallpaper theme={theme} heroUrl={heroUrl} live={live && topScreen.value.id === "home"} />
+        <Wallpaper theme={theme} heroUrl={allowGameBackdrop ? heroUrl : null} allowGameBackdrop={allowGameBackdrop} live={live && topScreen.value.id === "home"} />
       ) : video ? (
         live && (
           <VideoBackground
@@ -135,7 +137,7 @@ export function Backdrop({ theme, heroUrl }: BackdropProps) {
           dimHero={false}
         />
       )}
-      {kind !== "wallpaper" && theme.manifest.background.heroArt && heroUrl && (
+      {allowGameBackdrop && kind !== "wallpaper" && theme.manifest.background.heroArt && heroUrl && (
         <>
           <div class="bg-hero" key={heroUrl} style={{ backgroundImage: `url("${heroUrl}")` }} />
           <HdrArt key={heroUrl} src={heroUrl} />

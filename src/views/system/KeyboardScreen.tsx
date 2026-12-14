@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { ArrowBigUp, Check, Delete, Space } from "lucide-preact";
+import { ArrowBigUp, Check, ClipboardPaste, Delete, Space } from "lucide-preact";
 import type { ComponentType } from "preact";
 import type { ScreenProps } from "../../shell/Outlet";
+import * as api from "../../api/tauri";
 import { soundEngine } from "../../audio/soundEngine";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
@@ -9,6 +10,7 @@ import { closeScreen } from "../../nav/router";
 import { iconStroke } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import { reportTextInput, settleText } from "../../ui/keyboard";
+import { pushToast } from "../../ui/toast";
 
 const LETTERS = [
   ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
@@ -55,7 +57,11 @@ interface KbParams {
   submitLabel: string;
 }
 
-/** Big on-screen keyboard: every key reachable with the D-pad; physical typing works too. */
+function cleanPasted(raw: string): string {
+  return raw.replace(/[\r\n\t]+/g, "").trim();
+}
+
+/** Big on-screen keyboard: every key reachable with the D-pad; physical typing & Ctrl+V work too. */
 export function KeyboardScreen({ entry }: ScreenProps) {
   const p = entry.params as unknown as KbParams;
   const [text, setText] = useState(p.initial);
@@ -66,9 +72,9 @@ export function KeyboardScreen({ entry }: ScreenProps) {
   const done = useRef(false);
 
   const update = (next: string) => {
-    if (p.maxLength && next.length > p.maxLength) return;
-    setText(next);
-    reportTextInput(p.reqId, next);
+    const capped = p.maxLength ? next.slice(0, p.maxLength) : next;
+    setText(capped);
+    reportTextInput(p.reqId, capped);
   };
   const type = (ch: string) => {
     soundEngine.playTick(1);
@@ -78,6 +84,25 @@ export function KeyboardScreen({ entry }: ScreenProps) {
     if (!textRef.current) return;
     soundEngine.playBack();
     update(textRef.current.slice(0, -1));
+  };
+  const pasteText = (raw: string | null | undefined) => {
+    const cleaned = cleanPasted(raw ?? "");
+    if (!cleaned) {
+      pushToast({ kind: "info", title: "Área de transferência vazia" });
+      return;
+    }
+    soundEngine.playConfirm();
+    update(textRef.current + cleaned);
+  };
+  const pasteFromClipboard = async () => {
+    let clip: string | null = null;
+    if (api.isTauriRuntime()) {
+      clip = await api.readClipboardText().catch(() => null);
+    }
+    if (!clip && typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+      clip = await navigator.clipboard.readText().catch(() => null);
+    }
+    pasteText(clip);
   };
   const submit = () => {
     done.current = true;
@@ -91,10 +116,27 @@ export function KeyboardScreen({ entry }: ScreenProps) {
     if (!done.current) settleText(p.reqId, null);
   }, []);
 
-  // Physical keyboard: printable keys type, Backspace erases, Enter submits.
+  // Physical keyboard: printable keys type, Backspace erases, Enter submits, Ctrl+V pastes, Ctrl+Backspace clears.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === "v") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          void pasteFromClipboard();
+          return;
+        }
+        if (e.key === "Backspace" || e.key === "Delete") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          soundEngine.playBack();
+          update("");
+          return;
+        }
+        return;
+      }
+      if (e.altKey) return;
       if (e.key === "Backspace") erase();
       else if (e.key === "Enter") submit();
       else if (e.key.length === 1) update(textRef.current + e.key);
@@ -102,8 +144,19 @@ export function KeyboardScreen({ entry }: ScreenProps) {
       e.preventDefault();
       e.stopImmediatePropagation();
     };
+    const onPaste = (e: ClipboardEvent) => {
+      const data = e.clipboardData?.getData("text/plain");
+      if (!data) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      pasteText(data);
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("paste", onPaste, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("paste", onPaste, true);
+    };
   }, []);
 
   useScreenActions((a) => {
@@ -127,7 +180,10 @@ export function KeyboardScreen({ entry }: ScreenProps) {
     <>
       <div class="screen-overlay" />
       <div class="kb panel-strong" role="dialog" aria-label={p.title}>
-        <div class="t-label">{p.title}</div>
+        <div class="kb-head">
+          <div class="t-label">{p.title}</div>
+          <span class="t-caption">Ctrl+V para colar</span>
+        </div>
         <div class="kb-field" aria-live="polite">
           {shown ? <span>{shown}</span> : <span class="form-placeholder">{p.placeholder}</span>}
           <span class="kb-caret" />
@@ -144,8 +200,9 @@ export function KeyboardScreen({ entry }: ScreenProps) {
             hint="Trocar teclas"
             onPress={() => setMode((m) => (m === "abc" ? "sym" : m === "sym" ? "acc" : "abc"))}
           />
-          <Key id="kb:space" icon={Space} label="Espaço" wide={3} onPress={() => type(" ")} />
-          <Key id="kb:del" icon={Delete} label="Apagar" wide={2} hint="Apagar" onPress={erase} />
+          <Key id="kb:paste" icon={ClipboardPaste} label="Colar" wide={2} hint="Colar (Ctrl+V)" onPress={() => void pasteFromClipboard()} />
+          <Key id="kb:space" icon={Space} label="Espaço" wide={2} onPress={() => type(" ")} />
+          <Key id="kb:del" icon={Delete} label="Apagar" wide={1} hint="Apagar" onPress={erase} />
           <Key id="kb:ok" icon={Check} label={p.submitLabel} wide={2} primary hint={p.submitLabel} onPress={submit} />
         </div>
       </div>

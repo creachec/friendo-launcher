@@ -247,6 +247,9 @@ export function Shell() {
       })
       .then((u) => unsubs.push(u));
     void api.subscribeEvent<boolean>("overlay-toggled", (open) => (overlayOpen.value = open)).then((u) => unsubs.push(u));
+    void api.subscribeEvent<number>("library-art-updated", () => {
+      void api.listGames().then((list) => (games.value = list)).catch(() => {});
+    }).then((u) => unsubs.push(u));
     // Friendo Voice live: messages, presence, voice rooms.
     unsubs.push(startSocialLive());
     return () => unsubs.forEach((u) => u());
@@ -357,7 +360,11 @@ export function Shell() {
   });
 
   const selected = stageGame.value;
-  const useWide = ready && !activeSession.value && s.performanceMode !== "performance" &&
+  const screenId = topScreen.value.id;
+  const showGameHero =
+    (screenId === "home" && (homeSection.value === "inicio" || homeSection.value === "biblioteca")) ||
+    ["game", "game-options", "edit-media", "standby", "recap"].includes(screenId);
+  const useWide = ready && showGameHero && !activeSession.value && s.performanceMode !== "performance" &&
     (theme.manifest.background.kind !== "wallpaper" || s.wallpaperMode !== "theme");
   useEffect(() => {
     if (!useWide || !selected || selected.provider === "windows_app") return;
@@ -365,13 +372,13 @@ export function Shell() {
     return () => window.clearTimeout(timer);
   }, [useWide, selected?.id, selected?.title, selected?.heroPath, selected?.bannerPath, selected?.boxArtPath]);
 
-  const heroUrl = theme.manifest.background.heroArt ? (resolveGameArtwork(stageGame.value, "hero") ?? null) : null;
+  const heroUrl = showGameHero && theme.manifest.background.heroArt ? (resolveGameArtwork(stageGame.value, "hero") ?? null) : null;
 
   return (
     <div class="tv">
-      <HdrInterface enabled={hydrated.value && s.interfaceHdrEnabled && !activeSession.value} />
-      <GameThemePlayer enabled={ready && !playingMedia && !overlayOpen.value} />
-      <Backdrop theme={theme} heroUrl={heroUrl} />
+      <HdrInterface enabled={hydrated.value && s.interfaceHdrEnabled && !activeSession.value} lightMode={theme.palette.isLight} />
+      <GameThemePlayer enabled={ready && showGameHero && !playingMedia && !overlayOpen.value} />
+      <Backdrop theme={theme} heroUrl={heroUrl} allowGameBackdrop={showGameHero} />
       <Outlet screens={SCREENS} />
       <HintBar />
       <Toasts />

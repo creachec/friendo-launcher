@@ -353,10 +353,16 @@ export async function toggleFavoriteGame(gameId: string): Promise<void> {
   await saveGameRecord({ ...target, favorite: !target.favorite });
 }
 
-export async function runLibraryScan(): Promise<void> {
-  if (isScanning.value) return;
+let rescanQueued = false;
+let mediaPrefetchRunning = false;
+
+export async function runLibraryScan(opts?: { queueIfBusy?: boolean }): Promise<void> {
+  if (isScanning.value) {
+    if (opts?.queueIfBusy) rescanQueued = true;
+    return;
+  }
   isScanning.value = true;
-  scanMessage.value = "Procurando em lojas, emuladores e C:\\Games…";
+  scanMessage.value = "Procurando em lojas, emuladores e pastas de ROMs…";
   try {
     const res = await api.scanLibrary();
     const list = await api.listGames();
@@ -373,10 +379,31 @@ export async function runLibraryScan(): Promise<void> {
       timestamp: Date.now(),
       read: false,
     });
+    if (api.isTauriRuntime() && settings.value.autoScrapeAfterScan) {
+      void syncLibraryMediaAfterScan();
+    }
   } catch (err) {
     scanMessage.value = `Falha no scan: ${String(err)}`;
   } finally {
     isScanning.value = false;
+    if (rescanQueued) {
+      rescanQueued = false;
+      void runLibraryScan();
+    }
+  }
+}
+
+/** Downloads missing covers, icons, HD wallpapers and (if enabled) game themes right after a library sync. */
+export async function syncLibraryMediaAfterScan(force = false): Promise<void> {
+  if (mediaPrefetchRunning) return;
+  mediaPrefetchRunning = true;
+  try {
+    await fillMissingArt(force);
+    if (settings.value.gameThemesEnabled && settings.value.downloadGameThemes) {
+      await api.prefetchGameThemes(10).catch(() => 0);
+    }
+  } finally {
+    mediaPrefetchRunning = false;
   }
 }
 
@@ -411,8 +438,8 @@ export async function launchGameWithHandoff(gameId: string): Promise<ActiveGameS
  * Covers for games no store gives art to (emulated, Riot, EA, manual), from Steam's
  * store and Wikipedia. The launcher tries each game at most once a week.
  */
-export async function fillMissingArt(): Promise<number> {
-  const filled = await api.fillMissingArt().catch(() => 0);
+export async function fillMissingArt(force = false): Promise<number> {
+  const filled = await api.fillMissingArt(force).catch(() => 0);
   if (filled > 0) games.value = await api.listGames();
   return filled;
 }

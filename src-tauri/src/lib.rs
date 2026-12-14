@@ -276,36 +276,119 @@ async fn scrape_game_media(
     Ok(Some(game))
 }
 
-/// Covers for games no store gives art to (emulated, Riot, EA, manual), from Steam's store
-/// and Wikipedia, at boot. Each game is tried at most once a week. Returns how many got art.
+/// Covers, heroes, logos and HD widescreen backdrops for games missing artwork.
+/// Runs automatically after library sync and at boot; clears retry cache whenever API keys change.
 #[tauri::command]
-async fn fill_missing_art(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+async fn fill_missing_art(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<usize, String> {
     const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
     let (db, vault) = (state.db.clone(), state.vault.clone());
     let now = chrono::Utc::now().timestamp_millis();
-    let mut tried: HashMap<String, i64> = db.get_kv("art_fill_tried_v2").ok().flatten().unwrap_or_default();
-    let games = db.list_games().map_err(err_str)?;
-    let mut filled = 0;
-    for g in games
-        .into_iter()
-        .filter(|g| !g.hidden && scrapers::has_no_cover(g) && scrapers::wants_public_art(&g.provider))
-    {
-        if tried.get(&g.id).is_some_and(|t| now - t < WEEK_MS) {
+    let mut tried: HashMap<String, i64> = if force.unwrap_or(false) {
+        HashMap::new()
+    } else {
+        db.get_kv("art_fill_tried_v2").ok().flatten().unwrap_or_default()
+    };
+    let has_api_keys = vault.get_secret("steamgriddb_key").ok().flatten().is_some()
+        || vault.get_secret("igdb_client_id").ok().flatten().is_some();
+    let mut games = db.list_games().map_err(err_str)?;
+    // Prioritize favorites and most recently played games so top titles populate first.
+    games.sort_by(|a, b| {
+        b.favorite
+            .cmp(&a.favorite)
+            .then_with(|| b.last_played_at.cmp(&a.last_played_at))
+            .then_with(|| b.play_time_ms.cmp(&a.play_time_ms))
+    });
+
+    let mut filled = 0usize;
+    for g in games.iter().filter(|g| !g.hidden && g.provider != GameProviderId::WindowsApp) {
+        let needs_cover = scrapers::has_no_cover(g) && (has_api_keys || scrapers::wants_public_art(&g.provider));
+        let needs_extras = has_api_keys && (g.hero_path.is_none() || g.logo_path.is_none() || g.icon_path.is_none());
+        if !needs_cover && !needs_extras {
+            continue;
+        }
+        if !force.unwrap_or(false) && tried.get(&g.id).is_some_and(|t| now - t < WEEK_MS) {
             continue;
         }
         tried.insert(g.id.clone(), now);
         if let Ok(updated) = scrapers::scrape_game_metadata(&db, &vault, &g.id).await {
-            if !scrapers::has_no_cover(&updated) {
+            let gained = updated.box_art_path != g.box_art_path
+                || updated.hero_path != g.hero_path
+                || updated.logo_path != g.logo_path
+                || updated.icon_path != g.icon_path;
+            if gained {
                 filled += 1;
                 allow_game_assets(&app, std::slice::from_ref(&updated));
+                if filled % 3 == 0 {
+                    let _ = app.emit("library-art-updated", filled);
+                }
             }
         }
-        // Wikipedia asks for unhurried clients.
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        let delay_ms = if has_api_keys { 180 } else { 550 };
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
+
+    // Pass 2: prefetch native widescreen HD backdrops for top installed games.
+    let mut backdrop_count = 0usize;
+    let refreshed = db.list_games().unwrap_or(games);
+    for g in refreshed
+        .iter()
+        .filter(|g| !g.hidden && g.provider != GameProviderId::WindowsApp)
+        .take(24)
+    {
+        if let Ok(art) = scrapers::backdrops::lookup(&state.app_data_dir, g).await {
+            if art.hero.is_some() || art.card.is_some() {
+                allow_asset_files(&app, art.hero.iter().chain(art.card.iter()));
+                backdrop_count += 1;
+            }
+        }
+    }
+
     let _ = db.set_kv("art_fill_tried_v2", &tried);
-    system::diag::log(format!("art: {filled} jogos ganharam capa"));
-    Ok(filled)
+    if filled > 0 || backdrop_count > 0 {
+        let _ = app.emit("library-art-updated", filled + backdrop_count);
+    }
+    system::diag::log(format!("art: {filled} jogos ganharam arte, {backdrop_count} wallpapers HD prontos"));
+    Ok(filled + backdrop_count)
+}
+
+/// Prefetches short game music themes in the background after sync (within the 160 MB LRU budget).
+#[tauri::command]
+async fn prefetch_game_themes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<usize, String> {
+    let settings = state.db.get_settings();
+    if !settings.game_themes_enabled || !settings.download_game_themes {
+        return Ok(0);
+    }
+    let max_items = limit.unwrap_or(10).clamp(1, 20);
+    let mut games = state.db.list_games().map_err(err_str)?;
+    games.sort_by(|a, b| {
+        b.favorite
+            .cmp(&a.favorite)
+            .then_with(|| b.last_played_at.cmp(&a.last_played_at))
+            .then_with(|| b.play_time_ms.cmp(&a.play_time_ms))
+    });
+    let mut ready = 0usize;
+    for g in games
+        .into_iter()
+        .filter(|g| !g.hidden && g.provider != GameProviderId::WindowsApp && g.soundbite_path.is_none())
+        .take(max_items)
+    {
+        if state.game_running_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Ok(Some(track)) = media::game_theme::lookup(&state.app_data_dir, &g, true, false).await {
+            allow_asset_files(&app, [&track.path]);
+            ready += 1;
+        }
+    }
+    Ok(ready)
 }
 
 #[tauri::command]
@@ -569,15 +652,15 @@ async fn friendo_login(
 ) -> Result<SocialStatePayload, String> {
     let mut settings = state.db.get_settings();
     if !api_url.trim().is_empty() {
-        let trimmed = api_url.trim().to_string();
-        let (derived_gw, derived_media) = social::friendo_voice::derive_endpoints_from_api(&trimmed);
-        if settings.friendo_voice_gateway_url.trim().is_empty() && !derived_gw.is_empty() {
-            settings.friendo_voice_gateway_url = derived_gw;
-        }
-        if settings.friendo_voice_media_url.trim().is_empty() && !derived_media.is_empty() {
-            settings.friendo_voice_media_url = derived_media;
-        }
-        settings.friendo_voice_api_url = trimmed;
+        settings.friendo_voice_api_url = api_url.trim().to_string();
+    } else if settings.friendo_voice_api_url.trim().is_empty() {
+        settings.friendo_voice_api_url = social::friendo_voice::DEFAULT_SPACEBAR_API.into();
+    }
+    if settings.friendo_voice_gateway_url.trim().is_empty() {
+        settings.friendo_voice_gateway_url = social::friendo_voice::DEFAULT_SPACEBAR_GATEWAY.into();
+    }
+    if settings.friendo_voice_media_url.trim().is_empty() {
+        settings.friendo_voice_media_url = social::friendo_voice::DEFAULT_FRIENDO_VOZ_BASE.into();
     }
     settings.friendo_voice_email = email.trim().to_string();
 
@@ -600,6 +683,75 @@ async fn friendo_login(
             state.notif_hub.clone(),
         );
     }
+
+    let friends = state
+        .friendo_voice
+        .sync_friends(&state.db, &state.vault, &settings)
+        .await;
+    let active_title = state.sessions.get_active_session().map(|s| s.game_title);
+    let profile = state.friendo_voice.build_profile(
+        &state.db,
+        &settings,
+        state.discord_rpc.is_connected(),
+        active_title,
+    );
+    let voice_call = state.friendo_voice.voice_state();
+    Ok(SocialStatePayload {
+        profile,
+        friends,
+        voice_call,
+    })
+}
+
+#[tauri::command]
+fn detect_friendo_voice_app() -> bool {
+    social::friendo_voice::detect_installed_app()
+}
+
+#[tauri::command]
+async fn friendo_connect_from_app(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SocialStatePayload, String> {
+    let imported = tokio::task::spawn_blocking(social::friendo_voice::extract_installed_app_session)
+        .await
+        .map_err(err_str)?
+        .ok_or_else(|| {
+            "Nenhuma sessão ativa encontrada no aplicativo Friendo Voice instalado. Abra o Friendo Voice e faça login primeiro, ou entre com e-mail e senha abaixo.".to_string()
+        })?;
+
+    let user = state
+        .friendo_voice
+        .get_me(&imported.api_url, &imported.token)
+        .await
+        .map_err(|_| {
+            "A sessão encontrada no aplicativo Friendo Voice expirou ou está inválida. Entre novamente no Friendo Voice ou use e-mail e senha.".to_string()
+        })?;
+
+    state
+        .vault
+        .set_secret(social::friendo_voice::VAULT_TOKEN_KEY, &imported.token)
+        .map_err(err_str)?;
+    state.player_library.clear();
+
+    let mut settings = state.db.get_settings();
+    settings.friendo_voice_api_url = imported.api_url.clone();
+    settings.friendo_voice_gateway_url = imported.gateway_url.clone();
+    settings.friendo_voice_media_url = imported.media_url.clone();
+    if let Some(email) = imported.email {
+        settings.friendo_voice_email = email;
+    }
+    settings.profile_display_name = user.display_name();
+    let _ = state.db.save_settings(&settings);
+
+    state.friendo_voice.start_gateway(
+        imported.token,
+        settings.friendo_voice_gateway_url.clone(),
+        settings.friendo_voice_api_url.clone(),
+        Some(app),
+        state.db.clone(),
+        state.notif_hub.clone(),
+    );
 
     let friends = state
         .friendo_voice
@@ -1613,7 +1765,20 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: ShellSett
 #[tauri::command]
 fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<Vec<String>, String> {
     state.vault.set_secret(&key, &value).map_err(err_str)?;
+    if matches!(
+        key.as_str(),
+        "steamgriddb_key" | "igdb_client_id" | "igdb_client_secret" | "igdb_access_token"
+    ) && !value.trim().is_empty()
+    {
+        let empty: HashMap<String, i64> = HashMap::new();
+        let _ = state.db.set_kv("art_fill_tried_v2", &empty);
+    }
     Ok(state.vault.list_keys())
+}
+
+#[tauri::command]
+fn read_clipboard_text() -> Option<String> {
+    system::clipboard::read_text()
 }
 
 /// Folders the user added (ROMs, music, photos, videos). The auto-detected ROM
@@ -2045,6 +2210,7 @@ pub fn run() {
             report_voice_session,
             scrape_game_media,
             fill_missing_art,
+            prefetch_game_themes,
             game_backdrop,
             game_theme,
             fetch_game_insights,
@@ -2063,6 +2229,8 @@ pub fn run() {
             hash_rom,
             fetch_ra_friends,
             friendo_login,
+            detect_friendo_voice_app,
+            friendo_connect_from_app,
             friendo_logout,
             get_social_state,
             update_profile_status,
@@ -2106,6 +2274,7 @@ pub fn run() {
             get_settings,
             save_settings,
             set_secret,
+            read_clipboard_text,
             list_secret_keys,
             list_library_roots,
             save_library_roots,

@@ -246,3 +246,133 @@ describe("Barra Cruzada home (Onda theme)", () => {
     homeSection.value = "inicio";
   });
 });
+
+describe("v1.0.1 QA regressions", () => {
+  it("KeyboardScreen exposes Colar button and accepts clipboard paste events", async () => {
+    const { KeyboardScreen } = await import("./system/KeyboardScreen");
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+
+    render(
+      h(KeyboardScreen, {
+        entry: {
+          key: "kb#1",
+          id: "keyboard",
+          params: {
+            reqId: "req-paste",
+            title: "Chave API",
+            initial: "",
+            placeholder: "Cole sua chave",
+            secret: false,
+            maxLength: 200,
+            submitLabel: "Salvar",
+          },
+        },
+      } as never),
+      mount,
+    );
+
+    expect(mount.textContent).toContain("Colar");
+    expect(mount.textContent).toContain("Ctrl+V para colar");
+    await new Promise((r) => setTimeout(r, 20));
+
+    const ev = new Event("paste", { bubbles: true, cancelable: true }) as Event & {
+      clipboardData?: { getData: (t: string) => string };
+    };
+    ev.clipboardData = { getData: () => "  sgdb-key-999\r\n" };
+    window.dispatchEvent(ev);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(mount.querySelector(".kb-field")?.textContent).toContain("sgdb-key-999");
+
+    render(null, mount);
+    mount.remove();
+  });
+
+  it("Backdrop suppresses game hero art when allowGameBackdrop is false", async () => {
+    const { Backdrop } = await import("../ui/Backdrop");
+    const { resolveTheme } = await import("../theme/manifest");
+    const theme = resolveTheme("friendo_sala_palco");
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+
+    render(
+      h(Backdrop, {
+        theme,
+        heroUrl: "https://example.com/game-hero.jpg",
+        allowGameBackdrop: false,
+      }),
+      mount,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mount.querySelector(".bg-hero")).toBeNull();
+
+    render(null, mount);
+    mount.remove();
+  });
+
+  it("OnboardingScreen does not switch theme on focus, isolates controller test, and configures official Friendo Voice + API guides", async () => {
+    const store = await import("../state/appStore");
+    const { OnboardingScreen } = await import("./system/OnboardingScreen");
+    const prevSettings = store.settings.value;
+    store.settings.value = { ...prevSettings, themeId: "friendo_sala_palco" };
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+
+    render(
+      h(OnboardingScreen, { entry: { key: "ob#1", id: "onboarding", params: {} } } as never),
+      mount,
+    );
+
+    // Go to Step 2 (Tema)
+    const nextBtn1 = Array.from(mount.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Próximo"),
+    );
+    nextBtn1?.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Focus another theme card: theme must NOT change on focus
+    const cristalBtn = Array.from(mount.querySelectorAll(".ob-theme")).find((b) =>
+      b.textContent?.includes("Cristal"),
+    ) as HTMLButtonElement | undefined;
+    expect(cristalBtn).toBeTruthy();
+    cristalBtn?.focus();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.settings.value.themeId).toBe("friendo_sala_palco");
+
+    // Confirm (click) DOES switch theme
+    cristalBtn?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.settings.value.themeId).toBe("cristal");
+
+    // Step 3 (Controle) has dedicated Testar controle button
+    const nextBtn2 = Array.from(mount.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Próximo"),
+    );
+    nextBtn2?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mount.textContent).toContain("Testar controle");
+
+    // Step 4 (Bibliotecas) -> Step 5 (Contas)
+    Array.from(mount.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Próximo"))
+      ?.click();
+    await new Promise((r) => setTimeout(r, 20));
+    Array.from(mount.querySelectorAll("button"))
+      .find((b) => b.textContent?.includes("Próximo"))
+      ?.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const text = mount.textContent ?? "";
+    expect(text).toContain("Friendo Voice");
+    expect(text).not.toContain("servidor próprio");
+    expect(text).toContain("SteamGridDB");
+    expect(text).toContain("IGDB");
+    expect(text).toContain("Como pegar a chave do SteamGridDB?");
+    expect(text).toContain("Como pegar as chaves da IGDB?");
+
+    render(null, mount);
+    mount.remove();
+    store.settings.value = prevSettings;
+  });
+});

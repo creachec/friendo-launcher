@@ -8,9 +8,11 @@ import {
   FolderPlus,
   Gamepad2,
   HardDrive,
+  HelpCircle,
   Image as ImageIcon,
   KeyRound,
   LibraryBig,
+  Link2,
   LogIn,
   LogOut,
   MonitorPlay,
@@ -29,6 +31,7 @@ import type { EmulatorProfile, GameBarConflictStatus, LibraryRoot, ShellSettings
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { appUpdateState, checkForAppUpdate, installAppUpdate } from "../../system/autoUpdater";
+import { showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusedId, useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
@@ -36,7 +39,9 @@ import { isFullscreen, setFullscreen } from "../../nav/window";
 import {
   customThemes,
   emulators,
+  fillMissingArt,
   friends,
+  games,
   modoGamer,
   profile,
   resolvedTheme,
@@ -513,6 +518,14 @@ function SecretRow(p: { id: string; label: string; desc?: string; secretKey: str
           .then((keys) => {
             p.onSaved(keys);
             pushToast({ kind: "success", title: v.trim() ? `${p.label} salva` : `${p.label} apagada` });
+            if (
+              v.trim() &&
+              ["steamgriddb_key", "igdb_client_id", "igdb_client_secret"].includes(p.secretKey) &&
+              api.isTauriRuntime() &&
+              games.value.length > 0
+            ) {
+              void fillMissingArt(true);
+            }
           })
           .catch(fail("Não foi possível salvar"));
       }}
@@ -524,16 +537,29 @@ function Contas() {
   const s = settings.value;
   const [keys, setKeys] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [fvInstalled, setFvInstalled] = useState(false);
   useEffect(() => {
     api.listSecretKeys().then(setKeys).catch(() => {});
+    api.detectFriendoVoiceApp().then(setFvInstalled).catch(() => {});
   }, []);
   const connected = profile.value.connectedFriendoVoice;
 
-  const login = async () => {
-    if (!s.friendoVoiceApiUrl.trim()) {
-      pushToast({ kind: "info", title: "Informe o servidor primeiro" });
-      return;
+  const connectFromApp = async () => {
+    setBusy(true);
+    try {
+      const st = await api.friendoConnectFromApp();
+      profile.value = st.profile;
+      friends.value = st.friends;
+      voiceCall.value = st.voiceCall;
+      pushToast({ kind: "social", title: "Conectado ao Friendo Voice", body: st.profile.displayName });
+    } catch (e) {
+      fail("Não foi possível importar do app")(e);
+    } finally {
+      setBusy(false);
     }
+  };
+
+  const login = async () => {
     if (!s.friendoVoiceEmail) {
       pushToast({ kind: "info", title: "Informe o e-mail primeiro" });
       return;
@@ -542,7 +568,7 @@ function Contas() {
     if (!password) return;
     setBusy(true);
     try {
-      const st = await api.friendoLogin(s.friendoVoiceApiUrl, s.friendoVoiceEmail, password);
+      const st = await api.friendoLogin("", s.friendoVoiceEmail, password);
       profile.value = st.profile;
       friends.value = st.friends;
       voiceCall.value = st.voiceCall;
@@ -576,9 +602,16 @@ function Contas() {
           <ActionRow id="ac:fv:logout" icon={LogOut} label="Sair da conta" danger onConfirm={logout} />
         ) : (
           <>
-            <TextRow id="ac:fv:url" label="Servidor" placeholder="https://seu-servidor/api/v9" value={s.friendoVoiceApiUrl} onChange={(v) => set({ friendoVoiceApiUrl: v.trim() })} />
+            <ActionRow
+              id="ac:fv:app"
+              icon={Link2}
+              label={busy ? "Conectando…" : "Conectar pelo app Friendo Voice instalado"}
+              desc={fvInstalled ? "App detectado neste PC — importa sua sessão em 1 clique" : "Usa a conta já logada no aplicativo Friendo Voice (se instalado)"}
+              disabled={busy}
+              onConfirm={() => void connectFromApp()}
+            />
             <TextRow id="ac:fv:email" label="E-mail" value={s.friendoVoiceEmail} onChange={(v) => set({ friendoVoiceEmail: v.trim() })} />
-            <ActionRow id="ac:fv:login" icon={LogIn} label={busy ? "Entrando…" : "Entrar"} disabled={busy} hint="Entrar" onConfirm={() => void login()} />
+            <ActionRow id="ac:fv:login" icon={LogIn} label={busy ? "Entrando…" : "Entrar com e-mail e senha"} disabled={busy} hint="Entrar" onConfirm={() => void login()} />
           </>
         )}
         {connected && <ActionRow id="ac:player" icon={UserRound} label="Troféus e contas vinculadas" onConfirm={() => pushScreen("achievements")} />}
@@ -594,10 +627,12 @@ function Contas() {
         <SecretRow id="ac:steam:key" label="Chave da Web API" secretKey="steam_api_key" keys={keys} onSaved={setKeys} />
         <SecretRow id="ac:steam:id" label="SteamID64" secretKey="steam_id64" keys={keys} onSaved={setKeys} />
       </FormSection>
-      <FormSection title="Artes" desc="Melhora capas, logos e fundos">
+      <FormSection title="Artes" desc="Melhora capas, wallpapers, logos e sinopses">
         <SecretRow id="ac:sgdb" label="SteamGridDB" secretKey="steamgriddb_key" keys={keys} onSaved={setKeys} />
+        <ActionRow id="ac:sgdb:help" icon={HelpCircle} label="Como pegar a chave do SteamGridDB?" hint="Ver guia" onConfirm={showSteamGridDbGuide} />
         <SecretRow id="ac:igdb:id" label="IGDB Client ID" secretKey="igdb_client_id" keys={keys} onSaved={setKeys} />
         <SecretRow id="ac:igdb:secret" label="IGDB Client Secret" secretKey="igdb_client_secret" keys={keys} onSaved={setKeys} />
+        <ActionRow id="ac:igdb:help" icon={HelpCircle} label="Como pegar as chaves da IGDB?" hint="Ver guia" onConfirm={showIgdbGuide} />
       </FormSection>
     </>
   );

@@ -91,9 +91,9 @@ Tudo opcional e local-first:
 | **Notícias** | Leitor de feeds RSS de games |
 | **Netplay** | Lobby para emuladores via Tailscale ou WireGuard |
 | **Backup** | Backup e restauração completos em `.zip` |
-| **Social** | Discord Rich Presence e servidores compatíveis com Spacebar / Friendo Voice |
+| **Social** | Discord Rich Presence e integração opcional com o Friendo Voice (via app instalado ou login) |
 
-> O servidor social é configurado pelo próprio usuário. Nenhum endereço de servidor vem fixo no código.
+> A conta do Friendo Voice é totalmente opcional e só se conecta quando você escolhe entrar ou importar a sessão do app já instalado.
 
 ### 🧭 Assistente de configuração inicial
 
@@ -155,8 +155,8 @@ Baixe a versão mais recente na página de **[Releases](https://github.com/creac
 
 | Arquivo | Para que serve |
 |---|---|
-| `Friendo-Launcher_1.0.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
-| `Friendo-Launcher_1.0.0_x64-setup.zip` | O mesmo instalador, compactado |
+| `Friendo-Launcher_1.0.1_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
+| `Friendo-Launcher_1.0.1_x64-setup.zip` | O mesmo instalador, compactado |
 | `SHA256SUMS.txt` | Hashes SHA-256 para conferir os arquivos |
 | `latest.json` + `.sig` | Metadados assinados da atualização automática |
 
@@ -178,7 +178,7 @@ Cada release passa por duas camadas de verificação criptográfica.
 Prova que o instalador foi gerado pelo CI deste repositório, a partir do código público. Para conferir, com o [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.0.0_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.0.1_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Assinatura do updater**
@@ -188,7 +188,7 @@ Cada pacote de atualização é assinado. O launcher recusa qualquer atualizaç�
 **Conferência manual do hash**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.0.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.0.1_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare o resultado com a linha correspondente em `SHA256SUMS.txt`.

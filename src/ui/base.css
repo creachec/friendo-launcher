@@ -162,12 +162,12 @@ html[data-theme="palco"] .t-label {
   position: absolute;
   left: 0;
   width: 70%;
-  height: 7rem;
+  height: 9rem;
   border-radius: 999px;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.7) 45%, rgba(255, 255, 255, 0) 100%);
-  filter: blur(1.25rem);
-  opacity: 0.75;
-  animation: ray-drift 26s linear infinite;
+  /* Soft pre-feathered gradient (no per-frame GPU blur pass, preventing DWM/HDR flicker). */
+  background: radial-gradient(ellipse 50% 50% at 50% 50%, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.22) 45%, rgba(255, 255, 255, 0) 75%);
+  opacity: 0.72;
+  animation: ray-drift 28s linear infinite;
   will-change: transform;
 }
 .bg-streaks .ray:nth-child(1) {
@@ -567,6 +567,11 @@ html[data-theme="palco"] .shelf-title {
   border-radius: 0.5rem;
   font-size: 0.95rem;
   min-width: 2.75rem;
+}
+html[data-mode="light"] .glyph {
+  color: var(--glyph-fg, var(--text));
+  background: color-mix(in srgb, var(--glyph-border, var(--text)) 14%, rgba(255, 255, 255, 0.92));
+  border-color: color-mix(in srgb, var(--glyph-border, var(--text)) 70%, #10213a);
 }
 .hints {
   position: fixed;

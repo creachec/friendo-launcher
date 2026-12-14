@@ -20,8 +20,11 @@ export function openEditMedia(game: GameRecord): void {
   pushScreen("edit-media", { gameId: game.id });
 }
 
-export async function scanLibraries(): Promise<void> {
-  if (isScanning.value) return;
-  pushToast({ kind: "info", title: "Procurando jogos", body: "Lojas, emuladores e C:\\Games." });
-  await runLibraryScan();
+export async function scanLibraries(opts?: { queueIfBusy?: boolean }): Promise<void> {
+  if (isScanning.value) {
+    if (opts?.queueIfBusy) await runLibraryScan({ queueIfBusy: true });
+    return;
+  }
+  pushToast({ kind: "info", title: "Procurando jogos", body: "Lojas, emuladores e suas pastas de ROMs." });
+  await runLibraryScan(opts);
 }

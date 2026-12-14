@@ -574,29 +574,35 @@ pub fn scan_retroarch_cores(retroarch_exe: &Path) -> Vec<String> {
     cores
 }
 
-/// Auto-detects standard ROM folders on the host (`C:\Emulation\roms`, `E:\ROMS Switch`, etc.).
+/// Auto-detects standard ROM folders across all existing drives (`C:`..`Z:`) and user profile.
 pub fn default_rom_roots() -> Vec<LibraryRoot> {
-    let candidates: &[(&str, &str, Option<&str>)] = &[
-        (r"C:\Emulation\roms", "EmuDeck ROMs", None),
-        (r"%USERPROFILE%\Emulation\roms", "User Emulation ROMs", None),
-        (r"E:\ROMS Switch", "ROMS Switch", Some("switch")),
-        (r"D:\ROMS Switch", "ROMS Switch", Some("switch")),
-        (r"D:\ROMs", "ROMs (D:)", None),
-        (r"E:\ROMs", "ROMs (E:)", None),
-        (r"C:\RetroBat\roms", "RetroBat ROMs", None),
+    let mut candidates: Vec<(String, String, Option<&str>)> = vec![
+        (win_util::expand_env_vars(r"%USERPROFILE%\Emulation\roms"), "User Emulation ROMs".into(), None),
     ];
+
+    // Check standard ROM directories across every mounted drive letter (C: through Z:)
+    for letter in b'C'..=b'Z' {
+        let drive = format!("{}:", letter as char);
+        let root_check = format!("{drive}\\");
+        if !Path::new(&root_check).is_dir() {
+            continue;
+        }
+        candidates.push((format!("{drive}\\Emulation\\roms"), format!("EmuDeck ROMs ({drive})"), None));
+        candidates.push((format!("{drive}\\RetroBat\\roms"), format!("RetroBat ROMs ({drive})"), None));
+        candidates.push((format!("{drive}\\ROMS Switch"), format!("ROMS Switch ({drive})"), Some("switch")));
+        candidates.push((format!("{drive}\\ROMs"), format!("ROMs ({drive})"), None));
+    }
 
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for (raw_path, label, forced) in candidates {
-        let expanded = win_util::expand_env_vars(raw_path);
+    for (expanded, label, forced) in candidates {
         let p = Path::new(&expanded);
         if p.is_dir() && seen.insert(expanded.to_lowercase()) {
             out.push(LibraryRoot {
                 id: format!("auto:{}", expanded.to_lowercase()),
                 path: expanded,
                 kind: "roms".into(),
-                label: (*label).into(),
+                label,
                 forced_platform_id: forced.map(|s| s.to_string()),
                 recursive: true,
             });
@@ -656,9 +662,9 @@ pub fn infer_platform_from_path(
         }
     }
 
-    // Check parent directories up to 3 levels for system folder names (e.g. `roms/snes`, `E:\ROMS Switch`)
+    // Check parent directories up to 4 levels for system folder names (e.g. `roms/snes`, `D:\ROMS PS2`, `E:\ROMS Switch`)
     let mut cur = path.parent();
-    for _ in 0..3 {
+    for _ in 0..4 {
         let Some(dir) = cur else {
             break;
         };
@@ -698,46 +704,159 @@ pub fn infer_platform_from_path(
         "vpk" => Some(("vita", "PS Vita")),
         "xiso" => Some(("xbox_orig", "Xbox")),
         "xex" => Some(("xbox360", "Xbox 360")),
+        "iso" => sniff_iso_platform(path),
         _ => None,
     }
 }
 
+/// Probes small disc magic bytes of an `.iso` file when placed in a generic folder without a system name.
+fn sniff_iso_platform(path: &Path) -> Option<(&'static str, &'static str)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path).ok()?;
+    let mut hdr = [0u8; 32];
+    if f.read_exact(&mut hdr).is_ok() {
+        // Wii magic at 0x18..0x1C
+        if hdr[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
+            return Some(("wii", "Nintendo Wii"));
+        }
+        // GameCube magic at 0x1C..0x20
+        if hdr[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+            return Some(("gc", "GameCube"));
+        }
+    }
+    // ISO9660 Primary Volume Descriptor at sector 16 (offset 0x8000)
+    if f.seek(SeekFrom::Start(0x8000)).is_ok() {
+        let mut pvd = [0u8; 1024];
+        if f.read(&mut pvd).unwrap_or(0) >= 64 {
+            let text = String::from_utf8_lossy(&pvd);
+            if text.contains("PSP GAME") {
+                return Some(("psp", "PlayStation Portable"));
+            }
+            if text.contains("PLAYSTATION") {
+                // PS2 ISOs are DVD-sized (> 700 MB) or contain CD001 DVD markers; default to PS2 when > 720 MB
+                let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+                if size > 720 * 1024 * 1024 {
+                    return Some(("ps2", "PlayStation 2"));
+                }
+                return Some(("ps1", "PlayStation"));
+            }
+        }
+    }
+    None
+}
+
 fn map_platform_token(raw: &str) -> Option<(&'static str, &'static str)> {
     let t = raw.trim().to_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    // Multi-word / phrase matches first (supports folders like `ROMS Switch`, `Jogos PlayStation 2`, `Game Boy Advance`)
     if t.contains("switch") {
         return Some(("switch", "Nintendo Switch"));
     }
-    match t.as_str() {
-        "nes" | "famicom" | "fc" => Some(("nes", "NES")),
-        "snes" | "sfc" | "super nintendo" | "superfamicom" => Some(("snes", "Super Nintendo")),
-        "n64" | "nintendo64" => Some(("n64", "Nintendo 64")),
-        "gc" | "gamecube" | "ngc" => Some(("gc", "GameCube")),
-        "wii" => Some(("wii", "Nintendo Wii")),
-        "wiiu" | "wii u" => Some(("wiiu", "Wii U")),
-        "gb" | "gameboy" => Some(("gb", "Game Boy")),
-        "gbc" | "gameboycolor" => Some(("gbc", "Game Boy Color")),
-        "gba" | "gameboyadvance" => Some(("gba", "Game Boy Advance")),
-        "nds" | "ds" | "nintendods" => Some(("nds", "Nintendo DS")),
-        "3ds" | "n3ds" | "nintendo3ds" => Some(("3ds", "Nintendo 3DS")),
-        "ps1" | "psx" | "playstation" => Some(("ps1", "PlayStation")),
-        "ps2" | "playstation2" => Some(("ps2", "PlayStation 2")),
-        "ps3" | "playstation3" => Some(("ps3", "PlayStation 3")),
-        "psp" => Some(("psp", "PlayStation Portable")),
-        "vita" | "psvita" => Some(("vita", "PS Vita")),
-        "ps4" | "playstation4" => Some(("ps4", "PlayStation 4")),
-        "genesis" | "megadrive" | "md" => Some(("genesis", "Mega Drive / Genesis")),
-        "mastersystem" | "sms" => Some(("mastersystem", "Master System")),
-        "gamegear" | "gg" => Some(("gamegear", "Game Gear")),
-        "saturn" => Some(("saturn", "Sega Saturn")),
-        "dreamcast" | "dc" => Some(("dreamcast", "Dreamcast")),
-        "xbox" | "xbox_orig" => Some(("xbox_orig", "Xbox")),
-        "xbox360" | "x360" => Some(("xbox360", "Xbox 360")),
-        "arcade" | "mame" | "fbneo" | "fba" => Some(("arcade", "Arcade")),
-        "neogeo" => Some(("neogeo", "Neo Geo")),
-        "atari2600" => Some(("atari2600", "Atari 2600")),
-        "pce" | "pcengine" | "tg16" => Some(("pce", "PC Engine")),
-        _ => None,
+    if t.contains("wii u") || t.contains("wiiu") {
+        return Some(("wiiu", "Wii U"));
     }
+    if t.contains("game boy advance") || t.contains("gameboy advance") {
+        return Some(("gba", "Game Boy Advance"));
+    }
+    if t.contains("game boy color") || t.contains("gameboy color") {
+        return Some(("gbc", "Game Boy Color"));
+    }
+    if t.contains("game boy") || t.contains("gameboy") {
+        return Some(("gb", "Game Boy"));
+    }
+    if t.contains("super nintendo") || t.contains("super famicom") || t.contains("superfamicom") {
+        return Some(("snes", "Super Nintendo"));
+    }
+    if t.contains("nintendo 64") || t.contains("nintendo64") {
+        return Some(("n64", "Nintendo 64"));
+    }
+    if t.contains("nintendo 3ds") {
+        return Some(("3ds", "Nintendo 3DS"));
+    }
+    if t.contains("nintendo ds") {
+        return Some(("nds", "Nintendo DS"));
+    }
+    if t.contains("playstation 4") || t.contains("playstation4") {
+        return Some(("ps4", "PlayStation 4"));
+    }
+    if t.contains("playstation 3") || t.contains("playstation3") {
+        return Some(("ps3", "PlayStation 3"));
+    }
+    if t.contains("playstation 2") || t.contains("playstation2") {
+        return Some(("ps2", "PlayStation 2"));
+    }
+    if t.contains("playstation portable") {
+        return Some(("psp", "PlayStation Portable"));
+    }
+    if t.contains("ps vita") || t.contains("psvita") {
+        return Some(("vita", "PS Vita"));
+    }
+    if t.contains("playstation") {
+        return Some(("ps1", "PlayStation"));
+    }
+    if t.contains("gamecube") || t.contains("game cube") {
+        return Some(("gc", "GameCube"));
+    }
+    if t.contains("mega drive") || t.contains("megadrive") || t.contains("genesis") {
+        return Some(("genesis", "Mega Drive / Genesis"));
+    }
+    if t.contains("master system") || t.contains("mastersystem") {
+        return Some(("mastersystem", "Master System"));
+    }
+    if t.contains("game gear") || t.contains("gamegear") {
+        return Some(("gamegear", "Game Gear"));
+    }
+    if t.contains("dreamcast") {
+        return Some(("dreamcast", "Dreamcast"));
+    }
+    if t.contains("xbox 360") || t.contains("xbox360") {
+        return Some(("xbox360", "Xbox 360"));
+    }
+    if t.contains("neo geo") || t.contains("neogeo") {
+        return Some(("neogeo", "Neo Geo"));
+    }
+    if t.contains("pc engine") || t.contains("pcengine") {
+        return Some(("pce", "PC Engine"));
+    }
+
+    // Tokenized word match (handles `ROMS PS2`, `Jogos_GBA`, `emuladores-snes`, etc.)
+    for token in t.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let hit = match token {
+            "nes" | "famicom" | "fc" => Some(("nes", "NES")),
+            "snes" | "sfc" => Some(("snes", "Super Nintendo")),
+            "n64" => Some(("n64", "Nintendo 64")),
+            "gc" | "ngc" => Some(("gc", "GameCube")),
+            "wii" => Some(("wii", "Nintendo Wii")),
+            "gb" => Some(("gb", "Game Boy")),
+            "gbc" => Some(("gbc", "Game Boy Color")),
+            "gba" => Some(("gba", "Game Boy Advance")),
+            "nds" | "ds" | "nintendods" => Some(("nds", "Nintendo DS")),
+            "3ds" | "n3ds" | "nintendo3ds" => Some(("3ds", "Nintendo 3DS")),
+            "ps1" | "psx" => Some(("ps1", "PlayStation")),
+            "ps2" => Some(("ps2", "PlayStation 2")),
+            "ps3" => Some(("ps3", "PlayStation 3")),
+            "psp" => Some(("psp", "PlayStation Portable")),
+            "vita" => Some(("vita", "PS Vita")),
+            "ps4" => Some(("ps4", "PlayStation 4")),
+            "md" => Some(("genesis", "Mega Drive / Genesis")),
+            "sms" => Some(("mastersystem", "Master System")),
+            "gg" => Some(("gamegear", "Game Gear")),
+            "saturn" => Some(("saturn", "Sega Saturn")),
+            "dc" => Some(("dreamcast", "Dreamcast")),
+            "xbox" => Some(("xbox_orig", "Xbox")),
+            "x360" => Some(("xbox360", "Xbox 360")),
+            "arcade" | "mame" | "fbneo" | "fba" => Some(("arcade", "Arcade")),
+            "atari2600" => Some(("atari2600", "Atari 2600")),
+            "pce" | "tg16" => Some(("pce", "PC Engine")),
+            _ => None,
+        };
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    None
 }
 
 fn is_rom_extension(ext: &str) -> bool {
@@ -795,7 +914,11 @@ pub fn scan_emulator_roms(
     user_roots: &[LibraryRoot],
     emulators: &[EmulatorProfile],
 ) -> Result<(Vec<GameRecord>, Vec<String>)> {
-    let mut all_roots = user_roots.to_vec();
+    let mut all_roots: Vec<LibraryRoot> = user_roots
+        .iter()
+        .filter(|r| r.kind.is_empty() || r.kind.eq_ignore_ascii_case("roms"))
+        .cloned()
+        .collect();
     let mut seen_root_paths: HashSet<String> = all_roots
         .iter()
         .map(|r| r.path.to_lowercase())
@@ -814,7 +937,7 @@ pub fn scan_emulator_roms(
         if !root_path.is_dir() {
             continue;
         }
-        let max_depth = if root.recursive { 4 } else { 1 };
+        let max_depth = if root.recursive { 5 } else { 1 };
 
         let mut m3u_referenced: HashSet<PathBuf> = HashSet::new();
         let mut raw_files: Vec<PathBuf> = Vec::new();
@@ -1350,6 +1473,14 @@ mod tests {
         assert_eq!(
             infer_platform_from_path(Path::new(r"C:\Emulation\roms\snes\Super Metroid.sfc"), None),
             Some(("snes", "Super Nintendo"))
+        );
+        assert_eq!(
+            infer_platform_from_path(Path::new(r"D:\Meus Jogos\ROMs PS2\God of War.iso"), None),
+            Some(("ps2", "PlayStation 2"))
+        );
+        assert_eq!(
+            infer_platform_from_path(Path::new(r"F:\Biblioteca\Jogos PlayStation 1\Metal Gear Solid.chd"), None),
+            Some(("ps1", "PlayStation"))
         );
     }
 

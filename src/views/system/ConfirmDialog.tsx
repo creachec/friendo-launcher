@@ -24,7 +24,7 @@ export function ConfirmDialog({ entry }: ScreenProps) {
       <div class="screen-overlay" />
       <div class="dialog panel-strong" role="alertdialog" aria-label={p.title}>
         <h2 class="t-title">{p.title}</h2>
-        {p.body && <p class="t-body" style={{ margin: 0, color: "var(--text-dim)" }}>{p.body}</p>}
+        {p.body && <p class="t-body" style={{ margin: 0, color: "var(--text-dim)", whiteSpace: "pre-line" }}>{p.body}</p>}
         <div class="hero-actions" style={{ justifyContent: "flex-end" }}>
           <Button id="confirm:cancel" label="Cancelar" autoFocus onConfirm={() => closeScreen(entry.key)} />
           <Button

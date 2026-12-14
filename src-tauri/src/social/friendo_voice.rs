@@ -29,9 +29,9 @@ use tokio_tungstenite::{
 };
 
 pub const VAULT_TOKEN_KEY: &str = "friendo_voice_token";
-pub const DEFAULT_SPACEBAR_API: &str = "";
-pub const DEFAULT_SPACEBAR_GATEWAY: &str = "";
-pub const DEFAULT_FRIENDO_VOZ_BASE: &str = "";
+pub const DEFAULT_SPACEBAR_API: &str = "https://150-230-87-223.sslip.io/api/v9";
+pub const DEFAULT_SPACEBAR_GATEWAY: &str = "wss://150-230-87-223.sslip.io/?encoding=json&v=9";
+pub const DEFAULT_FRIENDO_VOZ_BASE: &str = "https://friendo.137-131-179-91.sslip.io";
 const GATEWAY_USER_AGENT: &str = "FriendoLauncher/1.0 (Windows)";
 const CONNECT_TIMEOUT_SECS: u64 = 15;
 const READY_TIMEOUT_SECS: u64 = 15;
@@ -2228,10 +2228,358 @@ impl FriendoVoiceManager {
     }
 }
 
+/// Session imported locally (read-only) from an installed Friendo Voice desktop app.
+/// Never derives `Debug` with the raw token to avoid accidental secret logging.
+#[derive(Clone)]
+pub struct ImportedFriendoSession {
+    pub token: String,
+    pub email: Option<String>,
+    pub api_url: String,
+    pub gateway_url: String,
+    pub media_url: String,
+}
+
+impl std::fmt::Debug for ImportedFriendoSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportedFriendoSession")
+            .field("token", &"<redacted>")
+            .field("email", &self.email)
+            .field("api_url", &self.api_url)
+            .finish()
+    }
+}
+
+fn friendo_voice_leveldb_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs_out = Vec::new();
+    if let Some(local) = dirs::data_local_dir() {
+        dirs_out.push(
+            local
+                .join("Friendo Voice")
+                .join("WebView2")
+                .join("EBWebView")
+                .join("Default")
+                .join("Local Storage")
+                .join("leveldb"),
+        );
+    }
+    if let Some(roaming) = dirs::config_dir() {
+        dirs_out.push(
+            roaming
+                .join("Friendo Voice")
+                .join("Local Storage")
+                .join("leveldb"),
+        );
+    }
+    dirs_out
+}
+
+/// True when the Friendo Voice desktop application (2.0 WebView2 or 1.x) is installed on this PC.
+pub fn detect_installed_app() -> bool {
+    if let Some(local) = dirs::data_local_dir() {
+        if local
+            .join("Programs")
+            .join("Friendo Voice")
+            .join("Friendo Voice.exe")
+            .is_file()
+        {
+            return true;
+        }
+    }
+    friendo_voice_leveldb_dirs().into_iter().any(|d| d.is_dir())
+}
+
+fn read_file_shared(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::read(path)
+    }
+}
+
+fn read_varint(data: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    while *pos < data.len() && shift < 64 {
+        let b = data[*pos];
+        *pos += 1;
+        result |= ((b & 0x7f) as u64) << shift;
+        if b & 0x80 == 0 {
+            return Some(result);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn decode_leveldb_block(file: &[u8], offset: u64, size: u64) -> Option<Vec<u8>> {
+    let start = usize::try_from(offset).ok()?;
+    let len = usize::try_from(size).ok()?;
+    let end = start.checked_add(len)?;
+    let trailer = end.checked_add(1)?;
+    if trailer > file.len() || len > 16 * 1024 * 1024 {
+        return None;
+    }
+    let raw = &file[start..end];
+    match file[end] {
+        0 => Some(raw.to_vec()),
+        1 => snap::raw::Decoder::new().decompress_vec(raw).ok(),
+        _ => None,
+    }
+}
+
+/// Extracts uncompressed + Snappy-decompressed payloads from a LevelDB `.ldb` SSTable or `.log` file.
+fn collect_leveldb_payload_chunks(bytes: &[u8], is_ldb: bool) -> Vec<Vec<u8>> {
+    let mut chunks = Vec::new();
+    const LDB_MAGIC: [u8; 8] = [0x57, 0xfb, 0x80, 0x8b, 0x24, 0x75, 0x47, 0xdb];
+    if is_ldb && bytes.len() >= 48 && bytes[bytes.len() - 8..] == LDB_MAGIC {
+        let footer = &bytes[bytes.len() - 48..bytes.len() - 8];
+        let mut p = 0usize;
+        // Skip metaindex_handle (offset, size), then read index_handle (offset, size)
+        if read_varint(footer, &mut p).is_some() && read_varint(footer, &mut p).is_some() {
+            if let (Some(idx_off), Some(idx_sz)) = (read_varint(footer, &mut p), read_varint(footer, &mut p)) {
+                if let Some(index_block) = decode_leveldb_block(bytes, idx_off, idx_sz) {
+                    // Index block ends with restart array + num_restarts (u32 LE)
+                    if index_block.len() >= 4 {
+                        let restarts = u32::from_le_bytes(
+                            index_block[index_block.len() - 4..].try_into().unwrap_or([0; 4]),
+                        ) as usize;
+                        let limit = index_block.len().saturating_sub(4 + restarts.saturating_mul(4));
+                        let mut ip = 0usize;
+                        while ip < limit {
+                            let Some(_shared) = read_varint(&index_block[..limit], &mut ip) else { break };
+                            let Some(non_shared) = read_varint(&index_block[..limit], &mut ip) else { break };
+                            let Some(val_len) = read_varint(&index_block[..limit], &mut ip) else { break };
+                            let key_end = ip.saturating_add(non_shared as usize);
+                            let val_end = key_end.saturating_add(val_len as usize);
+                            if val_end > limit {
+                                break;
+                            }
+                            let mut vp = key_end;
+                            if let (Some(boff), Some(bsz)) = (
+                                read_varint(&index_block[..val_end], &mut vp),
+                                read_varint(&index_block[..val_end], &mut vp),
+                            ) {
+                                if let Some(blk) = decode_leveldb_block(bytes, boff, bsz) {
+                                    chunks.push(blk);
+                                }
+                            }
+                            ip = val_end;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if chunks.is_empty() {
+        // Also strip LevelDB 32 KiB WAL block headers (7 bytes per physical record) if `.log`
+        const BLOCK_SIZE: usize = 32768;
+        let mut assembled = Vec::with_capacity(bytes.len());
+        let mut blk_start = 0usize;
+        while blk_start < bytes.len() {
+            let blk_end = (blk_start + BLOCK_SIZE).min(bytes.len());
+            let mut p = blk_start;
+            while p + 7 <= blk_end {
+                let len = u16::from_le_bytes([bytes[p + 4], bytes[p + 5]]) as usize;
+                let rec_type = bytes[p + 6];
+                if rec_type == 0 || p + 7 + len > blk_end {
+                    break;
+                }
+                assembled.extend_from_slice(&bytes[p + 7..p + 7 + len]);
+                p += 7 + len;
+            }
+            blk_start = blk_end;
+        }
+        if !assembled.is_empty() {
+            chunks.push(assembled);
+        }
+        chunks.push(bytes.to_vec());
+    }
+    chunks
+}
+
+fn find_json_object_end(s: &str, start: usize) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(start) != Some(&b'{') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    for (idx, &b) in bytes[start..].iter().enumerate() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(start + idx + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn parse_session_json(json_text: &str) -> Option<ImportedFriendoSession> {
+    let val: serde_json::Value = serde_json::from_str(json_text).ok()?;
+    // 1. Modern `fv_session` format: `{ "token": "...", "apiBase": "...", "email": "..." }`
+    if let Some(tok) = val.get("token").and_then(|v| v.as_str()).map(str::trim).filter(|t| t.len() >= 16) {
+        let api = val
+            .get("apiBase")
+            .or_else(|| val.get("api_url"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://"))
+            .unwrap_or(DEFAULT_SPACEBAR_API)
+            .to_string();
+        let email = val.get("email").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        return Some(ImportedFriendoSession {
+            token: tok.to_string(),
+            email,
+            api_url: api,
+            gateway_url: DEFAULT_SPACEBAR_GATEWAY.to_string(),
+            media_url: DEFAULT_FRIENDO_VOZ_BASE.to_string(),
+        });
+    }
+    // 2. Legacy `userinfos` format: `{ "currentuser": "<id>", "users": { "<id>": { "token": "...", "email": "..." } } }`
+    let users = val.get("users")?.as_object()?;
+    let preferred_id = val.get("currentuser").and_then(|v| v.as_str());
+    let entry = preferred_id
+        .and_then(|id| users.get(id))
+        .or_else(|| users.values().find(|u| u.get("token").and_then(|t| t.as_str()).is_some_and(|t| t.len() >= 16)))?;
+    let tok = entry.get("token")?.as_str()?.trim();
+    if tok.len() < 16 {
+        return None;
+    }
+    let email = entry.get("email").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let api = normalize_api_base(
+        entry
+            .pointer("/serverurls/api")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://"))
+            .unwrap_or(DEFAULT_SPACEBAR_API),
+    );
+    Some(ImportedFriendoSession {
+        token: tok.to_string(),
+        email,
+        api_url: api,
+        gateway_url: DEFAULT_SPACEBAR_GATEWAY.to_string(),
+        media_url: DEFAULT_FRIENDO_VOZ_BASE.to_string(),
+    })
+}
+
+/// Scans a raw LevelDB chunk for `fv_session` or `userinfos` JSON (both UTF-8 and UTF-16LE Chromium encodings).
+pub fn extract_session_from_chunk(chunk: &[u8]) -> Option<ImportedFriendoSession> {
+    let mut candidates: Vec<ImportedFriendoSession> = Vec::new();
+    for key in ["fv_session", "userinfos"] {
+        let needle = key.as_bytes();
+        let mut search_from = 0usize;
+        while let Some(rel) = chunk[search_from..].windows(needle.len()).position(|w| w == needle) {
+            let pos = search_from + rel + needle.len();
+            search_from = pos;
+            // Chromium localStorage value starts shortly after the key (`0x01` + UTF-8 or `0x00` + UTF-16LE)
+            let scan_end = (pos + 24).min(chunk.len());
+            // Try UTF-8 JSON `{`
+            if let Some(b_off) = chunk[pos..scan_end].iter().position(|&b| b == b'{') {
+                let start = pos + b_off;
+                let window_end = (start + 65536).min(chunk.len());
+                let slice = String::from_utf8_lossy(&chunk[start..window_end]);
+                if let Some(end) = find_json_object_end(&slice, 0) {
+                    if let Some(sess) = parse_session_json(&slice[..end]) {
+                        candidates.push(sess);
+                        continue;
+                    }
+                }
+            }
+            // Try UTF-16LE JSON `{\0`
+            if let Some(u_off) = chunk[pos..scan_end].windows(2).position(|w| w == [b'{', 0]) {
+                let start = pos + u_off;
+                let window_end = (start + 131072).min(chunk.len());
+                let raw = &chunk[start..window_end];
+                let units: Vec<u16> = raw
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                let decoded = String::from_utf16_lossy(&units);
+                if let Some(end) = find_json_object_end(&decoded, 0) {
+                    if let Some(sess) = parse_session_json(&decoded[..end]) {
+                        candidates.push(sess);
+                    }
+                }
+            }
+        }
+    }
+    // Prefer the last match in the log/block (most recent write)
+    candidates.pop()
+}
+
+/// Reads the active session (read-only) from the installed Friendo Voice desktop app on this PC.
+pub fn extract_installed_app_session() -> Option<ImportedFriendoSession> {
+    for dir in friendo_voice_leveldb_dirs() {
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut files: Vec<(std::time::SystemTime, bool, std::path::PathBuf)> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                if ext != "log" && ext != "ldb" {
+                    continue;
+                }
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                files.push((mtime, ext == "ldb", p));
+            }
+        }
+        // Newest files first (`.log` WAL usually has the freshest session)
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_mtime, is_ldb, path) in files {
+            let Ok(bytes) = read_file_shared(&path) else { continue };
+            for chunk in collect_leveldb_payload_chunks(&bytes, is_ldb) {
+                if let Some(sess) = extract_session_from_chunk(&chunk) {
+                    return Some(sess);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn normalize_api_base(api_url: &str) -> String {
     let trimmed = api_url.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         DEFAULT_SPACEBAR_API.to_string()
+    } else if trimmed.ends_with("/api") {
+        format!("{trimmed}/v9")
     } else {
         trimmed.to_string()
     }
@@ -2626,11 +2974,40 @@ mod tests {
     }
 
     #[test]
-    fn derives_gateway_and_media_from_api_url_and_rejects_empty_server() {
-        assert!(require_api_base("").is_err());
-        assert!(require_media_base("   ").is_err());
+    fn derives_gateway_and_media_from_api_url_and_uses_official_defaults() {
+        assert_eq!(require_api_base("").unwrap(), DEFAULT_SPACEBAR_API);
+        assert_eq!(require_api_base("https://voice.example/api").unwrap(), "https://voice.example/api/v9");
+        assert_eq!(require_media_base("   ").unwrap(), DEFAULT_FRIENDO_VOZ_BASE);
         let (gw, media) = derive_endpoints_from_api("https://voice.example/api/v9");
         assert_eq!(gw, "wss://voice.example/?encoding=json&v=9");
         assert_eq!(media, "https://voice.example");
+    }
+
+    #[test]
+    fn extracts_session_from_utf8_and_utf16le_leveldb_chunks() {
+        let utf8_chunk = b"prefix\x00fv_session\x01{\"token\":\"tok_1234567890abcdef\",\"email\":\"user@example.com\",\"apiBase\":\"https://voice.example/api/v9\"}tail";
+        let s1 = extract_session_from_chunk(utf8_chunk).expect("utf8 fv_session");
+        assert_eq!(s1.token, "tok_1234567890abcdef");
+        assert_eq!(s1.email.as_deref(), Some("user@example.com"));
+        assert_eq!(s1.api_url, "https://voice.example/api/v9");
+
+        let legacy_json = r#"{"currentuser":"42","users":{"42":{"token":"legacy_token_0987654321","email":"legacy@example.com"}}}"#;
+        let mut u16_chunk = b"hdr_userinfos\x00".to_vec();
+        for u in legacy_json.encode_utf16() {
+            u16_chunk.extend_from_slice(&u.to_le_bytes());
+        }
+        let s2 = extract_session_from_chunk(&u16_chunk).expect("utf16le userinfos");
+        assert_eq!(s2.token, "legacy_token_0987654321");
+        assert_eq!(s2.email.as_deref(), Some("legacy@example.com"));
+        assert_eq!(s2.api_url, DEFAULT_SPACEBAR_API);
+    }
+
+    #[test]
+    #[ignore = "read-only local check against installed Friendo Voice desktop app (never logs secrets)"]
+    fn detects_and_extracts_installed_friendo_voice_session() {
+        assert!(detect_installed_app(), "Friendo Voice app directory not detected");
+        let sess = extract_installed_app_session().expect("session should be readable from installed Friendo Voice LevelDB");
+        assert!(sess.token.len() >= 16);
+        assert!(sess.api_url.starts_with("https://") && sess.api_url.ends_with("/api/v9"));
     }
 }
