@@ -1,7 +1,7 @@
 use gilrs::{Axis, Button, Event, EventType, Gilrs};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 
@@ -69,18 +69,25 @@ pub struct GamepadService {
     game_running: Arc<AtomicBool>,
     overlay_visible: Arc<AtomicBool>,
     last_device_kind: Arc<Mutex<String>>,
+    chord_map: Arc<RwLock<super::guide_chord::ChordMap>>,
 }
 
 impl GamepadService {
-    pub fn start(app: tauri::AppHandle, game_running: Arc<AtomicBool>) -> Self {
+    pub fn start(
+        app: tauri::AppHandle,
+        game_running: Arc<AtomicBool>,
+        initial_chord_map: super::guide_chord::ChordMap,
+    ) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let overlay_visible = Arc::new(AtomicBool::new(false));
         let last_device_kind = Arc::new(Mutex::new("xbox".to_string()));
+        let chord_map = Arc::new(RwLock::new(initial_chord_map));
 
         let thread_stop = stop_flag.clone();
         let thread_game_running = game_running.clone();
         let thread_overlay_visible = overlay_visible.clone();
         let thread_device_kind = last_device_kind.clone();
+        let thread_chord_map = chord_map.clone();
 
         std::thread::Builder::new()
             .name("friendo-gamepad-loop".into())
@@ -91,6 +98,7 @@ impl GamepadService {
                     thread_game_running,
                     thread_overlay_visible,
                     thread_device_kind,
+                    thread_chord_map,
                 );
             })
             .ok();
@@ -100,6 +108,13 @@ impl GamepadService {
             game_running,
             overlay_visible,
             last_device_kind,
+            chord_map,
+        }
+    }
+
+    pub fn set_chord_map(&self, map: super::guide_chord::ChordMap) {
+        if let Ok(mut guard) = self.chord_map.write() {
+            *guard = map;
         }
     }
 
@@ -409,6 +424,7 @@ fn run_gamepad_loop(
     game_running: Arc<AtomicBool>,
     overlay_visible: Arc<AtomicBool>,
     last_device_kind: Arc<Mutex<String>>,
+    chord_map: Arc<RwLock<super::guide_chord::ChordMap>>,
 ) {
     let mut gilrs_opt = Gilrs::new().ok();
 
@@ -423,7 +439,11 @@ fn run_gamepad_loop(
     let mut last_guide_fired = Instant::now() - Duration::from_secs(5);
     // Guide combos and mouse mode (XInput pads: see guide_chord / pad_mouse).
     #[cfg(windows)]
-    let mut chord = super::guide_chord::GuideChord::default();
+    let mut chord = super::guide_chord::GuideChord::with_map(
+        chord_map.read().map(|g| *g).unwrap_or_default(),
+    );
+    #[cfg(not(windows))]
+    let _ = &chord_map;
     #[cfg(windows)]
     let mut prev_xinput_buttons: u16 = 0;
     #[cfg(windows)]
@@ -479,6 +499,13 @@ fn run_gamepad_loop(
             xinput_connected = pad.is_some();
             let pad = pad.unwrap_or_default();
 
+            // Refresh Guide-chord bindings only when Guide is not currently held.
+            if !chord.held() {
+                if let Ok(latest) = chord_map.read() {
+                    chord.set_map(*latest);
+                }
+            }
+
             // Guide alone toggles the HUD when released; with another button it is a combo.
             let went_down = pad.w_buttons & !prev_xinput_buttons;
             prev_xinput_buttons = pad.w_buttons;
@@ -519,10 +546,14 @@ fn run_gamepad_loop(
                             crate::system::toast_window::quick_toast(&app, "Modo mouse desligado", "O controle voltou a navegar.");
                         } else {
                             pad_mouse = Some(super::pad_mouse::PadMouse::new(pad.w_buttons));
+                            let mouse_btn = super::guide_chord::ChordMap::button_label(chord.map().toggle_mouse);
+                            let body = format!(
+                                "Analógico esquerdo move · A clica · B botão direito · Guide + {mouse_btn} desliga"
+                            );
                             crate::system::toast_window::quick_toast(
                                 &app,
                                 "Modo mouse ligado",
-                                "Analógico esquerdo move · A clica · B botão direito · Guide + Select desliga",
+                                &body,
                             );
                         }
                     }

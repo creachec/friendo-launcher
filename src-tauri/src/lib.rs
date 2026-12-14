@@ -1943,6 +1943,13 @@ fn apply_runtime_settings(app: &AppHandle, settings: &ShellSettings) {
         .sessions
         .modo_gamer
         .configure(settings.modo_gamer_auto_boost, settings.modo_gamer_wsl_shutdown, None);
+    if let Ok(guard) = state.gamepad_service.lock() {
+        if let Some(svc) = guard.as_ref() {
+            svc.set_chord_map(input::guide_chord::ChordMap::from_settings(
+                &settings.guide_chord_remap,
+            ));
+        }
+    }
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
@@ -2329,7 +2336,14 @@ pub fn run() {
             }
 
             // 1. Start native Gamepad + Xbox Guide button (ordinal 100) listener
-            let gp_service = GamepadService::start(handle.clone(), game_running_flag.clone());
+            let initial_chord_map = input::guide_chord::ChordMap::from_settings(
+                &app.state::<AppState>().db.get_settings().guide_chord_remap,
+            );
+            let gp_service = GamepadService::start(
+                handle.clone(),
+                game_running_flag.clone(),
+                initial_chord_map,
+            );
             let hud_visible = gp_service.overlay_flag();
             if let Ok(mut guard) = app.state::<AppState>().gamepad_service.lock() {
                 *guard = Some(gp_service);

@@ -11,6 +11,7 @@ import {
   type Action,
   type PadFamily,
 } from "./actions";
+import { applyRemap, type Bindings } from "./remap";
 
 // ============================================================================
 // Unified input (ADR-0006). Each press arrives exactly once:
@@ -42,6 +43,8 @@ export interface InputOptions {
   subscribeGamepad?: (cb: (ev: RustGamepadEvent) => void) => Promise<() => void>;
   /** Nintendo-style A/B swap, read on every press so the setting applies live. */
   swapConfirmBack: () => boolean;
+  /** Launcher bindings (Ajustes › Controle › Remapear botões), read on every press. */
+  bindings?: () => Bindings;
   /** F11. */
   onToggleFullscreen?: () => void;
   /** Does this window have focus? Defaults to `document.hasFocus()`. */
@@ -97,7 +100,13 @@ export function installInput(opts: InputOptions): () => void {
 
   const emit = (action: Action, source: InputSource) => {
     setSource(source);
-    opts.onAction(source === "keyboard" ? action : applyButtonSwap(action, opts.swapConfirmBack()));
+    opts.onAction(
+      source === "keyboard"
+        ? action
+        : opts.bindings
+          ? applyRemap(action, opts.bindings())
+          : applyButtonSwap(action, opts.swapConfirmBack()),
+    );
   };
 
   // --- Keyboard -------------------------------------------------------------

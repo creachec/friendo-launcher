@@ -8,6 +8,7 @@ import {
   BUILTIN_THEME_PRESETS,
 } from "../theme/presets";
 import { legacyPresetFor, resolveTheme, type ResolvedTheme } from "../theme/manifest";
+import { resolveBindings, type Bindings } from "../nav/remap";
 import type {
   ActiveGameSession,
   DashNotification,
@@ -179,6 +180,11 @@ export const resolvedTheme = computed<ResolvedTheme>(() =>
 
 /** Same colours as a legacy preset, for WebGL and screens not migrated yet. */
 export const activeTheme = computed<ThemePreset>(() => legacyPresetFor(resolvedTheme.value));
+
+/** Active controller button bindings (bijection) resolved from remap + A/B swap. */
+export const padBindings = computed<Bindings>(() =>
+  resolveBindings(settings.value.buttonRemap, settings.value.swapConfirmBack),
+);
 
 export const standbyActive = computed<boolean>(() => Boolean(activeSession.value?.standbyActive));
 

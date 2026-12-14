@@ -2,6 +2,8 @@
 // Friendo Launcher — Shared TypeScript Contract (1:1 mirror of Rust models.rs)
 // ============================================================================
 
+import type { ButtonRemap, GuideChordRemap } from "./nav/remap";
+
 export type GameProviderId =
   | "steam"
   | "epic"
@@ -546,4 +548,8 @@ export interface ShellSettings {
   startFullscreen: boolean;
   /** "auto" follows the controller in use; otherwise a fixed glyph family. */
   glyphStyle: "auto" | "xbox" | "playstation" | "switch";
+  /** Controller launcher button overrides (only differences from the default). */
+  buttonRemap: ButtonRemap;
+  /** Controller Guide-chord overrides (`screenshot`, `instantReplay`, `toggleMouse`, `altTab`). */
+  guideChordRemap: GuideChordRemap;
 }

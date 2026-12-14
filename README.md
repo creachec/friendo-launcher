@@ -59,6 +59,7 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Foco espacial unificado**: navegue por qualquer tela só com o direcional.
 - **Glifos automáticos** de Xbox, PlayStation e Nintendo, conforme o controle conectado.
 - **Troca de A/B** opcional, no estilo Nintendo.
+- **Remapeamento de botões e atalhos com o Guide** em **Ajustes › Controle**, com troca automática de conflitos, atualização dos glifos e verificação de 10 s ao mudar Confirmar/Voltar.
 - **Área segura para TV** calibrável de 0 a 10%.
 - **Superfície WebGPU HDR 16-bit extended**, com fallback automático para SDR.
 
