@@ -122,22 +122,31 @@ pub fn scan_media_gallery_with_root(
         if let Some(video_dir) = dirs::video_dir() {
             sources.push((video_dir.join("Captures"), "Windows Captures".into(), false));
             sources.push((video_dir.join("NVIDIA"), "NVIDIA Captures".into(), false));
+            sources.push((video_dir.join("Radeon ReLive"), "AMD Adrenalin".into(), false));
             // GeForce Experience / NVIDIA App also saves game folders directly under Videos
             if let Ok(rd) = std::fs::read_dir(&video_dir) {
                 for entry in rd.flatten() {
                     let p = entry.path();
                     if p.is_dir() {
                         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                        if !name.eq_ignore_ascii_case("Captures") && !name.eq_ignore_ascii_case("NVIDIA") {
-                            sources.push((p, format!("NVIDIA — {name}"), false));
+                        if !name.eq_ignore_ascii_case("Captures")
+                            && !name.eq_ignore_ascii_case("NVIDIA")
+                            && !name.eq_ignore_ascii_case("Radeon ReLive")
+                        {
+                            sources.push((p, format!("Vídeos — {name}"), false));
                         }
                     }
                 }
             }
         }
 
+        if let Some(amd_custom) = super::replay::amd_custom_capture_dir() {
+            sources.push((amd_custom, "AMD Adrenalin".into(), false));
+        }
+
         if let Some(pic_dir) = dirs::picture_dir() {
             sources.push((pic_dir.join("Screenshots"), "Screenshots".into(), false));
+            sources.push((pic_dir.join("Radeon ReLive"), "AMD Adrenalin".into(), false));
         }
 
         // Steam userdata\*\760\remote
@@ -521,7 +530,96 @@ fn capture_primary_screen_to_png(_out_path: &Path) -> Result<()> {
     bail!("captura GDI disponível apenas no Windows");
 }
 
-/// Captures a real MP4 clip using `ffmpeg` (`gdigrab` + `h264_nvenc` with automatic `libx264` fallback).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayEncoder {
+    Nvenc,
+    Amf,
+    Qsv,
+    X264,
+}
+
+impl ReplayEncoder {
+    pub const CASCADE: [Self; 4] = [Self::Nvenc, Self::Amf, Self::Qsv, Self::X264];
+
+    fn extra_timeout_secs(self) -> u32 {
+        match self {
+            Self::X264 => 30,
+            _ => 20,
+        }
+    }
+}
+
+/// Builds the ffmpeg argument list for `save_instant_replay` using hardware-safe
+/// encoder options verified on FFmpeg (`h264_nvenc`, `h264_amf`, `h264_qsv`, `libx264`).
+pub fn build_replay_ffmpeg_args(encoder: ReplayEncoder, secs: &str, out_path: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-y",
+        "-f",
+        "gdigrab",
+        "-framerate",
+        "30",
+        "-t",
+        secs,
+        "-i",
+        "desktop",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+
+    let codec_args: &[&str] = match encoder {
+        ReplayEncoder::Nvenc => &[
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+        ReplayEncoder::Amf => &[
+            "-c:v",
+            "h264_amf",
+            "-quality",
+            "speed",
+            "-rc",
+            "cqp",
+            "-qp_i",
+            "23",
+            "-qp_p",
+            "23",
+            "-qp_b",
+            "23",
+            "-pix_fmt",
+            "nv12",
+        ],
+        ReplayEncoder::Qsv => &[
+            "-c:v",
+            "h264_qsv",
+            "-preset",
+            "veryfast",
+            "-global_quality",
+            "23",
+            "-pix_fmt",
+            "nv12",
+        ],
+        ReplayEncoder::X264 => &[
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    };
+    args.extend(codec_args.iter().map(|s| (*s).to_string()));
+    args.push(out_path.to_string());
+    args
+}
+
+/// Captures a real MP4 clip using `ffmpeg` (`gdigrab`), cascading through hardware
+/// encoders (`h264_nvenc` → `h264_amf` → `h264_qsv`) with automatic `libx264` fallback.
 pub async fn save_instant_replay(
     app_data_dir: &Path,
     duration_sec: u32,
@@ -533,60 +631,24 @@ pub async fn save_instant_replay(
     let out_path = dir.join(format!("clip_{ts}_{secs}s.mp4"));
     let out_str = out_path.to_string_lossy().to_string();
     let secs_str = secs.to_string();
+    let ffmpeg_exe = super::game_stream::find_voice_tools()
+        .0
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"));
 
-    // Try hardware NVENC first
-    let nvenc_ok = run_ffmpeg_capture(
-        &[
-            "-y",
-            "-f",
-            "gdigrab",
-            "-framerate",
-            "30",
-            "-t",
-            &secs_str,
-            "-i",
-            "desktop",
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            "p4",
-            "-pix_fmt",
-            "yuv420p",
-            &out_str,
-        ],
-        secs + 20,
-    )
-    .await;
-
-    if !nvenc_ok {
-        // Software libx264 fallback
-        let x264_ok = run_ffmpeg_capture(
-            &[
-                "-y",
-                "-f",
-                "gdigrab",
-                "-framerate",
-                "30",
-                "-t",
-                &secs_str,
-                "-i",
-                "desktop",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "23",
-                "-pix_fmt",
-                "yuv420p",
-                &out_str,
-            ],
-            secs + 30,
-        )
-        .await;
-        if !x264_ok || !out_path.exists() {
-            bail!("ffmpeg falhou ao gravar clipe (verifique se ffmpeg está no PATH)");
+    let mut encoded = false;
+    for encoder in ReplayEncoder::CASCADE {
+        let args = build_replay_ffmpeg_args(encoder, &secs_str, &out_str);
+        if run_ffmpeg_capture(&ffmpeg_exe, &args, secs + encoder.extra_timeout_secs()).await
+            && std::fs::metadata(&out_path).map(|m| m.len() > 0).unwrap_or(false)
+        {
+            encoded = true;
+            break;
         }
+    }
+
+    if !encoded {
+        let _ = std::fs::remove_file(&out_path);
+        bail!("ffmpeg falhou ao gravar clipe (verifique se ffmpeg está instalado)");
     }
 
     build_gallery_item(
@@ -597,9 +659,9 @@ pub async fn save_instant_replay(
     )
 }
 
-async fn run_ffmpeg_capture(args: &[&str], timeout_secs: u32) -> bool {
-    let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.args(args);
+async fn run_ffmpeg_capture(ffmpeg_exe: &Path, args: &[String], timeout_secs: u32) -> bool {
+    let mut cmd = tokio::process::Command::new(ffmpeg_exe);
+    cmd.args(args).kill_on_drop(true);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -699,6 +761,32 @@ mod tests {
     fn steam_screenshot_appid_extraction() {
         let p = Path::new(r"C:\Program Files (x86)\Steam\userdata\28407232\760\remote\730\screenshots\20261202_1.jpg");
         assert_eq!(extract_steam_screenshot_appid(p).as_deref(), Some("730"));
+    }
+
+    #[test]
+    fn replay_ffmpeg_encoder_cascade_uses_valid_flags_per_vendor() {
+        assert_eq!(
+            ReplayEncoder::CASCADE,
+            [
+                ReplayEncoder::Nvenc,
+                ReplayEncoder::Amf,
+                ReplayEncoder::Qsv,
+                ReplayEncoder::X264
+            ]
+        );
+        let amf = build_replay_ffmpeg_args(ReplayEncoder::Amf, "15", "out.mp4");
+        assert!(amf.contains(&"h264_amf".to_string()));
+        assert!(amf.contains(&"nv12".to_string()));
+        assert!(amf.contains(&"-rc".to_string()));
+        assert!(!amf.contains(&"-crf".to_string()));
+        assert!(!amf.contains(&"-global_quality".to_string()));
+
+        let qsv = build_replay_ffmpeg_args(ReplayEncoder::Qsv, "15", "out.mp4");
+        assert!(qsv.contains(&"h264_qsv".to_string()));
+        assert!(qsv.contains(&"-global_quality".to_string()));
+        assert!(qsv.contains(&"nv12".to_string()));
+        assert!(!qsv.contains(&"-crf".to_string()));
+        assert!(!qsv.contains(&"-rc".to_string()));
     }
 }
 

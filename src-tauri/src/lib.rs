@@ -1407,40 +1407,74 @@ async fn capture_screenshot(
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NvidiaReplayResult {
-    /// The NVIDIA App is there (MCP server or overlay process).
+    /// Active video capture provider ("nvidia" | "amd" | "gamebar" | "none").
+    provider: media::replay::ReplayProvider,
+    /// Human-readable provider label ("NVIDIA App", "AMD Adrenalin", "Xbox Game Bar"...).
+    provider_label: String,
+    /// The selected provider is running/enabled.
     running: bool,
-    /// Instant Replay state after the action, when the NVIDIA App reports it.
+    /// Instant Replay state after the action, when the provider reports it.
     instant_replay_on: Option<bool>,
-    /// Whether NVIDIA Overlay's own notifications are enabled, when reported.
+    /// Manual recording state after the action, when the provider reports it.
+    recording: Option<bool>,
+    /// Whether the provider's own capture notifications are enabled, when reported.
     notifications_enabled: Option<bool>,
-    /// False when NVIDIA Overlay already shows its own capture notification.
+    /// False when the provider already shows its own capture notification.
     friendo_should_notify: bool,
+    /// Whether the provider supports toggling Instant Replay from the HUD.
+    supports_toggle: bool,
+    /// Whether the provider supports starting/stopping manual recording from the HUD.
+    supports_record: bool,
     /// The saved clip, copied into Friendo Screenshots (save only; None if it did not show up).
     item: Option<MediaGalleryItem>,
-    /// Why nothing happened (Instant Replay off...).
+    /// Why nothing happened (Instant Replay off, hotkey disabled, no provider...).
     message: Option<String>,
 }
 
-/// Single notification path for Instant Replay saves (both Guide + Up and HUD button).
-/// When NVIDIA Overlay notifications are active, stays silent on success so only NVIDIA's
-/// native toast appears; always shows a single Friendo toast on errors or when NVIDIA
-/// notifications are turned off.
-fn notify_nvidia_replay_outcome(app: &AppHandle, res: &Result<NvidiaReplayResult, String>) {
+/// Single notification path for Instant Replay saves and manual recordings (Guide + Up
+/// and HUD buttons). When the active provider's native notifications are active, stays
+/// silent on success so only one toast appears; always shows a single Friendo toast on
+/// errors or when native notifications are disabled.
+fn notify_replay_outcome(app: &AppHandle, action: &str, res: &Result<NvidiaReplayResult, String>) {
     use system::toast_window::{emit_capture_toast, CaptureToastKind};
+    let is_record = action == "record";
+    let err_title = if is_record {
+        "Gravação não iniciada"
+    } else {
+        "Repetição não salva"
+    };
     match res {
         Ok(r) if !r.running => {
+            let body = r.message.as_deref().unwrap_or(
+                "Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar em Configurações › Jogos › Capturas.",
+            );
             let _ = emit_capture_toast(
                 app,
                 CaptureToastKind::Clip,
                 None,
                 true,
-                "NVIDIA App não encontrado",
-                "A repetição instantânea precisa do NVIDIA App aberto.",
+                "Gravador não encontrado",
+                body,
             );
         }
         Ok(r) => match (&r.message, &r.item) {
             (Some(msg), _) => {
-                let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, "Repetição não salva", msg);
+                let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, err_title, msg);
+            }
+            (None, _) if is_record && r.friendo_should_notify => {
+                let title = match r.recording {
+                    Some(true) => "Gravação iniciada",
+                    Some(false) => "Gravação parada",
+                    None => "Gravação alternada",
+                };
+                let _ = emit_capture_toast(
+                    app,
+                    CaptureToastKind::Clip,
+                    None,
+                    false,
+                    title,
+                    &r.provider_label,
+                );
             }
             (None, Some(item)) if r.friendo_should_notify => {
                 let _ = emit_capture_toast(
@@ -1452,29 +1486,41 @@ fn notify_nvidia_replay_outcome(app: &AppHandle, res: &Result<NvidiaReplayResult
                     &item.folder_label,
                 );
             }
-            (None, None) if r.friendo_should_notify => {
+            (None, None) if !is_record && r.provider == media::replay::ReplayProvider::Amd => {
+                let _ = emit_capture_toast(
+                    app,
+                    CaptureToastKind::Clip,
+                    None,
+                    true,
+                    "Nenhum clipe recebido do AMD Adrenalin",
+                    "Confira se a Repetição Instantânea e o atalho estão ativos em Alt+R › Gravar e Transmitir.",
+                );
+            }
+            (None, None) if !is_record && r.friendo_should_notify => {
+                let title = format!("Repetição pedida ({})", r.provider_label);
                 let _ = emit_capture_toast(
                     app,
                     CaptureToastKind::Clip,
                     None,
                     false,
-                    "Repetição pedida ao NVIDIA App",
-                    "O clipe vai para a Galeria quando o NVIDIA App terminar de salvar.",
+                    &title,
+                    "O clipe vai para a Galeria assim que terminar de salvar.",
                 );
             }
             (None, _) => {}
         },
         Err(e) => {
-            let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, "Repetição não salva", e);
+            let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, err_title, e);
         }
     }
 }
 
-/// HUD: NVIDIA Instant Replay. `action` = "save" (last minutes) or "toggle" (on/off).
-/// Through the NVIDIA App's MCP server, else its hotkeys.
+/// HUD: universal Instant Replay & recording (`action` = "save", "toggle", or "record").
+/// Routes automatically to NVIDIA App (MCP/hotkeys), AMD Adrenalin (ReLive), or Xbox Game Bar.
 #[tauri::command]
 async fn nvidia_replay(app: AppHandle, action: String, game_id: Option<String>) -> Result<NvidiaReplayResult, String> {
     let is_save = action == "save";
+    let is_record = action == "record";
     let _busy = if is_save {
         match AtomicFlagGuard::try_acquire(&REPLAY_BUSY) {
             Some(g) => Some(g),
@@ -1484,75 +1530,59 @@ async fn nvidia_replay(app: AppHandle, action: String, game_id: Option<String>) 
         None
     };
     let res = run_nvidia_replay(&app, &action, game_id).await;
-    if is_save {
-        notify_nvidia_replay_outcome(&app, &res);
+    if is_save || is_record {
+        notify_replay_outcome(&app, &action, &res);
     }
     res
 }
 
 /// The HUD buttons and the Guide + Up combo.
 async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String>) -> Result<NvidiaReplayResult, String> {
-    use media::nvidia;
+    use media::{nvidia, replay};
     let state = app.state::<AppState>();
     let act = nvidia::ReplayAction::parse(action).ok_or_else(|| format!("ação desconhecida: {action}"))?;
     let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
     let _ = app.asset_protocol_scope().allow_directory(&root, true);
     let title = capture_game_title(&state, game_id.as_deref());
 
-    let status = nvidia::status().await;
-    if !status.running && !status.mcp {
-        return Ok(NvidiaReplayResult {
-            running: false,
-            instant_replay_on: None,
-            notifications_enabled: None,
-            friendo_should_notify: true,
-            item: None,
-            message: None,
-        });
-    }
-    let friendo_should_notify =
-        nvidia::should_friendo_notify_nvidia_capture(true, status.notifications_enabled);
     let _in_flight = if act == nvidia::ReplayAction::Save {
         Some(ReplayInFlightGuard::enter())
     } else {
         None
     };
-    let since = std::time::SystemTime::now();
-    let mut replay_on = status.instant_replay_on;
-    if status.mcp {
-        if act == nvidia::ReplayAction::Save && status.instant_replay_on == Some(false) {
-            return Ok(NvidiaReplayResult {
-                running: true,
-                instant_replay_on: Some(false),
-                notifications_enabled: status.notifications_enabled,
-                friendo_should_notify,
-                item: None,
-                message: Some("A repetição instantânea está desligada. Ligue na aba Capturar.".into()),
-            });
+    // Ensure the HUD overlay is hidden and foreground focus has returned to the game
+    // before sending keyboard shortcuts (Xbox Game Bar acts on the foreground window,
+    // and Ctrl+Shift+R would otherwise hit an open WebView2).
+    if matches!(act, nvidia::ReplayAction::Save | nvidia::ReplayAction::Record) {
+        if let Some(ov) = app.get_webview_window("overlay") {
+            if ov.is_visible().unwrap_or(false) {
+                system::hud_focus::before_hide();
+                let _ = ov.hide();
+                let _ = app.emit("overlay-toggled", false);
+                tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+            }
         }
-        let enable = status.instant_replay_on.map(|on| !on);
-        nvidia::mcp_call("nvapp_overlay_capture", nvidia::capture_args(act, enable))
-            .await
-            .map_err(err_str)?;
-        if act == nvidia::ReplayAction::Toggle {
-            replay_on = enable;
-        }
-    } else {
-        tokio::task::spawn_blocking(move || nvidia::send_hotkey(act))
-            .await
-            .map_err(err_str)?
-            .map_err(err_str)?;
     }
-    if act != nvidia::ReplayAction::Save {
+    let since = std::time::SystemTime::now();
+    let outcome = replay::dispatch_action(act).await.map_err(err_str)?;
+    let st = outcome.status;
+
+    if !outcome.dispatched || act != nvidia::ReplayAction::Save {
         return Ok(NvidiaReplayResult {
-            running: true,
-            instant_replay_on: replay_on,
-            notifications_enabled: status.notifications_enabled,
-            friendo_should_notify,
+            provider: st.provider,
+            provider_label: st.provider_label,
+            running: st.running,
+            instant_replay_on: outcome.instant_replay_on,
+            recording: outcome.recording,
+            notifications_enabled: st.notifications_enabled,
+            friendo_should_notify: outcome.friendo_should_notify,
+            supports_toggle: st.supports_toggle,
+            supports_record: st.supports_record,
             item: None,
-            message: None,
+            message: outcome.message,
         });
     }
+
     // The clip watcher copies the new clip into the captures folder (game subfolder);
     // wait for it so the HUD can say where it went.
     let _ = (&root, &title, &game_id);
@@ -1565,12 +1595,17 @@ async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     Ok(NvidiaReplayResult {
-        running: true,
-        instant_replay_on: replay_on,
-        notifications_enabled: status.notifications_enabled,
-        friendo_should_notify,
+        provider: st.provider,
+        provider_label: st.provider_label,
+        running: st.running,
+        instant_replay_on: outcome.instant_replay_on,
+        recording: outcome.recording,
+        notifications_enabled: st.notifications_enabled,
+        friendo_should_notify: outcome.friendo_should_notify,
+        supports_toggle: st.supports_toggle,
+        supports_record: st.supports_record,
         item,
-        message: None,
+        message: outcome.message,
     })
 }
 
@@ -1588,7 +1623,7 @@ async fn run_guide_capture(app: AppHandle, what: String) {
             return;
         };
         let res = run_nvidia_replay(&app, "save", game_id).await;
-        notify_nvidia_replay_outcome(&app, &res);
+        notify_replay_outcome(&app, "save", &res);
         return;
     }
     let Some(_busy) = AtomicFlagGuard::try_acquire(&SCREENSHOT_BUSY) else {
@@ -1637,8 +1672,8 @@ async fn run_guide_capture(app: AppHandle, what: String) {
 }
 
 #[tauri::command]
-async fn nvidia_replay_available() -> media::nvidia::NvidiaStatus {
-    media::nvidia::status().await
+async fn nvidia_replay_available() -> media::replay::ReplayStatus {
+    media::replay::status().await
 }
 
 #[tauri::command]
@@ -2256,23 +2291,23 @@ pub fn run() {
             }
             let handle = app.handle().clone();
 
-            // NVIDIA App captures (replay, recordings, screenshots) go to the captures folder
-            // as soon as they are saved, however they were saved.
+            // Captures (replay, recordings, screenshots) from NVIDIA App, AMD Adrenalin
+            // and Xbox Game Bar go to the captures folder as soon as they are saved.
             {
                 let st = app.state::<AppState>();
                 let (db, sessions, h) = (st.db.clone(), st.sessions.clone(), handle.clone());
                 media::clip_watcher::spawn(media::clip_watcher::WatchContext {
                     root: Box::new(move || capture::friendo_screenshots_root(&db.get_settings().screenshots_folder)),
                     game_title: Box::new(move || sessions.get_active_session().map(|s| s.game_title)),
-                    on_import: Box::new(move |item| {
+                    on_import: Box::new(move |item, source| {
                         let _ = h.emit("capture-saved", item);
                         // Guide/HUD replay saves handle their own outcome; avoid competing alerts.
                         if system::toast_window::is_replay_in_flight() {
                             return;
                         }
-                        // NVIDIA Overlay notifications cannot be toggled safely via API; when active,
-                        // keep ONLY NVIDIA's notification visible so print/clip alerts never overlap.
-                        if media::nvidia::notifications_active_blocking() {
+                        // When the provider that created the file already displays its own native
+                        // notification, import silently so print/clip alerts never overlap.
+                        if media::replay::provider_notifications_active_blocking(source) {
                             return;
                         }
                         let kind = if item.kind == "clip" {

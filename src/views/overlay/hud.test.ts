@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DirectMessage, FriendEntry, GuildChannel, VoiceMember } from "../../types";
-import { dmConversations, guildPeople, HUD_TABS, nextHudTab, roomPeople } from "./OverlayApp";
+import { dmConversations, guildPeople, HUD_TABS, nextHudTab, replayProviderBadge, replayTabNote, roomPeople } from "./OverlayApp";
 
 describe("HUD guide tabs", () => {
   it("has the Xbox-guide tabs in order, with Mensagens after Friendo Voice", () => {
@@ -45,5 +45,21 @@ describe("HUD conversations", () => {
     ];
     const order = dmConversations(friends, [msg("dm2", 10)]).map((f) => f.displayName);
     expect(order).toEqual(["Ana", "Bia", "Zé"]);
+  });
+});
+
+describe("HUD universal capture provider labels", () => {
+  it("formats provider badges and guidance for NVIDIA, AMD Adrenalin, Xbox Game Bar and None", () => {
+    const base = { running: true, mcp: false, instantReplayOn: null, recording: null };
+    expect(replayProviderBadge({ ...base, provider: "nvidia", mcp: true })).toBe("NVIDIA");
+    expect(replayProviderBadge({ ...base, provider: "amd" })).toBe("AMD Adrenalin");
+    expect(replayProviderBadge({ ...base, provider: "gamebar" })).toBe("Game Bar");
+    expect(replayProviderBadge({ ...base, provider: "none", running: false })).toBe("indisponível");
+
+    expect(replayTabNote({ ...base, provider: "amd", saveShortcut: "Ctrl+Shift+S", recordShortcut: "Ctrl+Shift+R" })).toContain("AMD Adrenalin");
+    expect(replayTabNote({ ...base, provider: "amd", saveShortcut: "Ctrl+Shift+S", recordShortcut: "Ctrl+Shift+R" })).toContain("Ctrl+Shift+R");
+    expect(replayTabNote({ ...base, provider: "gamebar", instantReplayOn: false })).toContain("Gravar o que aconteceu");
+    expect(replayTabNote({ ...base, provider: "gamebar", instantReplayOn: true })).toContain("Win+Alt+G");
+    expect(replayTabNote({ ...base, provider: "none", running: false })).toContain("AMD Adrenalin");
   });
 });
