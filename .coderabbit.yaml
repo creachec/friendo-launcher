@@ -1,0 +1,155 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v3.json
+version: 3
+language: "pt-BR"
+inheritance: true
+
+reviews:
+  behavior:
+    profile: "assertive"
+    path_filters:
+      - "!dist/**"
+      - "!pnpm-lock.yaml"
+      - "!src-tauri/Cargo.lock"
+      - "!src-tauri/target/**"
+      - "!public/sounds/**"
+      - "!public/fonts/**"
+      - "!public/themes/**"
+      - "!src-tauri/icons/**"
+      - "!docs/screenshots/**"
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - "AGENTS.md"
+    status:
+      progress_updates: true
+      fail_on_error: false
+
+  auto_review:
+    enabled: true
+    incremental_review: true
+    pause_after_reviewed_commits: 5
+    labels:
+      - "!wip"
+    drafts: false
+
+  output:
+    review_info: true
+    review_details: false
+    agent_fixes: true
+    summary:
+      placement: "description"
+      placeholder: "@coderabbitai summary"
+      instructions: "Resuma em pt-BR de forma objetiva: o que mudou, impacto para o usuário final (controle/TV/Windows) e riscos principais."
+    walkthrough:
+      collapse: true
+      review_status: true
+      changed_files_summary: true
+      related_issues: true
+      related_prs: true
+    chat:
+      allow_non_org_members: true
+
+  tools:
+    # Ativos para a stack do Friendo Launcher (Rust/Tauri, Preact/TS, CSS, PowerShell, GitHub Actions, Segurança)
+    clippy:
+      enabled: true
+    oxc:
+      enabled: true
+    eslint:
+      enabled: false
+    biome:
+      enabled: false
+    stylelint:
+      enabled: true
+    psscriptanalyzer:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    gitleaks:
+      enabled: true
+    trufflehog:
+      enabled: true
+    osvScanner:
+      enabled: true
+    opengrep:
+      enabled: true
+    yamllint:
+      enabled: true
+    markdownlint:
+      enabled: true
+    github-checks:
+      enabled: true
+    ast-grep:
+      enabled: true
+    # Desativados (stacks não usadas ou ruído em Preact/pt-BR)
+    reactDoctor:
+      enabled: false
+    languagetool:
+      enabled: false
+    ruff:
+      enabled: false
+    flake8:
+      enabled: false
+    pylint:
+      enabled: false
+    phpstan:
+      enabled: false
+    phpmd:
+      enabled: false
+    phpcs:
+      enabled: false
+    golangci-lint:
+      enabled: false
+    swiftlint:
+      enabled: false
+    hadolint:
+      enabled: false
+    rubocop:
+      enabled: false
+    detekt:
+      enabled: false
+    pmd:
+      enabled: false
+    clang:
+      enabled: false
+    cppcheck:
+      enabled: false
+    buf:
+      enabled: false
+    regal:
+      enabled: false
+    sqlfluff:
+      enabled: false
+    squawk:
+      enabled: false
+    prismaLint:
+      enabled: false
+    shopifyThemeCheck:
+      enabled: false
+    luacheck:
+      enabled: false
+    brakeman:
+      enabled: false
+    circleci:
+      enabled: false
+    tflint:
+      enabled: false
+    checkov:
+      enabled: false
+    fortitudeLint:
+      enabled: false
+    verilator:
+      enabled: false
+    fbinfer:
+      enabled: false
+    smartyLint:
+      enabled: false
+    emberTemplateLint:
+      enabled: false
+
+fun:
+  tone_instructions: "Seja direto, técnico e objetivo em pt-BR. Foque em bugs reais, regressões de controle/TV, segurança Windows/DPAPI, WebGPU/HDR e contratos IPC Tauri. Sem elogios vazios nem nitpicks triviais."
+  in_progress_fortune: false
+  art: false

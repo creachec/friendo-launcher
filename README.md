@@ -238,6 +238,10 @@ pnpm tauri build    # gera o instalador de produção
 .\scripts\verify.ps1  # verificação do projeto
 ```
 
+### Fluxo de Pull Requests
+
+Mudanças entram via branch + Pull Request para `main`, passando pelo **CI no Windows** (`scripts/verify.ps1`) e pela revisão automática do **CodeRabbit** (`.coderabbit.yaml` + `.coderabbit/`). O processo completo está documentado em **[AGENTS.md](./AGENTS.md)**.
+
 ---
 
 ## ✦ Créditos
