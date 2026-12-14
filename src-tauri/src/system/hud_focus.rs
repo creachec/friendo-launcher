@@ -11,6 +11,32 @@
 use crate::models::GameProviderId;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+static LAST_HIDDEN_AT: Mutex<Option<Instant>> = Mutex::new(None);
+static STATE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn mark_hidden_now() {
+    STATE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    if let Ok(mut g) = LAST_HIDDEN_AT.lock() {
+        *g = Some(Instant::now());
+    }
+}
+
+/// Monotonic generation bumped on every HUD open or hide transition, so a
+/// HUD-triggered screenshot can detect if the HUD reopened mid-capture.
+pub fn state_generation() -> u64 {
+    STATE_GENERATION.load(Ordering::Acquire)
+}
+
+/// Time elapsed since the HUD was last hidden (used to wait a few DWM frames
+/// in Rust before grabbing a screenshot without relying on a throttled JS timer).
+pub fn elapsed_since_hidden() -> Option<Duration> {
+    LAST_HIDDEN_AT
+        .lock()
+        .ok()
+        .and_then(|g| g.map(|t| t.elapsed()))
+}
 
 #[derive(Debug, Default)]
 struct Held {
@@ -44,6 +70,7 @@ fn pause_target(enabled: bool, pids: &[u32], owner: u32) -> Option<u32> {
 // Register synchronously before doing potentially slow process discovery.
 // Rapid close/reopen invalidates both the worker and its queued UI callback.
 pub fn begin_open() -> u64 {
+    STATE_GENERATION.fetch_add(1, Ordering::AcqRel);
     let mut guard = HELD.lock().unwrap();
     if let Some(old) = guard.as_mut() {
         resume(old);
@@ -154,6 +181,7 @@ fn pause_game(ticket: u64, pids: &[u32]) -> bool {
 /// game's: Windows sends that window messages and waits, and a paused game never
 /// answers, so hiding first froze the launcher (Guide pressed to close the HUD).
 pub fn before_hide() {
+    mark_hidden_now();
     let mut guard = HELD.lock().unwrap();
     let Some(held) = guard.as_mut() else { return };
     crate::system::diag::log(format!("before_hide: resume {:?}", held.suspended));
@@ -177,6 +205,7 @@ fn resume(held: &mut Held) {
 
 /// The HUD closed: resume the game and give it the foreground back.
 pub fn hud_hidden(app: &tauri::AppHandle) {
+    mark_hidden_now();
     let prev = release();
     crate::system::diag::log(format!("hud_hidden: give the front back to {prev:#x}"));
     if prev != 0 {

@@ -397,32 +397,221 @@ pub fn build_gallery_item(
     })
 }
 
+/// Raw pixels held in RAM between the instant screen grab (~15-40 ms) and the
+/// background disk encode (AVIF HDR10 or fast PNG).
+#[derive(Debug)]
+pub enum CapturedFrame {
+    Hdr16(super::hdr::HdrFrame),
+    SdrBgra {
+        width: u32,
+        height: u32,
+        bgra: Vec<u8>,
+    },
+}
+
+fn in_flight_stems() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// RAII reservation keeping a screenshot filename stem claimed until the background
+/// save finishes (or is dropped on cancellation/error), preventing collisions even
+/// when captures for different games interleave within the same second.
+#[derive(Debug)]
+pub struct ShotStemReservation {
+    key: String,
+}
+
+impl Drop for ShotStemReservation {
+    fn drop(&mut self) {
+        let mut guard = in_flight_stems().lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.key);
+    }
+}
+
+/// A captured screenshot frame ready to be encoded and saved to disk asynchronously.
+#[derive(Debug)]
+pub struct PreparedScreenshot {
+    pub dir: PathBuf,
+    pub base_stem: String,
+    pub label: String,
+    pub game_id: Option<String>,
+    pub frame: CapturedFrame,
+    #[allow(dead_code)]
+    reservation: Option<ShotStemReservation>,
+}
+
+impl PreparedScreenshot {
+    pub fn is_hdr(&self) -> bool {
+        matches!(self.frame, CapturedFrame::Hdr16(_))
+    }
+}
+
+/// Reserves a unique filename stem inside `dir` and keeps it reserved until the
+/// returned `ShotStemReservation` is dropped after the file is written to disk.
+fn reserve_unique_shot_stem(dir: &Path, label: &str) -> (String, ShotStemReservation) {
+    let ts = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
+    let ms = chrono::Local::now().format("%3f").to_string();
+    let base = format!("{label} {ts}");
+    let dir_key = dir.to_string_lossy().to_lowercase();
+
+    let mut guard = in_flight_stems().lock().unwrap_or_else(|e| e.into_inner());
+    let mut seq = 0u32;
+    loop {
+        let candidate = if seq == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{ms}-{seq}")
+        };
+        let key = format!("{dir_key}|{}", candidate.to_lowercase());
+        let exists = guard.contains(&key)
+            || dir.join(format!("{candidate}.png")).exists()
+            || dir.join(format!("{candidate}.avif")).exists();
+        if !exists {
+            guard.insert(key.clone());
+            return (candidate, ShotStemReservation { key });
+        }
+        seq = seq.saturating_add(1);
+    }
+}
+
+/// Step 1 (fast, ~15-40 ms): grabs the current primary display into RAM so the
+/// launcher can show the capture notification immediately without waiting on
+/// AVIF or PNG encoding.
+pub fn grab_screenshot_frame(
+    friendo_root: &Path,
+    game_id: Option<&str>,
+    game_title: Option<&str>,
+) -> Result<PreparedScreenshot> {
+    let label = game_folder_name(game_title.unwrap_or(""));
+    let dir = game_captures_dir(friendo_root, game_title);
+    let (base_stem, reservation) = reserve_unique_shot_stem(&dir, &label);
+
+    let frame = match super::hdr::grab_dxgi_frame() {
+        Some(super::hdr::DxgiFrame::Hdr16(hdr)) => CapturedFrame::Hdr16(hdr),
+        Some(super::hdr::DxgiFrame::SdrBgra {
+            width,
+            height,
+            bgra,
+        }) => CapturedFrame::SdrBgra {
+            width,
+            height,
+            bgra,
+        },
+        None => {
+            let (width, height, bgra) = capture_primary_screen_bgra()?;
+            CapturedFrame::SdrBgra {
+                width,
+                height,
+                bgra,
+            }
+        }
+    };
+
+    Ok(PreparedScreenshot {
+        dir,
+        base_stem,
+        label,
+        game_id: game_id.map(|s| s.to_string()),
+        frame,
+        reservation: Some(reservation),
+    })
+}
+
+fn write_rgba_png_atomic(out_path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tmp_path = parent.join(format!(".friendo-{}.tmp.png", uuid::Uuid::new_v4()));
+    let write_res: Result<()> = (|| {
+        let file = std::fs::File::create(&tmp_path).context("falha ao criar screenshot PNG")?;
+        let encoder = image::codecs::png::PngEncoder::new_with_quality(
+            std::io::BufWriter::new(file),
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Sub,
+        );
+        image::ImageEncoder::write_image(
+            encoder,
+            rgba,
+            width,
+            height,
+            image::ExtendedColorType::Rgba8,
+        )
+        .context("falha ao salvar screenshot PNG")?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, out_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(anyhow::Error::new(e).context("falha ao finalizar screenshot PNG"));
+    }
+    Ok(())
+}
+
+/// Step 2 (background): encodes the grabbed frame to HDR10 AVIF (falling back to
+/// tone-mapped PNG if `ffmpeg` is unavailable) or fast lossless PNG via atomic rename.
+pub fn save_prepared_screenshot(prepared: PreparedScreenshot) -> Result<MediaGalleryItem> {
+    let PreparedScreenshot {
+        dir,
+        base_stem,
+        label,
+        game_id,
+        frame,
+        reservation: _reservation,
+    } = prepared;
+    let png_path = dir.join(format!("{base_stem}.png"));
+    let avif_path = dir.join(format!("{base_stem}.avif"));
+
+    let final_path = match frame {
+        CapturedFrame::Hdr16(hdr_frame) => {
+            if super::hdr::save_hdr_avif(&hdr_frame, &avif_path).is_ok() {
+                avif_path
+            } else {
+                let rgba = super::hdr::tonemap_hdr_to_rgba8(&hdr_frame)?;
+                write_rgba_png_atomic(
+                    &png_path,
+                    hdr_frame.width as u32,
+                    hdr_frame.height as u32,
+                    &rgba,
+                )?;
+                png_path
+            }
+        }
+        CapturedFrame::SdrBgra {
+            width,
+            height,
+            mut bgra,
+        } => {
+            for px in bgra.chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+            write_rgba_png_atomic(&png_path, width, height, &bgra)?;
+            png_path
+        }
+    };
+
+    build_gallery_item(&final_path, "photo", &label, game_id)
+}
+
 /// HDR10 AVIF on compatible outputs, lossless PNG otherwise.
 pub fn capture_screenshot(
     friendo_root: &Path,
     game_id: Option<&str>,
     game_title: Option<&str>,
 ) -> Result<MediaGalleryItem> {
-    let dir = game_captures_dir(friendo_root, game_title);
-    let ts = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
-    let mut out_path = dir.join(format!("{} {ts}.png", game_folder_name(game_title.unwrap_or(""))));
-    if out_path.exists() || out_path.with_extension("avif").exists() {
-        let ms = chrono::Local::now().format("%3f");
-        out_path = dir.join(format!("{} {ts}-{ms}.png", game_folder_name(game_title.unwrap_or(""))));
-    }
-
-    let hdr_path = out_path.with_extension("avif");
-    if super::hdr::try_capture_avif(&hdr_path) {
-        out_path = hdr_path;
-    } else {
-        capture_primary_screen_to_png(&out_path)?;
-    }
-    let label = game_folder_name(game_title.unwrap_or(""));
-    build_gallery_item(&out_path, "photo", &label, game_id.map(|s| s.to_string()))
+    let prepared = grab_screenshot_frame(friendo_root, game_id, game_title)?;
+    save_prepared_screenshot(prepared)
 }
 
 #[cfg(windows)]
-fn capture_primary_screen_to_png(out_path: &Path) -> Result<()> {
+fn capture_primary_screen_bgra() -> Result<(u32, u32, Vec<u8>)> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
@@ -501,32 +690,12 @@ fn capture_primary_screen_to_png(out_path: &Path) -> Result<()> {
             bail!("GetDIBits não retornou linhas da captura");
         }
 
-        // Convert BGRA -> opaque RGBA
-        for px in bgra.chunks_exact_mut(4) {
-            px.swap(0, 2);
-            px[3] = 255;
-        }
-
-        let file = std::fs::File::create(out_path).context("falha ao criar screenshot PNG")?;
-        let encoder = image::codecs::png::PngEncoder::new_with_quality(
-            std::io::BufWriter::new(file),
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Sub,
-        );
-        image::ImageEncoder::write_image(
-            encoder,
-            &bgra,
-            width as u32,
-            height as u32,
-            image::ExtendedColorType::Rgba8,
-        )
-        .context("falha ao salvar screenshot PNG")?;
-        Ok(())
+        Ok((width as u32, height as u32, bgra))
     }
 }
 
 #[cfg(not(windows))]
-fn capture_primary_screen_to_png(_out_path: &Path) -> Result<()> {
+fn capture_primary_screen_bgra() -> Result<(u32, u32, Vec<u8>)> {
     bail!("captura GDI disponível apenas no Windows");
 }
 
@@ -800,6 +969,51 @@ mod friendo_screenshots_tests {
         assert_eq!(game_folder_name("Who? / What*"), "Who What");
         assert_eq!(game_folder_name("   "), "Friendo Launcher");
         assert_eq!(game_folder_name("Game..."), "Game");
+    }
+
+    #[test]
+    fn rapid_consecutive_and_interleaved_shots_reserve_distinct_stems() {
+        let dir_a = std::env::temp_dir().join(format!("friendo-stems-a-{}", uuid::Uuid::new_v4()));
+        let dir_b = std::env::temp_dir().join(format!("friendo-stems-b-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let (a1, _res_a1) = reserve_unique_shot_stem(&dir_a, "Jogo A");
+        let (_b1, _res_b1) = reserve_unique_shot_stem(&dir_b, "Jogo B");
+        let (a2, _res_a2) = reserve_unique_shot_stem(&dir_a, "Jogo A");
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+        assert_ne!(a1, a2, "interleaved shots for the same game must never collide");
+    }
+
+    #[test]
+    fn save_prepared_sdr_bgra_writes_opaque_png_atomically() {
+        let dir = std::env::temp_dir().join(format!("friendo-save-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bgra = vec![10, 20, 200, 0].repeat(4);
+        let prepared = PreparedScreenshot {
+            dir: dir.clone(),
+            base_stem: "Jogo 2026-12-14 18-00-00".into(),
+            label: "Jogo".into(),
+            game_id: Some("steam:1".into()),
+            frame: CapturedFrame::SdrBgra {
+                width: 2,
+                height: 2,
+                bgra,
+            },
+            reservation: None,
+        };
+        let item = save_prepared_screenshot(prepared).unwrap();
+        let saved = PathBuf::from(&item.file_path);
+        assert!(saved.is_file());
+        let img = image::open(&saved).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(0, 0).0, [200, 20, 10, 255]);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

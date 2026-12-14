@@ -177,27 +177,25 @@ function GuideRow(p: { id: string; icon?: typeof Volume2; avatar?: { src?: strin
 
 async function shoot(sess: ActiveGameSession | null): Promise<void> {
   await close();
-  // Let the HUD hide first so it is not in the picture.
-  window.setTimeout(() => {
-    api
-      .captureScreenshot(sess?.gameId)
-      .then((item) => {
-        if (!api.isTauriRuntime()) {
-          soundEngine.playConfirm();
-          pushToast({
-            id: "capture-toast:photo",
-            kind: "info",
-            title: "Captura salva",
-            body: item.folderLabel,
-          });
-        }
-      })
-      .catch((e) => {
-        if (!api.isTauriRuntime()) {
-          pushToast({ id: "capture-toast:photo", kind: "error", title: "Captura falhou", body: String(e) });
-        }
-      });
-  }, 120);
+  // Rust waits for the DWM frame after HUD hide (no hidden-WebView2 setTimeout throttling).
+  api
+    .captureScreenshot(sess?.gameId)
+    .then((item) => {
+      if (!api.isTauriRuntime()) {
+        soundEngine.playConfirm();
+        pushToast({
+          id: "capture-toast:photo",
+          kind: "info",
+          title: "Captura salva",
+          body: item.folderLabel,
+        });
+      }
+    })
+    .catch((e) => {
+      if (!api.isTauriRuntime()) {
+        pushToast({ id: "capture-toast:photo", kind: "error", title: "Captura falhou", body: String(e) });
+      }
+    });
 }
 
 /** Compact provider badge shown on HUD replay/record rows (NVIDIA, AMD, Game Bar). */
@@ -941,7 +939,7 @@ export function OverlayApp() {
       }),
       api.subscribeEvent<DashNotification>("quick-toast", (n) => {
         if (!shown.peek()) return;
-        pushToast({ id: n.id, kind: "info", title: n.title, body: n.body || undefined });
+        pushToast({ id: n.id, kind: n.isError ? "error" : "info", title: n.title, body: n.body || undefined });
       }),
     ];
     // Shown or hidden by a path that sends no event: the window gains or loses focus.

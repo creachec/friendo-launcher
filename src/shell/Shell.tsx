@@ -234,7 +234,7 @@ export function Shell() {
     void api
       .subscribeEvent<DashNotification>("quick-toast", (n) => {
         if (document.hasFocus()) {
-          pushToast({ id: n.id, kind: "info", title: n.title, body: n.body || undefined });
+          pushToast({ id: n.id, kind: n.isError ? "error" : "info", title: n.title, body: n.body || undefined });
         }
         const st = settings.peek();
         if (!document.hasFocus() && !overlayOpen.peek() && st.notificationSoundEnabled && !st.doNotDisturb) soundEngine.playNotify();
