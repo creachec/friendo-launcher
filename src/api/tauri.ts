@@ -1127,6 +1127,10 @@ export interface NvidiaReplayResult {
   /** The NVIDIA App is there (MCP server or overlay process). */
   running: boolean;
   instantReplayOn: boolean | null;
+  /** Whether NVIDIA Overlay's own capture notifications are enabled, when reported. */
+  notificationsEnabled?: boolean | null;
+  /** False when NVIDIA Overlay already shows its own capture notification. */
+  friendoShouldNotify?: boolean;
   /** The saved clip, copied into Friendo Screenshots. */
   item: MediaGalleryItem | null;
   message: string | null;
@@ -1138,15 +1142,29 @@ export interface NvidiaStatus {
   mcp: boolean;
   instantReplayOn: boolean | null;
   recording: boolean | null;
+  notificationsEnabled?: boolean | null;
 }
 
 /** NVIDIA Instant Replay through the NVIDIA App hotkeys: "save" (last minutes) or "toggle". */
 export function nvidiaReplay(action: "save" | "toggle", gameId?: string): Promise<NvidiaReplayResult> {
-  return safeInvoke("nvidia_replay", { action, gameId: gameId ?? null }, () => ({ running: false, instantReplayOn: null, item: null, message: null }));
+  return safeInvoke("nvidia_replay", { action, gameId: gameId ?? null }, () => ({
+    running: false,
+    instantReplayOn: null,
+    notificationsEnabled: null,
+    friendoShouldNotify: true,
+    item: null,
+    message: null,
+  }));
 }
 
 export function nvidiaStatus(): Promise<NvidiaStatus> {
-  return safeInvoke("nvidia_replay_available", undefined, () => ({ running: false, mcp: false, instantReplayOn: null, recording: null }));
+  return safeInvoke("nvidia_replay_available", undefined, () => ({
+    running: false,
+    mcp: false,
+    instantReplayOn: null,
+    recording: null,
+    notificationsEnabled: null,
+  }));
 }
 
 /** The game going out to a Friendo Voice room (native capture, published as "<id>~tela"). */

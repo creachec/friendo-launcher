@@ -8,11 +8,13 @@
 //! then picked up from the video folder and copied into Friendo Screenshots.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// The NVIDIA App's local MCP endpoint.
 pub const NVIDIA_MCP_URL: &str = "http://127.0.0.1:13508/mcp";
+const NOTIF_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// What the NVIDIA App reports (`nvapp_overlay_get_status`).
 #[derive(Debug, Clone, Default, serde::Serialize, PartialEq)]
@@ -24,13 +26,39 @@ pub struct NvidiaStatus {
     pub mcp: bool,
     pub instant_replay_on: Option<bool>,
     pub recording: Option<bool>,
+    /// Whether the NVIDIA Overlay's own notifications are enabled (`notificationsEnabled`).
+    pub notifications_enabled: Option<bool>,
 }
 
-/// Minimal Streamable-HTTP MCP client for the NVIDIA App (one session per call).
+fn cached_mcp_session() -> &'static tokio::sync::Mutex<Option<String>> {
+    static SID: OnceLock<tokio::sync::Mutex<Option<String>>> = OnceLock::new();
+    SID.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+async fn delete_mcp_session(http: &reqwest::Client, sid: &str) -> bool {
+    match http
+        .delete(NVIDIA_MCP_URL)
+        .header("Mcp-Session-Id", sid)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            let _ = resp.bytes().await;
+            status.is_success() || status.as_u16() == 404
+        }
+        Err(_) => false,
+    }
+}
+
+/// Minimal Streamable-HTTP MCP client for the NVIDIA App.
+/// Closes each session via `DELETE /mcp` immediately after the call so the
+/// NVIDIA App's `HttpTransport` never hits `503 Too many active sessions`; if a
+/// newer server rejects `DELETE` (405), caches and reuses the single session ID.
 pub async fn mcp_call(tool: &str, args: serde_json::Value) -> anyhow::Result<serde_json::Value> {
     use serde_json::json;
     let http = reqwest::Client::builder().timeout(Duration::from_secs(8)).build()?;
-    let post = |body: serde_json::Value, sid: Option<String>| {
+    let post = |body: serde_json::Value, sid: Option<&str>| {
         let mut req = http
             .post(NVIDIA_MCP_URL)
             .header("Content-Type", "application/json")
@@ -41,6 +69,30 @@ pub async fn mcp_call(tool: &str, args: serde_json::Value) -> anyhow::Result<ser
         }
         req.send()
     };
+
+    let call_body = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}});
+
+    // Reuse a cached session if an earlier server refused DELETE.
+    let reused_sid = cached_mcp_session().lock().await.clone();
+    if let Some(sid) = reused_sid {
+        if let Ok(res) = post(call_body.clone(), Some(&sid)).await {
+            let status = res.status();
+            if status.is_success() {
+                if let Ok(text) = res.text().await {
+                    match parse_mcp_tool_result(&text) {
+                        Ok(parsed) => return Ok(parsed),
+                        Err(err) if is_session_expired_error(&err.to_string()) => {}
+                        // Real tool error (e.g. Instant Replay disabled): never retry side effects.
+                        Err(err) => return Err(err),
+                    }
+                }
+            } else if !matches!(status.as_u16(), 400 | 404) {
+                anyhow::bail!("NVIDIA App respondeu {status}");
+            }
+        }
+        *cached_mcp_session().lock().await = None;
+    }
+
     let init = post(
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"friendo-launcher","version":"1"}}}),
         None,
@@ -55,14 +107,36 @@ pub async fn mcp_call(tool: &str, args: serde_json::Value) -> anyhow::Result<ser
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
     let _ = init.bytes().await;
-    let _ = post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}), sid.clone()).await;
-    let res = post(
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}}),
-        sid,
-    )
-    .await?;
-    let text = res.text().await?;
-    let value = parse_mcp_body(&text)?;
+    let _ = post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}), sid.as_deref()).await;
+
+    let call_res = post(call_body, sid.as_deref()).await;
+    let outcome = match call_res {
+        Ok(res) => match res.text().await {
+            Ok(text) => parse_mcp_tool_result(&text),
+            Err(e) => Err(e.into()),
+        },
+        Err(e) => Err(e.into()),
+    };
+
+    if let Some(s) = sid {
+        if !delete_mcp_session(&http, &s).await {
+            *cached_mcp_session().lock().await = Some(s);
+        }
+    }
+
+    outcome
+}
+
+fn is_session_expired_error(msg: &str) -> bool {
+    let low = msg.to_ascii_lowercase();
+    low.contains("session not found")
+        || low.contains("expired")
+        || low.contains("invalid session")
+        || low.contains("missing mcp-session-id")
+}
+
+fn parse_mcp_tool_result(text: &str) -> anyhow::Result<serde_json::Value> {
+    let value = parse_mcp_body(text)?;
     if let Some(err) = value.get("error") {
         anyhow::bail!("{}", err.get("message").and_then(|m| m.as_str()).unwrap_or("erro do NVIDIA App"));
     }
@@ -91,21 +165,93 @@ fn parse_mcp_body(text: &str) -> anyhow::Result<serde_json::Value> {
 }
 
 /// Status through the MCP server (None when it does not answer).
-pub async fn mcp_status() -> Option<(bool, bool)> {
+/// Returns `(instant_replay_enabled, recording_active, notifications_enabled)`.
+pub async fn mcp_status() -> Option<(bool, bool, Option<bool>)> {
     let r = mcp_call("nvapp_overlay_get_status", serde_json::json!({})).await.ok()?;
     let s = r.get("structuredContent")?;
     Some((
         s.get("instantReplayEnabled")?.as_bool()?,
         s.get("recordingActive").and_then(|b| b.as_bool()).unwrap_or(false),
+        s.get("notificationsEnabled").and_then(|b| b.as_bool()),
     ))
+}
+
+fn notif_cache() -> &'static Mutex<Option<(Instant, bool)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn update_notif_cache(active: bool) {
+    if let Ok(mut guard) = notif_cache().lock() {
+        *guard = Some((Instant::now(), active));
+    }
+}
+
+/// Whether Friendo Launcher should emit its own success toast for an NVIDIA-originated
+/// capture (Instant Replay, recording, NVIDIA screenshot).
+///
+/// The NVIDIA App does not expose a runtime API to toggle its overlay notifications off
+/// safely (they live inside NVIDIA Overlay's CEF IndexedDB). When NVIDIA Overlay is running
+/// with notifications enabled (or unknown/default-on without MCP), we let ONLY NVIDIA show
+/// its toast so the user never sees two notifications at once.
+pub fn should_friendo_notify_nvidia_capture(running: bool, notifications_enabled: Option<bool>) -> bool {
+    !running || notifications_enabled == Some(false)
 }
 
 pub async fn status() -> NvidiaStatus {
     let running = tokio::task::spawn_blocking(nvidia_overlay_running).await.unwrap_or(false);
-    match mcp_status().await {
-        Some((replay, rec)) => NvidiaStatus { running: true, mcp: true, instant_replay_on: Some(replay), recording: Some(rec) },
-        None => NvidiaStatus { running, mcp: false, instant_replay_on: None, recording: None },
+    let st = match mcp_status().await {
+        Some((replay, rec, notifs)) => NvidiaStatus {
+            running: true,
+            mcp: true,
+            instant_replay_on: Some(replay),
+            recording: Some(rec),
+            notifications_enabled: notifs,
+        },
+        None => NvidiaStatus {
+            running,
+            mcp: false,
+            instant_replay_on: None,
+            recording: None,
+            notifications_enabled: None,
+        },
+    };
+    update_notif_cache(!should_friendo_notify_nvidia_capture(st.running, st.notifications_enabled));
+    st
+}
+
+/// True when NVIDIA Overlay is running and its own capture notifications are active.
+/// Uses a short 10s cache so the background clip watcher never blocks on HTTP.
+pub fn notifications_active_blocking() -> bool {
+    if let Ok(guard) = notif_cache().lock() {
+        if let Some((at, active)) = *guard {
+            if at.elapsed() < NOTIF_CACHE_TTL {
+                return active;
+            }
+        }
     }
+    let running = nvidia_overlay_running();
+    if !running {
+        update_notif_cache(false);
+        return false;
+    }
+    let probe = || {
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_millis(900), mcp_status())
+                .await
+                .ok()
+                .flatten()
+                .and_then(|(_, _, n)| n)
+        })
+    };
+    let notifs = if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(probe).join().ok().flatten()
+    } else {
+        probe()
+    };
+    let active = !should_friendo_notify_nvidia_capture(true, notifs);
+    update_notif_cache(active);
+    active
 }
 
 /// `nvapp_overlay_capture` with the right arguments for an action.
@@ -313,6 +459,17 @@ mod tests {
             capture_args(ReplayAction::Toggle, Some(false)),
             serde_json::json!({"action": "toggle_instant_replay", "enable": false})
         );
+    }
+
+    #[test]
+    fn friendo_defers_to_nvidia_notifications_when_active() {
+        assert!(!should_friendo_notify_nvidia_capture(true, Some(true)));
+        assert!(!should_friendo_notify_nvidia_capture(true, None));
+        assert!(should_friendo_notify_nvidia_capture(true, Some(false)));
+        assert!(should_friendo_notify_nvidia_capture(false, None));
+        assert!(should_friendo_notify_nvidia_capture(false, Some(true)));
+        assert!(is_session_expired_error("Session not found or expired"));
+        assert!(!is_session_expired_error("Instant Replay is disabled"));
     }
 
     #[test]

@@ -498,9 +498,20 @@ fn capture_primary_screen_to_png(out_path: &Path) -> Result<()> {
             px[3] = 255;
         }
 
-        let img = image::RgbaImage::from_raw(width as u32, height as u32, bgra)
-            .context("falha ao montar buffer RGBA da captura")?;
-        img.save(out_path).context("falha ao salvar screenshot PNG")?;
+        let file = std::fs::File::create(out_path).context("falha ao criar screenshot PNG")?;
+        let encoder = image::codecs::png::PngEncoder::new_with_quality(
+            std::io::BufWriter::new(file),
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Sub,
+        );
+        image::ImageEncoder::write_image(
+            encoder,
+            &bgra,
+            width as u32,
+            height as u32,
+            image::ExtendedColorType::Rgba8,
+        )
+        .context("falha ao salvar screenshot PNG")?;
         Ok(())
     }
 }

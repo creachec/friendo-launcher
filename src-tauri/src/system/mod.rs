@@ -3,6 +3,7 @@ pub mod clipboard;
 pub mod diag;
 pub mod hud_focus;
 pub mod open;
+pub mod single_instance;
 pub mod storage;
 pub mod themes;
 pub mod toast_window;

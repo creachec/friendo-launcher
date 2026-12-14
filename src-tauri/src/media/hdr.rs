@@ -48,12 +48,16 @@ pub fn primary_hdr_active() -> bool {
 #[cfg(windows)]
 mod windows_capture {
     use anyhow::{ensure, Result};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::{path::Path, process::Stdio, time::Duration};
     use tokio::{io::AsyncWriteExt, process::Command};
 
+    /// Remembers whether this system's ffmpeg ships `libsvtav1` (4x faster than `libaom-av1`).
+    static SVT_AV1_AVAILABLE: AtomicBool = AtomicBool::new(true);
+
     fn ffmpeg(exe: &Path) -> Command {
         let mut cmd = Command::new(exe);
-        cmd.args(["-v", "error", "-nostdin", "-hide_banner", "-threads", "2"])
+        cmd.args(["-v", "error", "-nostdin", "-hide_banner"])
             .creation_flags(0x08000000)
             .kill_on_drop(true)
             .stderr(Stdio::null());
@@ -62,7 +66,13 @@ mod windows_capture {
 
     // swscale's packed float16 -> planar float32 route clamps scRGB highlights
     // above 1.0 (80 nits). Expand one channel at a time without normalizing.
-    async fn encode(exe: &Path, frame: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
+    async fn encode_with_codec(
+        exe: &Path,
+        frame: &[u8],
+        w: usize,
+        h: usize,
+        use_svt: bool,
+    ) -> Result<Vec<u8>> {
         ensure!(frame.len() == w * h * 8, "quadro HDR incompleto");
         // AVIF needs a seekable muxer for the item offsets.
         struct Scratch(std::path::PathBuf);
@@ -73,17 +83,62 @@ mod windows_capture {
         }
         let scratch =
             Scratch(std::env::temp_dir().join(format!("friendo-{}.avif", uuid::Uuid::new_v4())));
-        let mut child=ffmpeg(exe).args([
-            "-f","rawvideo","-pixel_format","gbrpf32le","-video_size",&format!("{w}x{h}"),"-i","pipe:0",
-            "-frames:v","1","-vf","zscale=pin=709:tin=linear:min=gbr:rin=full:t=smpte2084:p=bt2020:m=bt2020nc:r=limited:npl=80,format=yuv444p10le",
-            "-c:v","libaom-av1","-threads","4","-still-picture","1","-cpu-used","7","-crf","14",
-            "-color_primaries","bt2020","-color_trc","smpte2084","-colorspace","bt2020nc",
-            "-f","avif","-n",
-        ]).arg(&scratch.0).stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
+        let video_size = format!("{w}x{h}");
+        let mut cmd = ffmpeg(exe);
+        cmd.args([
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "gbrpf32le",
+            "-video_size",
+            &video_size,
+            "-i",
+            "pipe:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "zscale=pin=709:tin=linear:min=gbr:rin=full:t=smpte2084:p=bt2020:m=bt2020nc:r=limited:npl=80,format=yuv420p10le",
+        ]);
+        if use_svt {
+            cmd.args(["-c:v", "libsvtav1", "-preset", "10", "-crf", "18"]);
+        } else {
+            cmd.args([
+                "-c:v",
+                "libaom-av1",
+                "-threads",
+                "0",
+                "-row-mt",
+                "1",
+                "-tiles",
+                "2x2",
+                "-still-picture",
+                "1",
+                "-cpu-used",
+                "8",
+                "-crf",
+                "16",
+            ]);
+        }
+        let mut child = cmd
+            .args([
+                "-color_primaries",
+                "bt2020",
+                "-color_trc",
+                "smpte2084",
+                "-colorspace",
+                "bt2020nc",
+                "-f",
+                "avif",
+                "-n",
+            ])
+            .arg(&scratch.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()?;
         let mut input = child.stdin.take().unwrap();
-        let mut plane = Vec::with_capacity(4 * w.min(8192) * 32);
+        let mut plane = Vec::with_capacity(4 * w.min(8192) * 64);
         for offset in [2, 4, 0] {
-            for rows in frame.chunks(8 * w * 32) {
+            for rows in frame.chunks(8 * w * 64) {
                 plane.clear();
                 for px in rows.chunks_exact(8) {
                     let val = half::f16::from_le_bytes([px[offset], px[offset + 1]]).to_f32();
@@ -97,6 +152,36 @@ mod windows_capture {
         let bytes = std::fs::read(&scratch.0)?;
         ensure!(bytes.len() > 32, "AVIF incompleto");
         Ok(bytes)
+    }
+
+    async fn ffmpeg_has_libsvtav1(exe: &Path) -> bool {
+        let out = ffmpeg(exe)
+            .args(["-encoders"])
+            .stdout(Stdio::piped())
+            .output();
+        match tokio::time::timeout(Duration::from_secs(2), out).await {
+            Ok(Ok(res)) if res.status.success() => {
+                String::from_utf8_lossy(&res.stdout).contains("libsvtav1")
+            }
+            // If probing itself fails transiently, keep SVT-AV1 enabled for future calls.
+            _ => true,
+        }
+    }
+
+    async fn encode(exe: &Path, frame: &[u8], w: usize, h: usize) -> Result<Vec<u8>> {
+        if SVT_AV1_AVAILABLE.load(Ordering::Relaxed) {
+            match encode_with_codec(exe, frame, w, h, true).await {
+                Ok(bytes) => return Ok(bytes),
+                Err(_) => {
+                    // Only disable SVT-AV1 for the rest of the process when confirmed missing;
+                    // transient I/O or pipe failures fall back for this capture only.
+                    if !ffmpeg_has_libsvtav1(exe).await {
+                        SVT_AV1_AVAILABLE.store(false, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+        encode_with_codec(exe, frame, w, h, false).await
     }
 
     pub(super) async fn capture(exe: &Path, w: usize, h: usize) -> Result<Vec<u8>> {
