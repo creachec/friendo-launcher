@@ -19,6 +19,7 @@ import {
   hydrateStoreFromBackend,
   notifications,
   musicPlaying,
+  padBindings,
   pushNotification,
   resolveGameArtwork,
   loadWideArt,
@@ -141,6 +142,7 @@ export function Shell() {
       subscribeGamepad: (cb) => api.subscribeEvent("gamepad-event", cb),
       subscribeSuppressed: (cb) => api.subscribeEvent<boolean>("pad-suppressed", cb),
       swapConfirmBack: () => settings.value.swapConfirmBack,
+      bindings: () => padBindings.value,
       onToggleFullscreen: () => {
         void toggleFullscreen().then(() => updateSettingsPatch({ startFullscreen: !settings.value.startFullscreen }));
       },

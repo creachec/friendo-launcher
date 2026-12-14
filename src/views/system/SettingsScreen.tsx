@@ -32,6 +32,7 @@ import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { appUpdateState, checkForAppUpdate, installAppUpdate } from "../../system/autoUpdater";
 import { showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
+import { ButtonRemapSection } from "./ButtonRemapSection";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusedId, useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
@@ -333,6 +334,7 @@ function Controle() {
           onChange={(v) => set({ swapConfirmBack: v })}
         />
       </FormSection>
+      <ButtonRemapSection />
       <FormSection title="Durante o jogo" desc="O botão Guide abre o menu sobre o jogo.">
         <ToggleRow id="ct:overlay" label="Menu sobre o jogo" value={s.quickOverlayEnabled} onChange={(v) => set({ quickOverlayEnabled: v })} />
         <TextRow

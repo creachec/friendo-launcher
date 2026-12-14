@@ -291,6 +291,8 @@ export function createDefaultShellSettings(): ShellSettings {
     swapConfirmBack: false,
     startFullscreen: true,
     glyphStyle: "auto",
+    buttonRemap: {},
+    guideChordRemap: {},
   };
 }
 

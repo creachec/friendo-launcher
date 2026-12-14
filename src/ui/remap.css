@@ -1,0 +1,259 @@
+/* ==========================================================================
+   Ajustes › Controle › Remapear botões
+   Only theme custom properties (src/theme/manifest.ts → themeCssVars) and the
+   base ones in src/ui/base.css. No filter/backdrop blur here: the capture
+   layer is a solid scrim, so nothing animated blurs the whole screen (HDR).
+   Motion is transform/opacity only; html[data-motion="none"] already stops it.
+   ========================================================================== */
+
+/* ---------- Rows ---------- */
+.remap-binding {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex: none;
+  margin-left: auto;
+}
+
+.remap-plus {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+
+/* Subtle "Personalizado": a dot plus a quiet label, louder only on focus. */
+.remap-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-right: 0.5rem;
+  padding: 0.25rem 0.75rem;
+  border-radius: var(--r-pill);
+  font-family: var(--font-label, inherit);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: var(--label-tracking, 0.04em);
+  text-transform: var(--label-case, none);
+  color: color-mix(in srgb, var(--accent) 55%, var(--text));
+  background: var(--accent-soft);
+  opacity: 0.8;
+  transition: opacity var(--dur) var(--ease-out);
+}
+.remap-badge::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.remap-row[data-focused] .remap-badge {
+  opacity: 1;
+}
+
+/* A customized row keeps a thin accent edge, so it reads without focus too. */
+.remap-row[data-custom] {
+  box-shadow: inset 0.25rem 0 0 var(--accent);
+}
+.remap-row[data-custom][data-focused] {
+  box-shadow:
+    inset 0.25rem 0 0 var(--accent),
+    0 0 0 0.25rem color-mix(in srgb, var(--focus) 35%, transparent),
+    0 0.75rem 2rem var(--glow);
+}
+
+/* Light themes (Cristal…): face colors as text are too pale on white. */
+html[data-mode="light"] .remap-binding .glyph,
+html[data-mode="light"] .remap-card .glyph {
+  color: color-mix(in srgb, var(--glyph-fg, var(--text)) 45%, var(--text));
+}
+
+/* ---------- Capture / verify layer ---------- */
+.remap-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--pad-y) var(--pad-x);
+  background: color-mix(in srgb, var(--bg-deep) 72%, transparent);
+  animation: remap-fade var(--dur) var(--ease-out) both;
+}
+
+/* The hint bar would show the focused row's hints; the card has its own. */
+html[data-remap] .hints {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.remap-card {
+  width: 44rem;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  padding: 2.5rem 2.5rem 2rem;
+  text-align: center;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow);
+  animation: remap-in var(--dur) var(--ease-spring) both;
+}
+/* .panel-strong adds a backdrop blur on glass themes: static here, but off anyway. */
+html[data-surface="glass"] .remap-card.panel-strong {
+  backdrop-filter: none;
+}
+
+.remap-kicker {
+  margin: 0;
+  color: color-mix(in srgb, var(--accent) 60%, var(--text));
+}
+.remap-card .t-title {
+  margin: 0;
+}
+
+.remap-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  min-height: 8rem;
+  margin: 0.5rem 0;
+}
+
+.glyph.remap-glyph-big {
+  min-width: 5rem;
+  height: 5rem;
+  font-size: 2.25rem;
+  border-width: 0.1875rem;
+}
+.glyph.remap-glyph-big[data-shape="face"] {
+  width: 5rem;
+}
+
+/* The empty slot waiting for a button, with a calm pulse. */
+.remap-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 6rem;
+  height: 6rem;
+  border-radius: 50%;
+  border: 0.1875rem dashed color-mix(in srgb, var(--focus) 70%, transparent);
+  background: var(--accent-soft);
+}
+.remap-slot-mark {
+  font-size: 2.5rem;
+  font-weight: 800;
+  color: var(--text);
+}
+.remap-pulse {
+  position: absolute;
+  inset: -0.1875rem;
+  border-radius: 50%;
+  border: 0.1875rem solid var(--focus);
+  animation: remap-pulse 1.6s var(--ease-out) infinite;
+}
+
+.remap-prompt {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.remap-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  color: var(--text-dim);
+}
+
+.remap-error {
+  margin: 0;
+  padding: 0.625rem 1rem;
+  border-radius: calc(var(--r-panel) * 0.5);
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.remap-foot {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  width: 100%;
+  margin-top: 0.75rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.remap-foot-text {
+  margin: 0 auto 0 0;
+  color: var(--text-dim);
+}
+
+/* Countdown: a hairline that shrinks (transform only). */
+.remap-timer {
+  flex: 1 0 100%;
+  height: 0.25rem;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--text-dim) 25%, transparent);
+  overflow: hidden;
+}
+.remap-timer-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform 250ms linear;
+}
+
+/* Fliperama keeps its square corners everywhere. */
+html[data-theme="fliperama"] :is(.remap-slot, .remap-pulse) {
+  border-radius: 0;
+}
+
+/* ---------- Motion ---------- */
+@keyframes remap-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes remap-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes remap-pulse {
+  0% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+
+html[data-motion="none"] .remap-pulse {
+  animation: none;
+  opacity: 0.6;
+}
+@media (prefers-reduced-motion: reduce) {
+  .remap-pulse {
+    animation: none;
+    opacity: 0.6;
+  }
+}

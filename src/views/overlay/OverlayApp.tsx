@@ -10,7 +10,7 @@ import { dispatchAction, useScreenActions } from "../../nav/dispatch";
 import { focusById, onFocusMoved, setPointerModeProbe } from "../../nav/focus";
 import { installInput, inputSource } from "../../nav/input";
 import { initRouter } from "../../nav/router";
-import { achievements, resolvedTheme, settings, smtc } from "../../state/appStore";
+import { achievements, padBindings, resolvedTheme, settings, smtc } from "../../state/appStore";
 import { applyTheme } from "../../theme/manifest";
 import { Button, iconStroke, MenuRow } from "../../ui/controls";
 import { Glyph } from "../../ui/Glyph";
@@ -897,6 +897,7 @@ export function OverlayApp() {
       subscribeSuppressed: (cb) => api.subscribeEvent<boolean>("pad-suppressed", cb),
       rustXInput: true,
       swapConfirmBack: () => settings.value.swapConfirmBack,
+      bindings: () => padBindings.value,
       onToggleFullscreen: () => {},
       onAction: (a) => {
         if (!shown.value) return;

@@ -702,6 +702,10 @@ pub struct ShellSettings {
     pub start_fullscreen: bool,
     /// "auto" | "xbox" | "playstation" | "switch".
     pub glyph_style: String,
+    /// Controller launcher button overrides (only differences from the default).
+    pub button_remap: std::collections::BTreeMap<String, String>,
+    /// Controller Guide-chord overrides (`screenshot`, `instantReplay`, `toggleMouse`, `altTab`).
+    pub guide_chord_remap: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for ShellSettings {
@@ -781,6 +785,8 @@ impl Default for ShellSettings {
             swap_confirm_back: false,
             start_fullscreen: true,
             glyph_style: "auto".into(),
+            button_remap: std::collections::BTreeMap::new(),
+            guide_chord_remap: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -801,6 +807,13 @@ mod schema_migration_tests {
         assert!((s.safe_area_percent - 5.0).abs() < f32::EPSILON);
         assert!(s.start_fullscreen);
         assert_eq!(s.glyph_style, "auto");
+        assert!(s.button_remap.is_empty());
+        assert!(s.guide_chord_remap.is_empty());
+
+        let with_remap = r#"{"buttonRemap":{"search":"west","options":"north"},"guideChordRemap":{"screenshot":"left"}}"#;
+        let parsed: ShellSettings = serde_json::from_str(with_remap).expect("remap settings parse");
+        assert_eq!(parsed.button_remap.get("search").map(String::as_str), Some("west"));
+        assert_eq!(parsed.guide_chord_remap.get("screenshot").map(String::as_str), Some("left"));
     }
 
     #[test]
