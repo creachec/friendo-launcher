@@ -42,6 +42,7 @@ flowchart LR
 2. **Criar branch a partir de `main`:** usar `feat/<slug>`, `fix/<slug>` ou `chore/<slug>`. Evitar commits diretos na `main` para código de produto.
 3. **Implementar e testar localmente:** rodar `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1` e garantir `tsc`, Vitest, `vite build` e `cargo test` 100% verdes.
 4. **Abrir Pull Request para `main`:**
+   - **Abrir pela conta humana (`gh pr create`):** no plano Free OSS do CodeRabbit, PRs abertos por contas `[bot]` são pulados (`Bot user detected`). Abra o PR sempre como usuário humano (`creachec`) para ativar a revisão automática completa.
    - Usar o template `.github/PULL_REQUEST_TEMPLATE.md` (mantendo o marcador `@coderabbitai summary`).
    - Se o trabalho ainda estiver em rascunho, abrir como **Draft PR** (o CodeRabbit aguarda você marcar como *Ready for review* sem gastar revisão antes da hora).
    - Para pular revisão automática em um PR específico, aplicar a label `wip`.
