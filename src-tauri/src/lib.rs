@@ -1,0 +1,2166 @@
+pub mod achievements;
+pub mod db;
+pub mod input;
+pub mod media;
+pub mod models;
+pub mod netplay;
+pub mod providers;
+pub mod scrapers;
+pub mod session;
+pub mod social;
+pub mod system;
+pub mod vault;
+
+use crate::db::Database;
+use crate::input::gamepad::GamepadService;
+use crate::media::capture::{self, PhotoEditParams};
+use crate::media::links_rss;
+use crate::media::music;
+use crate::models::*;
+use crate::session::SessionManager;
+use crate::social::chirper;
+use crate::social::discord_rpc::DiscordRpcManager;
+use crate::social::friendo_voice::{FriendoVoiceManager, SendMessageOptions};
+use crate::social::win_notifs::NotificationHub;
+use crate::vault::SecretVault;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Listener, Manager, State};
+
+pub fn app_data_dir() -> PathBuf {
+    let dir = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Friendo Launcher");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub struct AppState {
+    pub app_data_dir: PathBuf,
+    pub db: Arc<Database>,
+    pub vault: Arc<SecretVault>,
+    pub sessions: Arc<SessionManager>,
+    pub friendo_voice: Arc<FriendoVoiceManager>,
+    pub player_library: social::player::LibraryCache,
+    pub discord_rpc: Arc<DiscordRpcManager>,
+    pub notif_hub: Arc<NotificationHub>,
+    pub game_running_flag: Arc<AtomicBool>,
+    pub game_stream: Arc<media::game_stream::GameStreamManager>,
+    pub gamepad_service: Mutex<Option<GamepadService>>,
+    pub active_netplay_room: Mutex<Option<NetplayRoom>>,
+}
+
+fn err_str(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SocialStatePayload {
+    profile: SocialProfile,
+    friends: Vec<FriendEntry>,
+    voice_call: VoiceCallState,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HashRomPayload {
+    game_id: String,
+    rom_hash_ra: Option<String>,
+    ra_game_id: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TailscaleUiStatus {
+    installed: bool,
+    connected: bool,
+    self_ip: Option<String>,
+    tailnet_name: Option<String>,
+    peers: Vec<NetplayPeer>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupExportPayload {
+    path: String,
+    size_bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupRestorePayload {
+    restored: bool,
+    message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCheckUiPayload {
+    current_version: String,
+    latest_version: String,
+    update_available: bool,
+    release_url: Option<String>,
+    notes: Option<String>,
+}
+
+// ============================================================================
+// 1. Library, Stores, Emulators & Scrapers
+// ============================================================================
+
+
+// ----------------------------------------------------------------------------
+// Asset protocol: the UI can only read files the launcher handed it. The static
+// scope (tauri.conf.json) covers the launcher's data and the user's media
+// folders; game art found elsewhere (store caches, ROM folders) is allowed file
+// by file when the games are sent to the UI.
+// ----------------------------------------------------------------------------
+fn allow_asset_files<'a>(app: &AppHandle, paths: impl IntoIterator<Item = &'a String>) {
+    let scope = app.asset_protocol_scope();
+    for p in paths {
+        let p = p.trim();
+        if p.is_empty() || p.starts_with("http") || p.starts_with("data:") {
+            continue;
+        }
+        let _ = scope.allow_file(p);
+    }
+}
+
+fn allow_game_assets(app: &AppHandle, games: &[GameRecord]) {
+    for g in games {
+        let arts = [&g.box_art_path, &g.hero_path, &g.logo_path, &g.icon_path, &g.bubble_path, &g.banner_path, &g.soundbite_path];
+        allow_asset_files(app, arts.into_iter().flatten());
+        allow_asset_files(app, g.screenshots.iter());
+    }
+}
+
+#[tauri::command]
+async fn refresh_local_installs(state: State<'_, AppState>) -> Result<usize, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || providers::refresh_local_installs(&db))
+        .await.map_err(err_str)?.map_err(err_str)
+}
+
+#[tauri::command]
+async fn scan_library(state: State<'_, AppState>) -> Result<LibraryScanResult, String> {
+    let settings = state.db.get_settings();
+    providers::scan_all_providers(&state.db, &settings)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn list_games(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<GameRecord>, String> {
+    let games = state.db.list_games().map_err(err_str)?;
+    allow_game_assets(&app, &games);
+    Ok(games)
+}
+
+#[tauri::command]
+async fn storage_drives() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(system::storage::drives).await.map_err(err_str)
+}
+
+#[tauri::command]
+async fn game_storage(state: State<'_, AppState>, game_id: String) -> Result<Option<serde_json::Value>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let games = db.list_games().map_err(err_str)?;
+        Ok(system::storage::measure(&games, &game_id))
+    }).await.map_err(err_str)?
+}
+
+#[tauri::command]
+fn open_game_folder(state: State<'_, AppState>, game_id: String) -> Result<(), String> {
+    let game = state.db.get_game(&game_id).map_err(err_str)?.ok_or("Jogo indisponível")?;
+    let folder = system::storage::folder(&game).ok_or("Pasta indisponível")?;
+    system::open::open_target(&folder.to_string_lossy()).map_err(err_str)
+}
+
+#[tauri::command]
+fn save_game(app: AppHandle, state: State<'_, AppState>, game: GameRecord) -> Result<GameRecord, String> {
+    state.db.save_game_exact(&game).map_err(err_str)?;
+    allow_game_assets(&app, std::slice::from_ref(&game));
+    Ok(game)
+}
+
+#[tauri::command]
+fn add_manual_game(
+    state: State<'_, AppState>,
+    path: String,
+    title: Option<String>,
+    platform_id: Option<String>,
+) -> Result<GameRecord, String> {
+    let inferred = title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| {
+            std::path::Path::new(&path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Jogo Manual")
+                .to_string()
+        });
+    providers::add_manual_game(&state.db, inferred, path, None, platform_id).map_err(err_str)
+}
+
+#[tauri::command]
+async fn import_playnite(state: State<'_, AppState>) -> Result<LibraryScanResult, String> {
+    let db = state.db.clone();
+    let started = std::time::Instant::now();
+    let count = tokio::task::spawn_blocking(move || providers::import_playnite(&db, None))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)?;
+    let mut by_provider = HashMap::new();
+    by_provider.insert("playnite".into(), count);
+    Ok(LibraryScanResult {
+        total_games: count,
+        by_provider,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        warnings: vec![],
+    })
+}
+
+#[tauri::command]
+fn link_duplicate_games(
+    state: State<'_, AppState>,
+    game_a: String,
+    game_b: String,
+) -> Result<Option<GameRecord>, String> {
+    providers::link_duplicate_games(&state.db, &game_a, &game_b)
+        .map(Some)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn detect_emulators() -> Result<Vec<EmulatorProfile>, String> {
+    tokio::task::spawn_blocking(providers::detect_emulators)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn game_backdrop(app: AppHandle, state: State<'_, AppState>, game_id: String) -> Result<Option<scrapers::backdrops::Art>, String> {
+    let Some(game) = state.db.get_game(&game_id).map_err(err_str)? else { return Ok(None) };
+    let art = scrapers::backdrops::lookup(&state.app_data_dir, &game).await.map_err(err_str)?;
+    allow_asset_files(&app, art.hero.iter().chain(art.card.iter()));
+    Ok(Some(art))
+}
+
+#[tauri::command]
+async fn game_theme(app: AppHandle, state: State<'_, AppState>, game_id: String, download: bool, retry: bool) -> Result<Option<media::game_theme::Theme>, String> {
+    let Some(game) = state.db.get_game(&game_id).map_err(err_str)? else { return Ok(None) };
+    let theme = media::game_theme::lookup(&state.app_data_dir, &game, download, retry).await.map_err(err_str)?;
+    if let Some(track) = &theme {
+        allow_asset_files(&app, [&track.path]);
+    }
+    Ok(theme)
+}
+
+#[tauri::command]
+async fn scrape_game_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    _source: Option<String>,
+) -> Result<Option<GameRecord>, String> {
+    let db = state.db.clone();
+    let vault = state.vault.clone();
+    let game = scrapers::scrape_game_metadata(&db, &vault, &game_id).await.map_err(err_str)?;
+    allow_game_assets(&app, std::slice::from_ref(&game));
+    Ok(Some(game))
+}
+
+/// Covers for games no store gives art to (emulated, Riot, EA, manual), from Steam's store
+/// and Wikipedia, at boot. Each game is tried at most once a week. Returns how many got art.
+#[tauri::command]
+async fn fill_missing_art(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+    const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
+    let (db, vault) = (state.db.clone(), state.vault.clone());
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut tried: HashMap<String, i64> = db.get_kv("art_fill_tried_v2").ok().flatten().unwrap_or_default();
+    let games = db.list_games().map_err(err_str)?;
+    let mut filled = 0;
+    for g in games
+        .into_iter()
+        .filter(|g| !g.hidden && scrapers::has_no_cover(g) && scrapers::wants_public_art(&g.provider))
+    {
+        if tried.get(&g.id).is_some_and(|t| now - t < WEEK_MS) {
+            continue;
+        }
+        tried.insert(g.id.clone(), now);
+        if let Ok(updated) = scrapers::scrape_game_metadata(&db, &vault, &g.id).await {
+            if !scrapers::has_no_cover(&updated) {
+                filled += 1;
+                allow_game_assets(&app, std::slice::from_ref(&updated));
+            }
+        }
+        // Wikipedia asks for unhurried clients.
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    }
+    let _ = db.set_kv("art_fill_tried_v2", &tried);
+    system::diag::log(format!("art: {filled} jogos ganharam capa"));
+    Ok(filled)
+}
+
+#[tauri::command]
+async fn fetch_game_insights(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<GameInsights, String> {
+    let game = state
+        .db
+        .get_game(&game_id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+    scrapers::fetch_game_insights(&game)
+        .await
+        .map_err(err_str)
+}
+
+// ============================================================================
+// 2. Game Launch, Standby Mode, Playtime & Quick Overlay
+// ============================================================================
+
+#[tauri::command]
+async fn launch_game(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    music_timestamp_sec: Option<f64>,
+) -> Result<ActiveGameSession, String> {
+    let game = state
+        .db
+        .get_game(&game_id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+    let settings = state.db.get_settings();
+
+    let title = game.title.clone();
+    let platform_label = game.platform_label.clone();
+    let presence_mode = settings.presence_mode.clone();
+    let discord_rpc_enabled = settings.discord_rpc_enabled;
+
+    // Only a game that really started counts as running: a failed launch used to
+    // leave the flag on, so Guide opened an empty overlay over the launcher and
+    // the controller was held back as if a game had it.
+    let session = state
+        .sessions
+        .launch_game(
+            Some(app),
+            state.db.clone(),
+            state.vault.clone(),
+            game,
+            settings,
+            music_timestamp_sec,
+        )
+        .await
+        .map_err(err_str)?;
+
+    // Broadcast playing presence to Friendo Voice Gateway & Local Discord RPC
+    state.game_running_flag.store(true, Ordering::Relaxed);
+    state
+        .friendo_voice
+        .update_presence(&presence_mode, Some(&title), 0);
+    if discord_rpc_enabled {
+        state.discord_rpc.set_enabled(true);
+        state.discord_rpc.set_playing(
+            &title,
+            &format!("{platform_label} · Friendo Launcher"),
+            Some(chrono::Utc::now().timestamp()),
+        );
+    }
+
+    Ok(session)
+}
+
+/// `standby-changed` carries the active session, or `null` when it ended.
+fn game_running_after_standby_event(payload: &str) -> Option<bool> {
+    match serde_json::from_str::<serde_json::Value>(payload) {
+        Ok(serde_json::Value::Null) => Some(false),
+        Ok(_) => Some(true),
+        Err(_) => None,
+    }
+}
+
+#[tauri::command]
+fn get_active_session(state: State<'_, AppState>) -> Option<ActiveGameSession> {
+    let active = state.sessions.get_active_session();
+    state
+        .game_running_flag
+        .store(active.is_some(), Ordering::Relaxed);
+    active
+}
+
+#[tauri::command]
+fn force_end_session(app: AppHandle, state: State<'_, AppState>) -> Option<SessionRecap> {
+    system::hud_focus::release();
+    state.game_running_flag.store(false, Ordering::Relaxed);
+    let settings = state.db.get_settings();
+    state
+        .friendo_voice
+        .update_presence(&settings.presence_mode, Some("No Friendo Launcher"), 0);
+    if settings.discord_rpc_enabled {
+        state.discord_rpc.set_browsing(&settings.profile_custom_status);
+    }
+    state
+        .sessions
+        .force_end_session_with_app(Some(&app), &state.db)
+}
+
+/// "Encerrar jogo" (HUD): closes the game's processes, then ends the session like
+/// `force_end_session`. Runs off the UI thread: the game gets a few seconds to close.
+#[tauri::command]
+async fn end_game(app: AppHandle, state: State<'_, AppState>) -> Result<Option<SessionRecap>, String> {
+    // A game paused by the HUD must run again to close by itself.
+    system::hud_focus::release();
+    state.game_running_flag.store(false, Ordering::Relaxed);
+    let settings = state.db.get_settings();
+    state
+        .friendo_voice
+        .update_presence(&settings.presence_mode, Some("No Friendo Launcher"), 0);
+    if settings.discord_rpc_enabled {
+        state.discord_rpc.set_browsing(&settings.profile_custom_status);
+    }
+    let sessions = Arc::clone(&state.sessions);
+    let db = Arc::clone(&state.db);
+    let app2 = app.clone();
+    tokio::task::spawn_blocking(move || sessions.end_game_with_app(Some(&app2), &db))
+        .await
+        .map_err(err_str)
+}
+
+/// Shows the notification window over the game (not when the launcher or the HUD is in front).
+#[tauri::command]
+fn show_toast_window(app: AppHandle) -> bool {
+    system::toast_window::show(&app)
+}
+
+#[tauri::command]
+fn hide_toast_window(app: AppHandle) {
+    system::toast_window::hide(&app);
+}
+
+#[tauri::command]
+async fn toggle_quick_overlay(app: AppHandle) -> bool {
+    #[cfg(windows)]
+    if let Some(ticket) = system::hud_focus::current_ticket() {
+        let _ = tokio::task::spawn_blocking(input::gamepad::wait_for_hud_release).await;
+        if system::hud_focus::current_ticket() != Some(ticket) {
+            return system::hud_focus::is_open();
+        }
+    }
+    let state = app.state::<AppState>();
+    if let Ok(guard) = state.gamepad_service.lock() {
+        if let Some(svc) = guard.as_ref() {
+            return svc.toggle_overlay(&app);
+        }
+    }
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let visible = ov.is_visible().unwrap_or(false);
+        if visible {
+            crate::system::hud_focus::before_hide();
+            let _ = ov.hide();
+            let _ = app.emit("overlay-toggled", false);
+            false
+        } else {
+            input::gamepad::fit_overlay_to_screen(&app);
+            let _ = ov.show();
+            let _ = ov.set_focus();
+            let _ = app.emit("overlay-toggled", true);
+            true
+        }
+    } else {
+        false
+    }
+}
+
+// ============================================================================
+// 3. Achievements (RetroAchievements + Steam + Xbox + Epic)
+// ============================================================================
+
+#[tauri::command]
+async fn fetch_game_achievements(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<GameAchievementsSummary, String> {
+    let game = state
+        .db
+        .get_game(&game_id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+    let settings = state.db.get_settings();
+    achievements::fetch_game_achievements(&state.db, &state.vault, &settings, &game)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn list_all_achievements(
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+) -> Result<Vec<GameAchievementsSummary>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        achievements::list_all_achievement_summaries(&db, game_id.as_deref())
+    }).await.map_err(err_str)?.map_err(err_str)
+}
+
+#[tauri::command]
+async fn hash_rom(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<HashRomPayload, String> {
+    let mut game = state
+        .db
+        .get_game(&game_id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+    let path_str = game
+        .executable_path
+        .clone()
+        .ok_or_else(|| "ROM sem caminho de arquivo".to_string())?;
+    let platform = game.platform_id.clone();
+    let hash = tokio::task::spawn_blocking(move || {
+        achievements::rcheevos_hash::hash_rom_for_platform(std::path::Path::new(&path_str), &platform)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)?;
+
+    game.rom_hash_ra = Some(hash.clone());
+    let ra_id = achievements::resolve_ra_game_id(&hash).await.ok().flatten();
+    if ra_id.is_some() {
+        game.ra_game_id = ra_id;
+    }
+    let _ = state.db.save_game_exact(&game);
+
+    Ok(HashRomPayload {
+        game_id,
+        rom_hash_ra: Some(hash),
+        ra_game_id: game.ra_game_id,
+    })
+}
+
+#[tauri::command]
+async fn fetch_ra_friends(state: State<'_, AppState>) -> Result<Vec<RaFriendComparison>, String> {
+    let settings = state.db.get_settings();
+    achievements::fetch_ra_friends(&state.vault, &settings)
+        .await
+        .map_err(err_str)
+}
+
+// ============================================================================
+// 4. Social (Friendo Voice Native + Discord RPC + Chirpers + Notifications)
+// ============================================================================
+
+#[tauri::command]
+async fn friendo_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    api_url: String,
+    email: String,
+    password: String,
+) -> Result<SocialStatePayload, String> {
+    let mut settings = state.db.get_settings();
+    if !api_url.trim().is_empty() {
+        let trimmed = api_url.trim().to_string();
+        let (derived_gw, derived_media) = social::friendo_voice::derive_endpoints_from_api(&trimmed);
+        if settings.friendo_voice_gateway_url.trim().is_empty() && !derived_gw.is_empty() {
+            settings.friendo_voice_gateway_url = derived_gw;
+        }
+        if settings.friendo_voice_media_url.trim().is_empty() && !derived_media.is_empty() {
+            settings.friendo_voice_media_url = derived_media;
+        }
+        settings.friendo_voice_api_url = trimmed;
+    }
+    settings.friendo_voice_email = email.trim().to_string();
+
+    let user = state
+        .friendo_voice
+        .login(&settings.friendo_voice_api_url, &email, &password, &state.vault)
+        .await
+        .map_err(err_str)?;
+    state.player_library.clear();
+    settings.profile_display_name = user.display_name();
+    let _ = state.db.save_settings(&settings);
+
+    if let Some(token) = state.friendo_voice.load_token(&state.vault) {
+        state.friendo_voice.start_gateway(
+            token,
+            settings.friendo_voice_gateway_url.clone(),
+            settings.friendo_voice_api_url.clone(),
+            Some(app),
+            state.db.clone(),
+            state.notif_hub.clone(),
+        );
+    }
+
+    let friends = state
+        .friendo_voice
+        .sync_friends(&state.db, &state.vault, &settings)
+        .await;
+    let active_title = state.sessions.get_active_session().map(|s| s.game_title);
+    let profile = state.friendo_voice.build_profile(
+        &state.db,
+        &settings,
+        state.discord_rpc.is_connected(),
+        active_title,
+    );
+    let voice_call = state.friendo_voice.voice_state();
+    Ok(SocialStatePayload {
+        profile,
+        friends,
+        voice_call,
+    })
+}
+
+#[tauri::command]
+fn friendo_logout(state: State<'_, AppState>) -> Result<SocialStatePayload, String> {
+    state.friendo_voice.logout(&state.vault).map_err(err_str)?;
+    state.player_library.clear();
+    let settings = state.db.get_settings();
+    let profile = state.friendo_voice.build_profile(
+        &state.db,
+        &settings,
+        state.discord_rpc.is_connected(),
+        None,
+    );
+    Ok(SocialStatePayload {
+        profile,
+        friends: vec![],
+        voice_call: state.friendo_voice.voice_state(),
+    })
+}
+
+#[tauri::command]
+async fn get_social_state(state: State<'_, AppState>) -> Result<SocialStatePayload, String> {
+    let settings = state.db.get_settings();
+    let identify = async {
+        if !state.friendo_voice.has_identity() {
+            if let Some(token) = state.friendo_voice.load_token(&state.vault) {
+                let _ = state.friendo_voice.get_me(&settings.friendo_voice_api_url, &token).await;
+            }
+        }
+    };
+    let (_, friends) = tokio::join!(identify,
+        state.friendo_voice.sync_friends(&state.db, &state.vault, &settings));
+    let active_title = state.sessions.get_active_session().map(|s| s.game_title);
+    let profile = state.friendo_voice.build_profile(
+        &state.db,
+        &settings,
+        state.discord_rpc.is_connected(),
+        active_title,
+    );
+    let voice_call = state.friendo_voice.voice_state();
+    Ok(SocialStatePayload {
+        profile,
+        friends,
+        voice_call,
+    })
+}
+
+#[tauri::command]
+fn update_profile_status(
+    state: State<'_, AppState>,
+    custom_status: String,
+    presence: String,
+    chirper_id: String,
+) -> Result<SocialProfile, String> {
+    let mut settings = state.db.get_settings();
+    settings.profile_custom_status = custom_status.clone();
+    settings.presence_mode = presence.clone();
+    settings.profile_chirper_id = chirper_id;
+    state.db.save_settings(&settings).map_err(err_str)?;
+
+    state
+        .friendo_voice
+        .update_presence(&presence, Some(&custom_status), 4);
+    if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
+        state.discord_rpc.set_browsing(&custom_status);
+    }
+
+    Ok(state.friendo_voice.build_profile(
+        &state.db,
+        &settings,
+        state.discord_rpc.is_connected(),
+        state.sessions.get_active_session().map(|s| s.game_title),
+    ))
+}
+
+#[tauri::command]
+async fn get_messages(
+    state: State<'_, AppState>,
+    channel_id: String,
+) -> Result<Vec<DirectMessage>, String> {
+    let settings = state.db.get_settings();
+    Ok(state
+        .friendo_voice
+        .load_messages(&state.db, &state.vault, &settings, &channel_id, 50)
+        .await)
+}
+
+#[tauri::command]
+async fn send_message(
+    state: State<'_, AppState>,
+    channel_id: String,
+    content: String,
+    sketch_data_url: Option<String>,
+    netplay_room_code: Option<String>,
+    netplay_game_title: Option<String>,
+) -> Result<DirectMessage, String> {
+    let settings = state.db.get_settings();
+    let opts = SendMessageOptions {
+        channel_id,
+        content,
+        sketch_data_url,
+        netplay_room_code,
+        netplay_game_title,
+    };
+    state
+        .friendo_voice
+        .send_message(&state.db, &state.vault, &settings, &opts)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn join_voice_channel(
+    state: State<'_, AppState>,
+    channel_id: String,
+    channel_name: String,
+    guild_id: Option<String>,
+) -> Result<VoiceJoin, String> {
+    let settings = state.db.get_settings();
+    let (call, livekit) = state
+        .friendo_voice
+        .join_voice_channel(&state.vault, &settings, &channel_id, &channel_name, guild_id.as_deref())
+        .await
+        .map_err(err_str)?;
+    Ok(VoiceJoin { call, livekit })
+}
+
+/// What the UI needs to join a room: the call state and the LiveKit access
+/// (server URL + token) used by livekit-client in the WebView. `livekit` is
+/// None when the media server refused or is offline (the room still shows).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceJoin {
+    call: VoiceCallState,
+    livekit: Option<social::VoiceTokenResponse>,
+}
+
+#[tauri::command]
+async fn player_snapshot(state: State<'_, AppState>, refresh: bool) -> Result<serde_json::Value, String> {
+    let settings = state.db.get_settings();
+    let voice = social::player::snapshot(&state.player_library, &state.friendo_voice,
+        &state.vault, &settings, refresh).await;
+    let local: Vec<_> = if matches!(voice, Ok(Some(_))) {
+        Vec::new()
+    } else {
+        state.db.recent_sessions(500).unwrap_or_default().into_iter().map(|s|
+            serde_json::json!({"name":s.game_title,"ms":s.duration_ms,"at":s.started_at,"gameId":s.game_id})
+        ).collect()
+    };
+    Ok(serde_json::json!({"offline":voice.is_err(),"voice":voice.ok().flatten(),"local":local}))
+}
+
+#[tauri::command]
+async fn player_trophies(state: State<'_, AppState>, owner:String, provider:String, external:String) -> Result<Option<Vec<serde_json::Value>>, String> {
+    Ok(social::player::details(&state.friendo_voice, &state.vault, &state.db.get_settings(),
+        &owner, &provider, &external).await.ok())
+}
+
+/// Pulls Steam / Xbox / Nintendo playtime and achievements from the Friendo Voice profile and
+/// stores them on the matching games. `refresh` also asks the server to re-read the platforms
+/// (it does that in the background, so the new numbers arrive on the next sync).
+#[tauri::command]
+async fn sync_platform_stats(
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<social::platform_stats::PlatformSyncReport, String> {
+    use social::platform_stats as ps;
+    let settings = state.db.get_settings();
+    let Some(token) = state.friendo_voice.load_token(&state.vault) else {
+        return Ok(ps::PlatformSyncReport {
+            error: Some("Friendo Voice não conectado".into()),
+            ..Default::default()
+        });
+    };
+    let me = state
+        .friendo_voice
+        .get_me(&settings.friendo_voice_api_url, &token)
+        .await
+        .map_err(err_str)?;
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(err_str)?;
+    if refresh.unwrap_or(false) {
+        ps::request_sync(&http, &settings.friendo_voice_media_url, &token).await;
+    }
+    let items = state.player_library.get(&http, &settings.friendo_voice_media_url, &token, &me.id, !refresh.unwrap_or(false))
+        .await
+        .map_err(err_str)?.items;
+    if state.friendo_voice.load_token(&state.vault).as_ref() != Some(&token) {
+        return Err("A conta do Friendo Voice mudou".into());
+    }
+    let mut providers: Vec<String> = items.iter().map(|i| i.provider.clone()).collect();
+    providers.sort();
+    providers.dedup();
+    let db = state.db.clone();
+    let fetched = items.len();
+    let matched = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let mut games = db.list_games().map_err(err_str)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        let n = ps::apply_platform_games(&mut games, &items, now);
+        for g in games.iter().filter(|g| g.platform_synced_at == Some(now)) {
+            db.save_game_exact(g).map_err(err_str)?;
+        }
+        Ok(n)
+    })
+    .await
+    .map_err(err_str)??;
+    Ok(ps::PlatformSyncReport { fetched, matched, providers, error: None })
+}
+
+/// Sends a finished emulator session to the Friendo Voice profile. `Ok(false)` when there is
+/// nothing to send (not connected, or a game the platforms already count).
+#[tauri::command]
+async fn report_voice_session(state: State<'_, AppState>, recap: SessionRecap) -> Result<bool, String> {
+    use social::platform_stats as ps;
+    let Some(token) = state.friendo_voice.load_token(&state.vault) else { return Ok(false) };
+    let Some(game) = state.db.get_game(&recap.game_id).map_err(err_str)? else { return Ok(false) };
+    let Some(body) = ps::session_body(&game, &recap) else { return Ok(false) };
+    let settings = state.db.get_settings();
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(err_str)?;
+    ps::post_session(&http, &settings.friendo_voice_media_url, &token, &body)
+        .await
+        .map_err(err_str)?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn game_stream_state(state: State<'_, AppState>) -> media::game_stream::GameStreamState {
+    state.game_stream.state()
+}
+
+/// Streams the running game's window to a Friendo Voice room, like "Transmitir" in the app.
+#[tauri::command]
+async fn start_game_stream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel_id: String,
+    channel_name: String,
+    audio: bool,
+    whole_screen: Option<bool>,
+) -> Result<media::game_stream::GameStreamState, String> {
+    system::diag::log(format!("stream: start channel={channel_id} audio={audio} whole_screen={whole_screen:?}"));
+    let res = start_game_stream_inner(&app, &state, channel_id, channel_name, audio, whole_screen).await;
+    match &res {
+        Ok(s) => system::diag::log(format!("stream: started {s:?}")),
+        Err(e) => system::diag::log(format!("stream: error {e}")),
+    }
+    res
+}
+
+async fn start_game_stream_inner(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    channel_id: String,
+    channel_name: String,
+    audio: bool,
+    whole_screen: Option<bool>,
+) -> Result<media::game_stream::GameStreamState, String> {
+    use media::game_stream as gs;
+    let token = state
+        .friendo_voice
+        .load_token(&state.vault)
+        .ok_or("Entre no Friendo Voice para transmitir.")?;
+    let whole_screen = whole_screen.unwrap_or(false);
+    // Only the game needs its window; the whole screen uses the game's monitor (or the main one).
+    let hwnd = match session::main_window_of(&state.sessions.active_game_pids()) {
+        Some(h) => h,
+        None if whole_screen => 0,
+        None => return Err("Nenhuma janela de jogo aberta para transmitir.".into()),
+    };
+    let exe = gs::find_stream_exe().ok_or("O componente de transmissão (friendo-stream.exe) não está instalado.")?;
+    let (ffmpeg, audio_exe) = gs::find_voice_tools();
+    let ffmpeg = ffmpeg.ok_or("Instale o app do Friendo Voice: a transmissão usa o ffmpeg dele.")?;
+    let settings = state.db.get_settings();
+    let vt = state
+        .friendo_voice
+        .fetch_voice_token(&settings.friendo_voice_media_url, &token, &channel_id, Some("screen"))
+        .await
+        .map_err(err_str)?;
+    let req = gs::StreamRequest {
+        livekit_url: vt.url,
+        token: vt.token,
+        hwnd,
+        whole_screen,
+        channel_id,
+        channel_name,
+        audio_exe: if audio { audio_exe } else { None },
+        ffmpeg,
+    };
+    let app2 = app.clone();
+    let s = state.game_stream.start(&exe, req, move |s| {
+        let _ = app2.emit("game-stream-state", &s);
+    })?;
+    let _ = app.emit("game-stream-state", &s);
+    Ok(s)
+}
+
+#[tauri::command]
+async fn stop_game_stream(app: AppHandle, state: State<'_, AppState>) -> Result<media::game_stream::GameStreamState, String> {
+    let gs = state.game_stream.clone();
+    let s = tokio::task::spawn_blocking(move || gs.stop()).await.map_err(err_str)?;
+    let _ = app.emit("game-stream-state", &s);
+    Ok(s)
+}
+
+#[tauri::command]
+async fn list_guilds(state: State<'_, AppState>) -> Result<Vec<social::friendo_voice::GuildSummary>, String> {
+    let settings = state.db.get_settings();
+    let token = state.friendo_voice.load_token(&state.vault).ok_or("Entre no Friendo Voice em Ajustes › Contas")?;
+    state
+        .friendo_voice
+        .list_guilds(&settings.friendo_voice_api_url, &token)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn list_guild_channels(
+    state: State<'_, AppState>,
+    guild_id: String,
+) -> Result<Vec<social::friendo_voice::GuildChannel>, String> {
+    let settings = state.db.get_settings();
+    let token = state.friendo_voice.load_token(&state.vault).ok_or("Entre no Friendo Voice em Ajustes › Contas")?;
+    state
+        .friendo_voice
+        .list_guild_channels(&settings.friendo_voice_api_url, &token, &guild_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn voice_rooms(
+    state: State<'_, AppState>,
+) -> std::collections::HashMap<String, Vec<social::friendo_voice::VoiceMember>> {
+    state.friendo_voice.voice_rooms_snapshot()
+}
+
+// Voice state changes are broadcast so the launcher window (which plays the
+// room's audio) follows mute/deafen/leave done from the in-game overlay.
+#[tauri::command]
+fn leave_voice_channel(app: AppHandle, state: State<'_, AppState>) -> VoiceCallState {
+    let vc = state.friendo_voice.leave_voice_channel();
+    let _ = app.emit("social-voice-state", &vc);
+    vc
+}
+
+#[tauri::command]
+fn toggle_voice_mute(app: AppHandle, state: State<'_, AppState>) -> VoiceCallState {
+    let vc = state.friendo_voice.toggle_mute();
+    let _ = app.emit("social-voice-state", &vc);
+    vc
+}
+
+#[tauri::command]
+fn toggle_voice_deafen(app: AppHandle, state: State<'_, AppState>) -> VoiceCallState {
+    let vc = state.friendo_voice.toggle_deafen();
+    let _ = app.emit("social-voice-state", &vc);
+    vc
+}
+
+#[tauri::command]
+fn list_chirpers() -> Vec<chirper::ChirperDef> {
+    chirper::catalog()
+}
+
+#[tauri::command]
+fn trigger_test_notification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DashNotification, String> {
+    let settings = state.db.get_settings();
+    let notif = DashNotification {
+        id: format!("test-{}", uuid::Uuid::new_v4()),
+        kind: "chirper".into(),
+        title: format!("{} · Chirper Ativo", settings.profile_display_name),
+        body: "Notificação Dash Bar do Friendo Launcher funcionando!".into(),
+        source_app: Some("Friendo Voice".into()),
+        chirper_id: Some(settings.profile_chirper_id.clone()),
+        icon_url: None,
+        timestamp: chrono::Utc::now().timestamp_millis(),
+        read: false,
+    };
+    let _ = state
+        .notif_hub
+        .publish(&state.db, Some(&app), notif.clone(), false, true);
+    state.sessions.record_missed_alert();
+    Ok(notif)
+}
+
+#[tauri::command]
+fn list_notifications(state: State<'_, AppState>) -> Result<Vec<DashNotification>, String> {
+    state.notif_hub.list(&state.db, 60).map_err(err_str)
+}
+
+#[tauri::command]
+fn mark_all_notifications_read(state: State<'_, AppState>) -> Result<(), String> {
+    state.notif_hub.mark_all_read(&state.db).map_err(err_str)
+}
+
+/// Deletes the given notifications, or every read one when `ids` is missing.
+#[tauri::command]
+fn delete_notifications(state: State<'_, AppState>, ids: Option<Vec<String>>) -> Result<usize, String> {
+    state.db.delete_notifications(ids.as_deref()).map_err(err_str)
+}
+
+// ============================================================================
+// 5. Music, Lyrics, SMTC, Gallery, Captures & RSS
+// ============================================================================
+
+#[tauri::command]
+async fn scan_music(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<MusicTrack>, String> {
+    let cover_cache = state.app_data_dir.join("music_covers");
+    let mut folders = Vec::new();
+    if let Some(m) = dirs::audio_dir() {
+        folders.push(m);
+    }
+    if let Ok(Some(roots)) = state.db.get_kv::<Vec<LibraryRoot>>("library_roots") {
+        for r in roots {
+            if r.kind == "music" {
+                folders.push(PathBuf::from(r.path));
+            }
+        }
+    }
+    // Music folders the user added may be anywhere (another drive).
+    for f in &folders {
+        let _ = app.asset_protocol_scope().allow_directory(f, true);
+    }
+    tokio::task::spawn_blocking(move || music::scan_music_folders(&folders, &cover_cache))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn fetch_lyrics(artist: String, title: String) -> Result<Vec<LyricsLine>, String> {
+    music::fetch_synced_lyrics(&title, &artist, None, None)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn get_smtc_state() -> Result<SmtcMediaState, String> {
+    Ok(music::read_smtc_state().await)
+}
+
+#[tauri::command]
+async fn smtc_command(cmd: String) -> Result<SmtcMediaState, String> {
+    let _ = music::send_media_control(&cmd);
+    Ok(music::read_smtc_state().await)
+}
+
+#[tauri::command]
+async fn scan_gallery(app: AppHandle, state: State<'_, AppState>) -> Result<Vec<MediaGalleryItem>, String> {
+    // Only the captures folder: screenshots and replays are all copied into it.
+    let data_dir = state.app_data_dir.clone();
+    let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
+    let _ = app.asset_protocol_scope().allow_directory(&root, true);
+    tokio::task::spawn_blocking(move || capture::scan_media_gallery_with_root(&data_dir, Some(&root), &[]))
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn gallery_preview(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<media::previews::Preview, String> {
+    let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
+    let file = capture::checked_capture(&root, std::path::Path::new(&file_path)).map_err(err_str)?;
+    let preview = media::previews::preview(state.app_data_dir.clone(), file).await.map_err(err_str)?;
+    Ok(preview)
+}
+
+/// Windows master volume for the in-game overlay (blocking COM calls off the async pool).
+#[tauri::command]
+async fn get_system_volume() -> Result<system::volume::SystemVolume, String> {
+    tokio::task::spawn_blocking(system::volume::get_volume).await.map_err(err_str)?.map_err(err_str)
+}
+
+/// `delta_steps` moves in 5% steps (overlay ← →); `level` sets it directly.
+#[tauri::command]
+async fn set_system_volume(level: Option<f32>, delta_steps: Option<i32>) -> Result<system::volume::SystemVolume, String> {
+    tokio::task::spawn_blocking(move || {
+        let target = match (level, delta_steps) {
+            (Some(l), _) => l,
+            (None, Some(d)) => system::volume::step_level(system::volume::get_volume()?.level, d),
+            (None, None) => return system::volume::get_volume(),
+        };
+        system::volume::set_volume(target)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+/// The running game's own volume (Windows mixer). `level` 0–1 or `muted`; neither = read.
+#[tauri::command]
+async fn game_volume(
+    state: State<'_, AppState>,
+    level: Option<f32>,
+    muted: Option<bool>,
+) -> Result<Option<system::volume::SystemVolume>, String> {
+    let sessions = Arc::clone(&state.sessions);
+    tokio::task::spawn_blocking(move || {
+        let pids = sessions.active_game_pids();
+        match (level, muted) {
+            (Some(l), _) => system::volume::set_app_volume(&pids, l),
+            (None, Some(m)) => system::volume::set_app_muted(&pids, m),
+            (None, None) => system::volume::get_app_volume(&pids),
+        }
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+async fn set_system_mute(muted: bool) -> Result<system::volume::SystemVolume, String> {
+    tokio::task::spawn_blocking(move || system::volume::set_muted(muted)).await.map_err(err_str)?.map_err(err_str)
+}
+
+/// The game a capture belongs to: the one asked for, else the one running.
+fn capture_game_title(state: &AppState, game_id: Option<&str>) -> Option<String> {
+    if let Some(id) = game_id {
+        if let Ok(Some(g)) = state.db.get_game(id) {
+            return Some(g.title);
+        }
+    }
+    state.sessions.get_active_session().map(|s| s.game_title)
+}
+
+/// Screenshot into `Friendo Screenshots\<Jogo>`.
+#[tauri::command]
+async fn capture_screenshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+) -> Result<MediaGalleryItem, String> {
+    let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
+    let _ = app.asset_protocol_scope().allow_directory(&root, true);
+    let title = capture_game_title(&state, game_id.as_deref());
+    tokio::task::spawn_blocking(move || capture::capture_screenshot(&root, game_id.as_deref(), title.as_deref()))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NvidiaReplayResult {
+    /// The NVIDIA App is there (MCP server or overlay process).
+    running: bool,
+    /// Instant Replay state after the action, when the NVIDIA App reports it.
+    instant_replay_on: Option<bool>,
+    /// The saved clip, copied into Friendo Screenshots (save only; None if it did not show up).
+    item: Option<MediaGalleryItem>,
+    /// Why nothing happened (Instant Replay off...).
+    message: Option<String>,
+}
+
+/// HUD: NVIDIA Instant Replay. `action` = "save" (last minutes) or "toggle" (on/off).
+/// Through the NVIDIA App's MCP server, else its hotkeys.
+#[tauri::command]
+async fn nvidia_replay(app: AppHandle, action: String, game_id: Option<String>) -> Result<NvidiaReplayResult, String> {
+    run_nvidia_replay(&app, &action, game_id).await
+}
+
+/// The HUD buttons and the Guide + Up combo.
+async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String>) -> Result<NvidiaReplayResult, String> {
+    use media::nvidia;
+    let state = app.state::<AppState>();
+    let act = nvidia::ReplayAction::parse(action).ok_or_else(|| format!("ação desconhecida: {action}"))?;
+    let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
+    let _ = app.asset_protocol_scope().allow_directory(&root, true);
+    let title = capture_game_title(&state, game_id.as_deref());
+
+    let status = nvidia::status().await;
+    if !status.running && !status.mcp {
+        return Ok(NvidiaReplayResult { running: false, instant_replay_on: None, item: None, message: None });
+    }
+    let since = std::time::SystemTime::now();
+    let mut replay_on = status.instant_replay_on;
+    if status.mcp {
+        if act == nvidia::ReplayAction::Save && status.instant_replay_on == Some(false) {
+            return Ok(NvidiaReplayResult {
+                running: true,
+                instant_replay_on: Some(false),
+                item: None,
+                message: Some("A repetição instantânea está desligada. Ligue na aba Capturar.".into()),
+            });
+        }
+        let enable = status.instant_replay_on.map(|on| !on);
+        nvidia::mcp_call("nvapp_overlay_capture", nvidia::capture_args(act, enable))
+            .await
+            .map_err(err_str)?;
+        if act == nvidia::ReplayAction::Toggle {
+            replay_on = enable;
+        }
+    } else {
+        tokio::task::spawn_blocking(move || nvidia::send_hotkey(act))
+            .await
+            .map_err(err_str)?
+            .map_err(err_str)?;
+    }
+    if act != nvidia::ReplayAction::Save {
+        return Ok(NvidiaReplayResult { running: true, instant_replay_on: replay_on, item: None, message: None });
+    }
+    // The clip watcher copies the new clip into the captures folder (game subfolder);
+    // wait for it so the HUD can say where it went.
+    let _ = (&root, &title, &game_id);
+    let mut item = None;
+    for _ in 0..50 {
+        if let Some(found) = media::clip_watcher::imported_since(since) {
+            item = Some(found);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    Ok(NvidiaReplayResult { running: true, instant_replay_on: replay_on, item, message: None })
+}
+
+/// Guide + Up (instant replay) and Guide + Down (screenshot), from the controller
+/// anywhere: over a game, in the launcher or on the desktop. Says how it went in a toast.
+async fn run_guide_capture(app: AppHandle, what: String) {
+    use system::toast_window::quick_toast;
+    let game_id = app.state::<AppState>().sessions.get_active_session().map(|s| s.game_id);
+    if what == "replay" {
+        quick_toast(&app, "Salvando a repetição instantânea…", "");
+        match run_nvidia_replay(&app, "save", game_id).await {
+            Ok(r) if !r.running => quick_toast(&app, "NVIDIA App não encontrado", "A repetição instantânea precisa do NVIDIA App aberto."),
+            Ok(r) => match (r.message, r.item) {
+                (Some(msg), _) => quick_toast(&app, "Repetição não salva", &msg),
+                (None, Some(item)) => quick_toast(&app, "Repetição salva", &item.title),
+                (None, None) => quick_toast(&app, "Repetição pedida ao NVIDIA App", "O clipe vai para a Galeria quando o NVIDIA App terminar de salvar."),
+            },
+            Err(e) => quick_toast(&app, "Repetição não salva", &e),
+        }
+        return;
+    }
+    let (root, title) = {
+        let state = app.state::<AppState>();
+        let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
+        (root, capture_game_title(&state, game_id.as_deref()))
+    };
+    let _ = app.asset_protocol_scope().allow_directory(&root, true);
+    let res = tokio::task::spawn_blocking(move || capture::capture_screenshot(&root, game_id.as_deref(), title.as_deref())).await;
+    match res {
+        Ok(Ok(item)) => quick_toast(&app, "Captura salva", &item.title),
+        Ok(Err(e)) => quick_toast(&app, "Captura não salva", &e.to_string()),
+        Err(e) => quick_toast(&app, "Captura não salva", &e.to_string()),
+    }
+}
+
+#[tauri::command]
+async fn nvidia_replay_available() -> media::nvidia::NvidiaStatus {
+    media::nvidia::status().await
+}
+
+#[tauri::command]
+async fn save_instant_replay(
+    state: State<'_, AppState>,
+    seconds: u32,
+    game_id: Option<String>,
+) -> Result<MediaGalleryItem, String> {
+    capture::save_instant_replay(&state.app_data_dir, seconds, game_id.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn edit_photo_copy(
+    state: State<'_, AppState>,
+    file_path: String,
+    crop_x: Option<u32>,
+    crop_y: Option<u32>,
+    crop_width: Option<u32>,
+    crop_height: Option<u32>,
+    brightness: i32,
+    contrast: f32,
+) -> Result<MediaGalleryItem, String> {
+    let out_dir = state.app_data_dir.join("captures").join("edited");
+    let params = PhotoEditParams {
+        crop_x,
+        crop_y,
+        crop_width,
+        crop_height,
+        brightness,
+        contrast,
+    };
+    tokio::task::spawn_blocking(move || {
+        capture::edit_photo_copy(std::path::Path::new(&file_path), &out_dir, &params)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+#[tauri::command]
+fn list_rss_feeds(state: State<'_, AppState>) -> Vec<RssFeed> {
+    state
+        .db
+        .get_kv::<Vec<RssFeed>>("rss_feeds")
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(links_rss::default_rss_feeds)
+}
+
+#[tauri::command]
+fn save_rss_feeds(state: State<'_, AppState>, feeds: Vec<RssFeed>) -> Result<Vec<RssFeed>, String> {
+    state.db.set_kv("rss_feeds", &feeds).map_err(err_str)?;
+    Ok(feeds)
+}
+
+#[tauri::command]
+async fn fetch_rss_articles(state: State<'_, AppState>) -> Result<Vec<RssArticle>, String> {
+    let feeds = state
+        .db
+        .get_kv::<Vec<RssFeed>>("rss_feeds")
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(links_rss::default_rss_feeds);
+    Ok(links_rss::fetch_all_rss_feeds(&feeds).await)
+}
+
+// ============================================================================
+// 6. Friendo Play Netplay
+// ============================================================================
+
+#[tauri::command]
+async fn create_netplay_room(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<NetplayRoom, String> {
+    let settings = state.db.get_settings();
+    let game = state
+        .db
+        .get_game(&game_id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+    let emu_id = game.emulator_id.clone().ok_or("Jogar online só funciona com jogos de emulador")?;
+    let room = netplay::create_room(
+        &settings.profile_display_name,
+        &game_id,
+        &game.title,
+        &emu_id,
+        game.rom_hash_ra.clone(),
+    )
+    .await
+    .map_err(err_str)?;
+    if let Ok(mut guard) = state.active_netplay_room.lock() {
+        *guard = Some(room.clone());
+    }
+    Ok(room)
+}
+
+/// Joins from an invite (`ABCD-1234@100.64.0.7:55435`). The host address comes
+/// from the invite itself; a bare code cannot be reached, so it is refused.
+#[tauri::command]
+async fn join_netplay_room(
+    state: State<'_, AppState>,
+    room_code: String,
+    game_id: String,
+) -> Result<NetplayRoom, String> {
+    let (code, host) = netplay::parse_invite_code(&room_code).map_err(err_str)?;
+    let (host_ip, port) = host.ok_or("Abra a sala pelo convite recebido no Friendo Voice: o código sozinho não traz o endereço do host.")?;
+    let settings = state.db.get_settings();
+    let game = state
+        .db
+        .get_game(&game_id)
+        .map_err(err_str)?
+        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+    let ts = netplay::detect_tailscale_status().await;
+    let my_ip = match (ts.running, ts.self_ip) {
+        (true, Some(ip)) => ip,
+        _ => return Err("Conecte o Tailscale neste PC para entrar na sala.".into()),
+    };
+    let room = NetplayRoom {
+        room_code: code,
+        host_name: "Host".into(),
+        game_id: game_id.clone(),
+        game_title: game.title.clone(),
+        emulator_id: game.emulator_id.clone().unwrap_or_default(),
+        emulator_version: "auto".into(),
+        rom_hash: game.rom_hash_ra.clone(),
+        transport: "tailscale".into(),
+        host_virtual_ip: host_ip,
+        port,
+        peers: vec![NetplayPeer {
+            name: settings.profile_display_name,
+            virtual_ip: my_ip,
+            hash_match: "unknown".into(),
+            ping_ms: None,
+        }],
+        status: "joined".into(),
+        created_at: chrono::Utc::now().timestamp_millis(),
+    };
+    if let Ok(mut guard) = state.active_netplay_room.lock() {
+        *guard = Some(room.clone());
+    }
+    Ok(room)
+}
+
+/// Code to paste in the chat invite (room + host address).
+#[tauri::command]
+fn netplay_invite_code(state: State<'_, AppState>) -> Option<String> {
+    state
+        .active_netplay_room
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(netplay::invite_code))
+}
+
+/// Starts the room's game with the emulator's netplay arguments (host or client),
+/// as a normal session (standby, overlay and recap work the same).
+#[tauri::command]
+async fn launch_netplay_game(app: AppHandle, state: State<'_, AppState>) -> Result<ActiveGameSession, String> {
+    let room = state
+        .active_netplay_room
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or("Nenhuma sala aberta")?;
+    let game = state
+        .db
+        .get_game(&room.game_id)
+        .map_err(err_str)?
+        .ok_or("O jogo da sala não está na sua biblioteca")?;
+    let is_host = room.status != "joined";
+    let launch = netplay::build_netplay_launch_args(
+        &room.emulator_id,
+        "{rom}",
+        is_host,
+        &room.host_virtual_ip,
+        room.port,
+        &room.room_code,
+        Some("{core}"),
+        None,
+    );
+    // An emulator without netplay options opens normally (its own arguments).
+    let args_for_this_run = if launch.args.len() <= 1 {
+        None
+    } else {
+        let quoted: Vec<String> = launch
+            .args
+            .iter()
+            .map(|a| if a.contains(' ') || a.contains('{') { format!("\"{a}\"") } else { a.clone() })
+            .collect();
+        Some(quoted.join(" "))
+    };
+    let settings = state.db.get_settings();
+    state.game_running_flag.store(true, Ordering::Relaxed);
+    state
+        .friendo_voice
+        .update_presence(&settings.presence_mode, Some(&game.title), 0);
+    state
+        .sessions
+        .launch_game_with_args(Some(app), state.db.clone(), state.vault.clone(), game, settings, None, args_for_this_run, true)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn get_netplay_room(state: State<'_, AppState>) -> Option<NetplayRoom> {
+    state
+        .active_netplay_room
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+#[tauri::command]
+fn leave_netplay_room(state: State<'_, AppState>) {
+    if let Ok(mut guard) = state.active_netplay_room.lock() {
+        *guard = None;
+    }
+}
+
+#[tauri::command]
+async fn detect_tailscale() -> Result<TailscaleUiStatus, String> {
+    let ts = netplay::detect_tailscale_status().await;
+    Ok(TailscaleUiStatus {
+        installed: ts.installed,
+        connected: ts.running,
+        self_ip: ts.self_ip,
+        tailnet_name: ts.self_name,
+        peers: ts.peers,
+    })
+}
+
+// ============================================================================
+// 7. Settings, Secrets Vault, Themes, Modo Gamer, Game Bar, Backup & Updater
+// ============================================================================
+
+/// Accepts "Alt+Shift+G", "ctrl + alt + o", "F10"…; refuses a lone letter, which
+/// would stop that key from working in every game.
+fn parse_overlay_shortcut(raw: &str) -> Result<tauri_plugin_global_shortcut::Shortcut, String> {
+    let norm: String = raw.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("+");
+    let sc = norm
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .map_err(|_| format!("Atalho inválido: \"{raw}\". Use algo como Alt+Shift+G."))?;
+    let upper = norm.to_ascii_uppercase();
+    let parts: Vec<&str> = upper.split('+').collect();
+    let key = parts.last().copied().unwrap_or("");
+    let is_fkey = key.starts_with('F') && key[1..].parse::<u8>().map(|n| (1..=24).contains(&n)).unwrap_or(false);
+    // Shift+letter is just a capital letter while typing in a game: it needs Ctrl or Alt.
+    let strong_modifier = parts[..parts.len().saturating_sub(1)]
+        .iter()
+        .any(|m| matches!(*m, "CTRL" | "CONTROL" | "ALT" | "OPTION" | "SUPER" | "CMD" | "COMMAND" | "COMMANDORCONTROL" | "CMDORCTRL"));
+    if !strong_modifier && !is_fkey {
+        return Err("Use uma tecla com Ctrl ou Alt (ou uma tecla F), para não atrapalhar os jogos.".into());
+    }
+    Ok(sc)
+}
+
+/// Settings that act outside the database: the overlay shortcut and Modo Gamer.
+/// Runs at startup and after every save.
+fn apply_runtime_settings(app: &AppHandle, settings: &ShellSettings) {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let state = app.state::<AppState>();
+    state
+        .sessions
+        .modo_gamer
+        .configure(settings.modo_gamer_auto_boost, settings.modo_gamer_wsl_shutdown, None);
+
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if !settings.quick_overlay_enabled {
+        return;
+    }
+    let shortcut = match parse_overlay_shortcut(&settings.quick_overlay_shortcut) {
+        Ok(sc) => sc,
+        Err(e) => {
+            eprintln!("overlay shortcut ignored: {e}");
+            return;
+        }
+    };
+    let h2 = app.clone();
+    let res = gs.on_shortcut(shortcut, move |_app, _sc, ev| {
+        if ev.state() != ShortcutState::Pressed {
+            return;
+        }
+        let state = h2.state::<AppState>();
+        if let Ok(guard) = state.gamepad_service.lock() {
+            if let Some(svc) = guard.as_ref() {
+                let _ = svc.toggle_overlay(&h2);
+                return;
+            }
+        }
+        if let Some(ov) = h2.get_webview_window("overlay") {
+            if ov.is_visible().unwrap_or(false) {
+                crate::system::hud_focus::before_hide();
+                let _ = ov.hide();
+                let _ = h2.emit("overlay-toggled", false);
+            } else {
+                input::gamepad::fit_overlay_to_screen(&h2);
+                let _ = ov.show();
+                let _ = ov.set_focus();
+                let _ = h2.emit("overlay-toggled", true);
+            }
+        }
+    });
+    if let Err(e) = res {
+        eprintln!("overlay shortcut not registered (another app may own it): {e}");
+    }
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> ShellSettings {
+    state.db.get_settings()
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: ShellSettings) -> Result<ShellSettings, String> {
+    let before = state.db.get_settings();
+    // A typo in the shortcut must not be saved: it would leave the overlay with no key.
+    if settings.quick_overlay_shortcut != before.quick_overlay_shortcut {
+        parse_overlay_shortcut(&settings.quick_overlay_shortcut)?;
+    }
+    state.db.save_settings(&settings).map_err(err_str)?;
+    apply_runtime_settings(&app, &settings);
+    state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
+    if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
+        state.discord_rpc.set_browsing(&settings.profile_custom_status);
+    }
+    Ok(settings)
+}
+
+#[tauri::command]
+fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<Vec<String>, String> {
+    state.vault.set_secret(&key, &value).map_err(err_str)?;
+    Ok(state.vault.list_keys())
+}
+
+/// Folders the user added (ROMs, music, photos, videos). The auto-detected ROM
+/// folders are listed too, marked with an `auto:` id, so the settings screen
+/// shows everything the scan will read.
+#[tauri::command]
+fn list_library_roots(state: State<'_, AppState>) -> Vec<LibraryRoot> {
+    let mut roots = state
+        .db
+        .get_kv::<Vec<LibraryRoot>>("library_roots")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let known: std::collections::HashSet<String> = roots.iter().map(|r| r.path.to_lowercase()).collect();
+    for auto in providers::emulators::default_rom_roots() {
+        if !known.contains(&auto.path.to_lowercase()) {
+            roots.push(auto);
+        }
+    }
+    roots
+}
+
+#[tauri::command]
+fn save_library_roots(state: State<'_, AppState>, roots: Vec<LibraryRoot>) -> Result<Vec<LibraryRoot>, String> {
+    // Auto-detected folders are not stored: they are found again on every scan.
+    let user: Vec<LibraryRoot> = roots.into_iter().filter(|r| !r.id.starts_with("auto:")).collect();
+    state.db.set_kv("library_roots", &user).map_err(err_str)?;
+    Ok(list_library_roots(state))
+}
+
+#[tauri::command]
+fn list_secret_keys(state: State<'_, AppState>) -> Vec<String> {
+    state.vault.list_keys()
+}
+
+#[tauri::command]
+fn list_custom_themes(state: State<'_, AppState>) -> Vec<ThemePreset> {
+    system::themes::list_all_themes(&state.app_data_dir)
+        .into_iter()
+        // Imported .zip themes are stored as "imported" (the old filter only
+        // kept "custom", so an imported theme never showed up).
+        .filter(|t| t.category == "imported" || t.category == "custom")
+        .collect()
+}
+
+#[tauri::command]
+fn import_theme_zip(state: State<'_, AppState>, zip_path: String) -> Result<ThemePreset, String> {
+    system::themes::import_theme_zip(std::path::Path::new(&zip_path), &state.app_data_dir)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn get_modo_gamer_status(state: State<'_, AppState>) -> ModoGamerStatus {
+    state.sessions.modo_gamer.status()
+}
+
+#[tauri::command]
+fn toggle_modo_gamer_boost(state: State<'_, AppState>, activate: bool) -> ModoGamerStatus {
+    if activate {
+        state.sessions.modo_gamer.activate()
+    } else {
+        state.sessions.modo_gamer.restore()
+    }
+}
+
+#[tauri::command]
+fn check_game_bar_conflicts() -> GameBarConflictStatus {
+    input::gamebar_helper::check_gamebar_conflicts()
+}
+
+#[tauri::command]
+fn set_game_bar_hijack_disabled(disabled: bool) -> Result<GameBarConflictStatus, String> {
+    input::gamebar_helper::set_gamebar_guide_hijack(!disabled).map_err(err_str)
+}
+
+#[tauri::command]
+async fn export_backup_zip(
+    state: State<'_, AppState>,
+    out_path: String,
+) -> Result<BackupExportPayload, String> {
+    let dir = state.app_data_dir.clone();
+    let db = state.db.clone();
+    let summary = tokio::task::spawn_blocking(move || -> anyhow::Result<system::backup::BackupSummary> {
+        let dest = if out_path.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(out_path))
+        };
+        // Consistent copy first: the live file may lack what is still in the WAL.
+        let snap = std::env::temp_dir().join(format!("friendo_backup_{}.db", std::process::id()));
+        db.snapshot_to(&snap)?;
+        let res = system::backup::export_backup_zip(&dir, dest.as_deref(), Some(&snap));
+        let _ = std::fs::remove_file(&snap);
+        res
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)?;
+    Ok(BackupExportPayload {
+        path: summary.zip_path,
+        size_bytes: summary.total_bytes,
+    })
+}
+
+#[tauri::command]
+async fn restore_backup_zip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    zip_path: String,
+) -> Result<BackupRestorePayload, String> {
+    let dir = state.app_data_dir.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        system::backup::restore_backup_zip(std::path::Path::new(&zip_path), &dir)
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)?;
+    // The database is swapped in on the next start: restart shortly after the
+    // UI has shown the result.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+        app.restart();
+    });
+    Ok(BackupRestorePayload {
+        restored: true,
+        message: format!(
+            "Backup restaurado ({} arquivos, {:.1} MB). Reiniciando…",
+            summary.files_count,
+            summary.total_bytes as f64 / (1024.0 * 1024.0)
+        ),
+    })
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckUiPayload, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    match system::updater::check_github_release(system::updater::DEFAULT_GITHUB_REPO, &current).await {
+        Ok(res) => Ok(UpdateCheckUiPayload {
+            current_version: res.current_version,
+            latest_version: res.latest_version,
+            update_available: res.update_available,
+            release_url: res.download_url,
+            notes: res.release_notes,
+        }),
+        Err(_) => Ok(UpdateCheckUiPayload {
+            current_version: current.clone(),
+            latest_version: current.clone(),
+            update_available: false,
+            release_url: None,
+            notes: Some(format!("Você está na versão {current} do Friendo Launcher.")),
+        }),
+    }
+}
+
+/// Async: ShellExecute may wait on the target app, and must not freeze the UI.
+#[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || system::open::open_target(&url))
+        .await
+        .map_err(err_str)?
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn app_power_action(app: AppHandle, action: String) -> Result<(), String> {
+    match action.as_str() {
+        "minimize" | "minimize_tray" => {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.hide();
+            }
+        }
+        "restart" => {
+            app.restart();
+        }
+        "close" | "quit" => {
+            app.exit(0);
+        }
+        "sleep" => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("rundll32.exe")
+                    .args(["powrprof.dll,SetSuspendState", "0,1,0"])
+                    .spawn();
+            }
+        }
+        "shutdown" => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("shutdown")
+                    .args(["/s", "/t", "5"])
+                    .spawn();
+            }
+        }
+        // Restart the PC (the old "restart" only restarts the launcher).
+        "reboot" => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("shutdown")
+                    .args(["/r", "/t", "5"])
+                    .spawn();
+            }
+        }
+        other => return Err(format!("Ação de energia desconhecida: {other}")),
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Tauri Application Bootstrap
+// ============================================================================
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let data_dir = app_data_dir();
+    let db = Arc::new(Database::open(&data_dir).expect("failed to open Friendo Launcher SQLite DB"));
+    let vault = Arc::new(SecretVault::new(data_dir.clone()));
+    let sessions = Arc::new(SessionManager::new());
+    let friendo_voice = Arc::new(
+        FriendoVoiceManager::new().expect("failed to initialize Friendo Voice client"),
+    );
+    let discord_rpc = Arc::new(DiscordRpcManager::default_client());
+    let notif_hub = Arc::new(NotificationHub::new());
+    let game_running_flag = Arc::new(AtomicBool::new(false));
+
+    let settings = db.get_settings();
+    if settings.discord_rpc_enabled {
+        discord_rpc.set_enabled(true);
+        discord_rpc.set_browsing(&settings.profile_custom_status);
+    }
+
+    let app_state = AppState {
+        app_data_dir: data_dir,
+        db: db.clone(),
+        vault: vault.clone(),
+        sessions,
+        friendo_voice: friendo_voice.clone(),
+        player_library: Default::default(),
+        discord_rpc,
+        notif_hub: notif_hub.clone(),
+        game_running_flag: game_running_flag.clone(),
+        game_stream: Arc::new(media::game_stream::GameStreamManager::default()),
+        gamepad_service: Mutex::new(None),
+        active_netplay_room: Mutex::new(None),
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .setup(move |app| {
+            // An emulator a crashed launcher left paused behind the HUD runs again.
+            system::hud_focus::recover();
+            // Notifications over a running game (the HUD window takes focus; this one does not).
+            if let Err(e) = system::toast_window::create(app.handle()) {
+                eprintln!("toast window not created: {e}");
+            }
+            let handle = app.handle().clone();
+
+            // NVIDIA App captures (replay, recordings, screenshots) go to the captures folder
+            // as soon as they are saved, however they were saved.
+            {
+                let st = app.state::<AppState>();
+                let (db, sessions, h) = (st.db.clone(), st.sessions.clone(), handle.clone());
+                media::clip_watcher::spawn(media::clip_watcher::WatchContext {
+                    root: Box::new(move || capture::friendo_screenshots_root(&db.get_settings().screenshots_folder)),
+                    game_title: Box::new(move || sessions.get_active_session().map(|s| s.game_title)),
+                    on_import: Box::new(move |item| {
+                        let _ = h.emit("capture-saved", item);
+                        // The HUD says it itself; otherwise a notification (over the game too).
+                        let hud_open = h.get_webview_window("overlay").and_then(|o| o.is_visible().ok()).unwrap_or(false);
+                        if !hud_open {
+                            let clip = item.kind == "clip";
+                            let _ = h.emit(
+                                "dash-notification",
+                                models::DashNotification {
+                                    id: format!("capture:{}", item.id),
+                                    kind: "system".into(),
+                                    title: if clip { "Clipe salvo".into() } else { "Captura salva".into() },
+                                    body: format!("Capturas · {}", item.folder_label),
+                                    source_app: Some("Friendo Launcher".into()),
+                                    chirper_id: None,
+                                    icon_url: None,
+                                    timestamp: chrono::Utc::now().timestamp_millis(),
+                                    read: false,
+                                },
+                            );
+                        }
+                    }),
+                });
+            }
+
+            // 1. Start native Gamepad + Xbox Guide button (ordinal 100) listener
+            let gp_service = GamepadService::start(handle.clone(), game_running_flag.clone());
+            let hud_visible = gp_service.overlay_flag();
+            if let Ok(mut guard) = app.state::<AppState>().gamepad_service.lock() {
+                *guard = Some(gp_service);
+            }
+            // Voice rooms: the microphone without WebView2's mouse-only bubble.
+            for label in ["main", "overlay"] {
+                if let Some(w) = app.get_webview_window(label) {
+                    system::webview_permissions::install(&w);
+                }
+            }
+            // A game that ends by itself (the session monitor sees it exit) also
+            // clears the flag; otherwise Guide kept opening an empty overlay.
+            let flag_on_end = game_running_flag.clone();
+            // The controller goes to the HUD only while it is open (see system::hud_focus).
+            let hud_handle = handle.clone();
+            app.listen_any("overlay-toggled", move |event| {
+                let open = event.payload().trim() == "true";
+                hud_visible.store(open, Ordering::Relaxed);
+                if open {
+                    let ticket = system::hud_focus::begin_open();
+                    let h = hud_handle.clone();
+                    std::thread::spawn(move || {
+                        let state = h.state::<AppState>();
+                        let (pids, enabled) = state.sessions.hud_target().unwrap_or_default();
+                        system::hud_focus::hud_shown(&h, ticket, pids, enabled);
+                    });
+                } else {
+                    system::hud_focus::hud_hidden(&hud_handle);
+                }
+            });
+            let chord_handle = handle.clone();
+            app.listen_any("guide-chord", move |event| {
+                let what = event.payload().trim().trim_matches('"').to_string();
+                tauri::async_runtime::spawn(run_guide_capture(chord_handle.clone(), what));
+            });
+            app.listen_any("standby-changed", move |event| {
+                if game_running_after_standby_event(event.payload()) == Some(false) {
+                    system::hud_focus::release();
+                    flag_on_end.store(false, Ordering::Relaxed);
+                }
+            });
+
+            // 2. Auto-reconnect Friendo Voice Gateway if token is saved in DPAPI vault
+            if let Some(token) = friendo_voice.load_token(&vault) {
+                let st = db.get_settings();
+                friendo_voice.start_gateway(
+                    token,
+                    st.friendo_voice_gateway_url,
+                    st.friendo_voice_api_url,
+                    Some(handle.clone()),
+                    db.clone(),
+                    notif_hub.clone(),
+                );
+            }
+
+            // 3. System Tray (keeps Friendo Launcher alive cleanly in Standby!)
+            let show_i = MenuItem::with_id(app, "show", "Abrir Friendo Launcher", true, None::<&str>)?;
+            let overlay_i = MenuItem::with_id(app, "overlay", "Menu sobre o jogo", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &overlay_i, &quit_i])?;
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                let _ = TrayIconBuilder::new()
+                    .icon(icon)
+                    .tooltip("Friendo Launcher")
+                    .menu(&menu)
+                    .on_menu_event(|app_h, event| match event.id.as_ref() {
+                        "show" => {
+                            if let Some(w) = app_h.get_webview_window("main") {
+                                let _ = w.unminimize();
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "overlay" => {
+                            if let Some(ov) = app_h.get_webview_window("overlay") {
+                                // Both windows follow this event: the hidden one ignores the controller.
+                                if ov.is_visible().unwrap_or(false) {
+                                    crate::system::hud_focus::before_hide();
+                                    let _ = ov.hide();
+                                    let _ = app_h.emit("overlay-toggled", false);
+                                } else {
+                                    input::gamepad::fit_overlay_to_screen(app_h);
+                                    let _ = ov.show();
+                                    let _ = ov.set_focus();
+                                    let _ = app_h.emit("overlay-toggled", true);
+                                }
+                            }
+                        }
+                        "quit" => app_h.exit(0),
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let app_h = tray.app_handle();
+                            if let Some(w) = app_h.get_webview_window("main") {
+                                let _ = w.unminimize();
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    })
+                    .build(app);
+            }
+
+            // 4. Keyboard shortcut for the in-game overlay and Modo Gamer, from the settings.
+            apply_runtime_settings(&handle, &app.state::<AppState>().db.get_settings());
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            refresh_local_installs,
+            scan_library,
+            list_games,
+            storage_drives, game_storage, open_game_folder,
+            save_game,
+            add_manual_game,
+            import_playnite,
+            link_duplicate_games,
+            detect_emulators,
+            sync_platform_stats,
+            player_snapshot,
+            player_trophies,
+            game_stream_state,
+            start_game_stream,
+            stop_game_stream,
+            report_voice_session,
+            scrape_game_media,
+            fill_missing_art,
+            game_backdrop,
+            game_theme,
+            fetch_game_insights,
+            launch_game,
+            get_active_session,
+            force_end_session,
+            end_game,
+            game_volume,
+            nvidia_replay,
+            nvidia_replay_available,
+            toggle_quick_overlay,
+            show_toast_window,
+            hide_toast_window,
+            fetch_game_achievements,
+            list_all_achievements,
+            hash_rom,
+            fetch_ra_friends,
+            friendo_login,
+            friendo_logout,
+            get_social_state,
+            update_profile_status,
+            get_messages,
+            send_message,
+            join_voice_channel,
+            list_guilds,
+            list_guild_channels,
+            voice_rooms,
+            leave_voice_channel,
+            toggle_voice_mute,
+            toggle_voice_deafen,
+            list_chirpers,
+            trigger_test_notification,
+            list_notifications,
+            mark_all_notifications_read,
+            delete_notifications,
+            scan_music,
+            fetch_lyrics,
+            get_smtc_state,
+            smtc_command,
+            scan_gallery,
+            gallery_preview,
+            media::hdr::primary_hdr_active,
+            capture_screenshot,
+            get_system_volume,
+            set_system_volume,
+            set_system_mute,
+            save_instant_replay,
+            edit_photo_copy,
+            list_rss_feeds,
+            save_rss_feeds,
+            fetch_rss_articles,
+            create_netplay_room,
+            join_netplay_room,
+            netplay_invite_code,
+            launch_netplay_game,
+            get_netplay_room,
+            leave_netplay_room,
+            detect_tailscale,
+            get_settings,
+            save_settings,
+            set_secret,
+            list_secret_keys,
+            list_library_roots,
+            save_library_roots,
+            list_custom_themes,
+            import_theme_zip,
+            get_modo_gamer_status,
+            toggle_modo_gamer_boost,
+            check_game_bar_conflicts,
+            set_game_bar_hijack_disabled,
+            export_backup_zip,
+            restore_backup_zip,
+            check_for_updates,
+            open_external_url,
+            app_power_action,
+        ])
+        .on_window_event(|window, event| {
+            if window.label() != "overlay" { return; }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Alt+F4 must release the game and keep the HUD available next time.
+                api.prevent_close();
+                system::hud_focus::before_hide();
+                let _ = window.hide();
+                let _ = window.app_handle().emit("overlay-toggled", false);
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while running Friendo Launcher")
+        .run(|_, event| {
+            // Never leave a game paused by the HUD when the launcher closes.
+            if let tauri::RunEvent::Exit = event {
+                system::hud_focus::release();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{game_running_after_standby_event, parse_overlay_shortcut};
+
+    #[test]
+    fn a_game_that_ends_clears_the_running_flag() {
+        assert_eq!(game_running_after_standby_event("null"), Some(false));
+        assert_eq!(game_running_after_standby_event(r#"{"gameId":"steam:1","standbyActive":true}"#), Some(true));
+        assert_eq!(game_running_after_standby_event("not json"), None);
+    }
+
+    #[test]
+    fn overlay_shortcut_needs_a_modifier_or_function_key() {
+        assert!(parse_overlay_shortcut("Alt+Shift+G").is_ok());
+        assert!(parse_overlay_shortcut(" ctrl + alt + o ").is_ok());
+        assert!(parse_overlay_shortcut("F10").is_ok());
+        assert!(parse_overlay_shortcut("G").is_err(), "a lone letter would break typing in games");
+        assert!(parse_overlay_shortcut("Shift+G").is_err(), "Shift+letter is a capital letter in chat");
+        assert!(parse_overlay_shortcut("Shift+F10").is_ok());
+        assert!(parse_overlay_shortcut("Alt+Banana").is_err());
+        assert!(parse_overlay_shortcut("").is_err());
+    }
+}

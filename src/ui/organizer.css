@@ -1,0 +1,11 @@
+.org-game { min-height: 5.6rem; padding: .6rem 1.25rem; }
+.org-game .form-label,.org-game .form-desc { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.org-game > b,.org-drive { font-variant-numeric: tabular-nums; font-size:1.35rem; }
+.org-position { font-size:1.6rem; font-weight:700; width:2rem; text-align:center; }
+.org-art { width:7.2rem; height:4.25rem; background:var(--surface-strong); border-radius:.65rem; overflow:hidden; }
+.org-art img { width:100%; height:100%; object-fit:cover; }
+.org-stars { letter-spacing:.16em; font-size:1.55rem; }
+.org-drive { display:flex; gap:1rem; align-items:center; padding:1.25rem 1.5rem; }
+.org-drive meter { flex:1; height:1.55rem; accent-color:var(--accent); }
+.org-drive meter::-webkit-meter-bar { background:var(--border); border:none; }
+.org-drive meter::-webkit-meter-optimum-value { background:var(--accent); }

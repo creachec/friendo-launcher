@@ -1,0 +1,19 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+.vite/
+coverage/
+.agenfk/
+.claude/
+test-results/
+*.key
+*.pem
+
+# Ativos pessoais / sidecars privados (não entram no repositório público)
+public/sounds/xora/
+public/themes/xora/
+src-tauri/binaries/
+src-tauri/sidecar/
+scripts/build-stream.ps1

@@ -1,0 +1,650 @@
+/* ==========================================================================
+   Friendo Launcher — Design System Tokens ("Friendo Voice 2.0: Sala & Palco")
+   + Multi-Theme Engine (15 XOrA Waves + MizuUI Liquid Glass + FlatUI)
+   ========================================================================== */
+
+/* Fonts bundled locally in public/fonts/ */
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/newsreader-500-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/newsreader-500-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Antonio";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/antonio-700-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Antonio";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/antonio-700-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* ======================================================================
+     FRIENDO VOICE 2.0 — SALA & PALCO (exact palette)
+     ====================================================================== */
+  --fv2-bg-app: #0a0b0e;
+  --fv2-bg-panel: #101115;
+  --fv2-bg-surface: #14161a;
+  --fv2-bg-card: #191b20;
+  --fv2-bg-elevated: #1f2127;
+  --fv2-bg-sunken: #0c0d10;
+  --fv2-tooltip-bg: #2a2c33;
+  --fv2-bg-media: #000000;
+  --fv2-scrim: rgba(4, 5, 7, 0.78);
+  --fv2-scrim-media: rgba(0, 0, 0, 0.62);
+
+  --fv2-state-hover: rgba(255, 255, 255, 0.05);
+  --fv2-state-active: rgba(255, 255, 255, 0.09);
+  --fv2-state-selected: rgba(255, 255, 255, 0.12);
+
+  --fv2-fill-weak: rgba(255, 255, 255, 0.06);
+  --fv2-fill: rgba(255, 255, 255, 0.09);
+  --fv2-fill-strong: rgba(255, 255, 255, 0.14);
+
+  --fv2-border-subtle: rgba(255, 255, 255, 0.07);
+  --fv2-border: rgba(255, 255, 255, 0.12);
+  --fv2-border-strong: rgba(255, 255, 255, 0.2);
+
+  --fv2-text-1: #f1f1f3;
+  --fv2-text-2: #a6a9b1;
+  --fv2-text-3: #868a93;
+  --fv2-text-disabled: #50535b;
+  --fv2-text-on-accent: #ffffff;
+
+  /* Action Crimson */
+  --fv2-accent: #d8304b;
+  --fv2-accent-hover: #c62a43;
+  --fv2-accent-active: #ad2339;
+  --fv2-accent-soft: rgba(216, 48, 75, 0.16);
+  --fv2-accent-soft-hover: rgba(216, 48, 75, 0.24);
+  --fv2-accent-text: #f26075;
+  --fv2-focus: #f3e6d1;
+  --fv2-mention-text: #ffc2cb;
+
+  /* Stage ("Palco") — Wine, Cream & Sage */
+  --fv2-wine-950: #1a070a;
+  --fv2-wine-900: #320a11;
+  --fv2-wine-800: #5c0d1a;
+  --fv2-wine-700: #7e1022;
+  --fv2-wine-600: #a0142c;
+  --fv2-wine-400: #d8304b;
+  --fv2-wine-300: #f26075;
+  --fv2-cream-100: #f3e6d1;
+  --fv2-cream-300: #e2cca8;
+  --fv2-cream-500: #bca684;
+  --fv2-sage-300: #aeb3a2;
+  --fv2-sage-500: #868b7b;
+  --fv2-sage-900: #1a1c17;
+
+  /* Status */
+  --fv2-success: #2fd47a;
+  --fv2-success-strong: #16804a;
+  --fv2-danger: #ff5a63;
+  --fv2-danger-strong: #d1343c;
+  --fv2-warning: #f2b33d;
+  --fv2-speaking: #2fd47a;
+  --fv2-status-online: #2fd47a;
+  --fv2-status-idle: #f2b33d;
+  --fv2-status-dnd: #ff5a63;
+  --fv2-status-offline: #6b6f78;
+
+  /* Typography */
+  --fv2-font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Roboto, Arial, sans-serif;
+  --fv2-font-ui-display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Roboto, Arial, sans-serif;
+  --fv2-font-serif: "Newsreader", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  --fv2-font-condensed: "Antonio", "Bahnschrift Condensed", "Arial Narrow", sans-serif;
+  --fv2-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+
+  /* Radii & Motion */
+  --fv2-radius-xs: 4px;
+  --fv2-radius-sm: 6px;
+  --fv2-radius-md: 8px;
+  --fv2-radius-lg: 12px;
+  --fv2-radius-xl: 16px;
+  --fv2-radius-2xl: 24px;
+  --fv2-radius-pill: 999px;
+
+  --fv2-shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --fv2-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.62);
+
+  --fv2-dur-instant: 80ms;
+  --fv2-dur-fast: 120ms;
+  --fv2-dur-base: 190ms;
+  --fv2-dur-slow: 280ms;
+  --fv2-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fv2-ease-pop: cubic-bezier(0.34, 1.4, 0.64, 1);
+
+  /* ======================================================================
+     DYNAMIC FRIENDO LAUNCHER SEMANTIC THEME TOKENS (--fl-*)
+     Driven at runtime by applyThemePreset() so all 18 themes reskin seamlessly
+     while guaranteeing WCAG AA contrast on dark AND light themes.
+     ====================================================================== */
+  --fl-bg-app: var(--fv2-bg-app);
+  --fl-bg-panel: var(--fv2-bg-panel);
+  --fl-bg-surface: var(--fv2-bg-surface);
+  --fl-bg-card: var(--fv2-bg-card);
+  --fl-bg-elevated: var(--fv2-bg-elevated);
+  --fl-glass-bg: rgba(16, 17, 21, 0.78);
+  --fl-glass-strong: rgba(16, 17, 21, 0.92);
+  --fl-glass-blur: 18px;
+
+  --fl-text-1: var(--fv2-text-1);
+  --fl-text-2: var(--fv2-text-2);
+  --fl-text-3: var(--fv2-text-3);
+  --fl-text-on-accent: #ffffff;
+
+  --fl-accent: var(--fv2-accent);
+  --fl-accent-soft: var(--fv2-accent-soft);
+  --fl-wine: var(--fv2-wine-800);
+  --fl-cream: var(--fv2-cream-100);
+  --fl-sage: var(--fv2-sage-300);
+  --fl-focus: var(--fv2-focus);
+
+  --fl-border: var(--fv2-border);
+  --fl-border-strong: var(--fv2-border-strong);
+  --fl-divider: rgba(243, 230, 209, 0.26);
+  --fl-hover: rgba(255, 255, 255, 0.06);
+  --fl-selected: rgba(216, 48, 75, 0.18);
+
+  --fl-scrollbar-track: rgba(255, 255, 255, 0.04);
+  --fl-scrollbar-thumb: rgba(243, 230, 209, 0.28);
+
+  --fl-text-scale: 1;
+
+  accent-color: var(--fl-accent);
+  scrollbar-color: var(--fl-scrollbar-thumb) var(--fl-scrollbar-track);
+}
+
+/* Light themes (Simple & Clean, Soft Pastel, Bubble Gum, Sweet Mint, Pearl White, MizuUI)
+   WCAG AA text contrast >= 4.5:1 guaranteed on light frosted surfaces */
+:root[data-theme-mode="light"] {
+  color-scheme: light;
+  --fl-glass-bg: rgba(255, 255, 255, 0.76);
+  --fl-glass-strong: rgba(255, 255, 255, 0.92);
+  --fl-text-1: #111521;
+  --fl-text-2: #384152;
+  --fl-text-3: #525d72;
+  --fl-text-on-accent: #ffffff;
+  --fl-border: rgba(17, 21, 33, 0.14);
+  --fl-border-strong: rgba(17, 21, 33, 0.26);
+  --fl-divider: rgba(17, 21, 33, 0.22);
+  --fl-hover: rgba(17, 21, 33, 0.06);
+  --fl-focus: #b31934;
+  --fl-scrollbar-track: rgba(17, 21, 33, 0.06);
+  --fl-scrollbar-thumb: rgba(17, 21, 33, 0.34);
+  --fv2-scrim: rgba(15, 20, 32, 0.45);
+}
+
+/* Visual style modifiers */
+:root[data-visual-style="mizu_glass"] {
+  --fl-glass-blur: 26px;
+}
+
+:root[data-visual-style="flat_ui"] {
+  --fl-glass-blur: 0px;
+  --fl-glass-bg: var(--fl-bg-panel);
+  --fl-glass-strong: var(--fl-bg-surface);
+}
+
+/* Reset & Global Base */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--fl-bg-app);
+  color: var(--fl-text-1);
+  font-family: var(--fv2-font-ui);
+  font-size: calc(14px * var(--fl-text-scale));
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.fl-root {
+  position: relative;
+  width: 100vw;
+  height: 100svh;
+  min-height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+input,
+textarea,
+select,
+button {
+  font-family: inherit;
+  color: inherit;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+/* Accessible focus rings (3:1+ contrast, cream on dark, crimson on light) */
+:where(button, a[href], input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--fl-focus);
+  outline-offset: 2px;
+}
+
+/* Visually hidden utility for screen readers */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Native <dialog> modal defaults (top layer + overscroll containment) */
+dialog.fl-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--fl-border-strong);
+  border-radius: var(--fv2-radius-2xl);
+  background: var(--fl-glass-strong);
+  color: var(--fl-text-1);
+  box-shadow: var(--fv2-shadow-modal);
+  max-width: min(92vw, 1120px);
+  max-height: 90vh;
+  overflow: hidden;
+}
+
+dialog.fl-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.fl-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.fl-dialog::backdrop {
+  background: var(--fv2-scrim);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Scrollbar styling + legacy fallback */
+.fl-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--fl-scrollbar-thumb) var(--fl-scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .fl-scroll {
+    scrollbar-width: auto;
+  }
+  .fl-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .fl-scroll::-webkit-scrollbar-thumb {
+    background: var(--fl-scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .fl-scroll::-webkit-scrollbar-track {
+    background: var(--fl-scrollbar-track);
+  }
+}
+
+/* ==========================================================================
+   TYPOGRAPHY VOICES (Friendo Voice 2.0)
+   ========================================================================== */
+.fl-serif {
+  font-family: var(--fv2-font-serif);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  line-height: 1.12;
+}
+
+.fl-stage-label {
+  font-family: var(--fv2-font-condensed);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  line-height: 1;
+}
+
+.fl-stage-num {
+  font-family: var(--fv2-font-condensed);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  line-height: 0.96;
+}
+
+.fl-mono {
+  font-family: var(--fv2-font-mono);
+}
+
+/* ==========================================================================
+   REUSABLE CONSOLE SURFACES & BUTTONS
+   ========================================================================== */
+.fl-surface-glass {
+  background: var(--fl-glass-bg);
+  backdrop-filter: blur(var(--fl-glass-blur));
+  -webkit-backdrop-filter: blur(var(--fl-glass-blur));
+  border: 1px solid var(--fl-border);
+}
+
+.fl-surface-solid {
+  background: var(--fl-bg-card);
+  border: 1px solid var(--fl-border);
+}
+
+.fl-stage-band {
+  background: linear-gradient(115deg, var(--fv2-wine-950) 0%, var(--fl-wine) 58%, var(--fv2-wine-900) 100%);
+  color: var(--fv2-cream-100);
+}
+
+.fl-hairline {
+  height: 1px;
+  width: 100%;
+  background: linear-gradient(90deg, transparent 0%, var(--fl-divider) 12%, var(--fl-divider) 88%, transparent 100%);
+}
+
+.fl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0 16px;
+  border-radius: var(--fv2-radius-pill);
+  border: 1px solid var(--fl-border);
+  background: var(--fl-hover);
+  color: var(--fl-text-1);
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  transition: transform var(--fv2-dur-fast) var(--fv2-ease-out),
+    background var(--fv2-dur-fast) var(--fv2-ease-out),
+    border-color var(--fv2-dur-fast) var(--fv2-ease-out);
+}
+
+.fl-btn:hover {
+  background: var(--fv2-fill-strong);
+  border-color: var(--fl-border-strong);
+}
+
+.fl-btn:active {
+  transform: scale(0.97);
+}
+
+.fl-btn-primary {
+  background: var(--fl-accent);
+  border-color: transparent;
+  color: var(--fl-text-on-accent);
+}
+
+.fl-btn-primary:hover {
+  background: var(--fv2-accent-hover);
+  border-color: var(--fv2-cream-100);
+}
+
+.fl-btn-wine {
+  background: var(--fv2-wine-700);
+  border-color: rgba(243, 230, 209, 0.25);
+  color: var(--fv2-cream-100);
+}
+
+.fl-btn-wine:hover {
+  background: var(--fv2-wine-600);
+}
+
+.fl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: var(--fv2-radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border: 1px solid var(--fl-border);
+  background: var(--fl-hover);
+  color: var(--fl-text-1);
+}
+
+.fl-pill-live {
+  background: var(--fv2-wine-600);
+  color: var(--fv2-cream-100);
+  border-color: rgba(243, 230, 209, 0.35);
+}
+
+.fl-pill-sage {
+  background: rgba(174, 179, 162, 0.16);
+  color: var(--fv2-sage-300);
+  border-color: rgba(174, 179, 162, 0.35);
+}
+
+:root[data-theme-mode="light"] .fl-pill-sage {
+  background: rgba(74, 86, 62, 0.14);
+  color: #36412d;
+  border-color: rgba(74, 86, 62, 0.3);
+}
+
+.fl-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: var(--fv2-radius-lg);
+  border: 1px solid var(--fl-border);
+  background: var(--fv2-bg-sunken);
+  color: var(--fl-text-1);
+  font-size: 14px;
+  transition: border-color var(--fv2-dur-fast) ease;
+}
+
+:root[data-theme-mode="light"] .fl-input {
+  background: rgba(255, 255, 255, 0.9);
+  color: #111521;
+}
+
+.fl-input:focus {
+  border-color: var(--fl-focus);
+}
+
+/* ==========================================================================
+   PS VITA GLOSSY BUBBLE SPHERE & LIVEAREA PEEL
+   ========================================================================== */
+.fl-vita-bubble {
+  position: relative;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  box-shadow:
+    0 14px 32px rgba(0, 0, 0, 0.45),
+    inset 0 6px 14px rgba(255, 255, 255, 0.45),
+    inset 0 -10px 18px rgba(0, 0, 0, 0.42);
+  transform-style: preserve-3d;
+  transition: transform 200ms var(--fv2-ease-out), box-shadow 200ms var(--fv2-ease-out), border-color 200ms ease;
+}
+
+.fl-vita-bubble::before {
+  content: "";
+  position: absolute;
+  inset: 4% 12% 52% 12%;
+  border-radius: 50%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.08) 100%);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.fl-vita-bubble::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.25) 0%, transparent 45%, rgba(0, 0, 0, 0.32) 100%);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.fl-vita-bubble[data-focused="true"],
+.fl-vita-bubble:hover {
+  border-color: var(--fl-focus);
+  box-shadow:
+    0 20px 44px rgba(0, 0, 0, 0.55),
+    0 0 0 3px var(--fl-focus),
+    inset 0 6px 16px rgba(255, 255, 255, 0.55);
+}
+
+/* ==========================================================================
+   CRT DIM 4x3 RGB APERTURE-GRILLE OVERLAY
+   ========================================================================== */
+.fl-crt-grille {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.22) 0px,
+      rgba(0, 0, 0, 0.22) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 40, 60, 0.065) 0px,
+      rgba(40, 255, 90, 0.065) 1px,
+      rgba(40, 120, 255, 0.065) 2px,
+      transparent 3px,
+      transparent 4px
+    );
+  box-shadow: inset 0 0 110px rgba(0, 0, 0, 0.62);
+}
+
+/* ==========================================================================
+   ANIMATIONS (transform & opacity only)
+   ========================================================================== */
+@keyframes fl-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes fl-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes fl-shimmer-gold {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+@keyframes fl-boot-beam {
+  0% {
+    transform: translateX(-110%) skewX(-18deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(130%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes fl-peel-pulse {
+  0%, 100% {
+    transform: translate(0, 0);
+  }
+  50% {
+    transform: translate(-4px, -4px);
+  }
+}
+
+.fl-anim-fade {
+  animation: fl-fade-in var(--fv2-dur-base) var(--fv2-ease-out) both;
+}
+
+.fl-anim-slide-up {
+  animation: fl-slide-up var(--fv2-dur-slow) var(--fv2-ease-out) both;
+}
+
+.fl-mastery-gold {
+  border: 2px solid #f4c95d;
+  box-shadow: 0 0 20px rgba(244, 201, 93, 0.32);
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fv2-dur-instant: 0ms;
+    --fv2-dur-fast: 0ms;
+    --fv2-dur-base: 0ms;
+    --fv2-dur-slow: 0ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

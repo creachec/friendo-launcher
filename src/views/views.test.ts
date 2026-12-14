@@ -1,0 +1,248 @@
+// ============================================================================
+// Friendo Launcher — Unit & Render Tests for Views, Catalogs & Tauri IPC
+// ============================================================================
+
+import { describe, expect, it } from "vitest";
+import { h, render } from "preact";
+import {
+  CHIRPER_MASCOTS,
+  createNetplayRoom,
+  detectTailscale,
+  friendoLogin,
+  friendoLogout,
+  getMessages,
+  getNetplayRoom,
+  getSettings,
+  getSocialState,
+  isTauriRuntime,
+  joinVoiceChannel,
+  leaveNetplayRoom,
+  leaveVoiceChannel,
+  listChirpers,
+  listNotifications,
+  listRssFeeds,
+  listSecretKeys,
+  markAllNotificationsRead,
+  saveSettings,
+  sendMessage,
+  setGameBarHijackDisabled,
+  setSecret,
+  subscribeEvent,
+  toAssetUrl,
+  toggleModoGamerBoost,
+  toggleVoiceDeafen,
+  toggleVoiceMute,
+  triggerTestNotification,
+  updateProfileStatus,
+} from "../api/tauri";
+import { OverlayApp } from "./overlay/OverlayApp";
+import { listGuildChannels, listGuilds, netplayInviteCode, joinNetplayRoom } from "../api/tauri";
+import { HINTS } from "./system/hints";
+
+describe("Dicas", () => {
+  it("explains the launcher without names of removed features", () => {
+    const ids = new Set(HINTS.map((h) => h.id));
+    expect(ids.size).toBe(HINTS.length);
+    expect(HINTS.length).toBeGreaterThanOrEqual(8);
+    const all = HINTS.map((h) => `${h.title} ${h.body} ${h.tip ?? ""}`).join(" ").toLowerCase();
+    for (const gone of ["tuzi", "vita", "xmb", "links", "shopii", "widgets", "roda 3d"]) {
+      expect(all, gone).not.toContain(gone);
+    }
+    for (const h of HINTS) expect(h.body.length).toBeGreaterThan(40);
+  });
+});
+
+describe("Chirper Mascots", () => {
+  it("exposes 12 distinct Chirper mascots with valid audio synthesis patterns", async () => {
+    expect(CHIRPER_MASCOTS).toHaveLength(12);
+    const fromApi = await listChirpers();
+    expect(fromApi).toHaveLength(12);
+
+    const ids = new Set(fromApi.map((m) => m.id));
+    expect(ids.size).toBe(12);
+    expect(ids.has("friendo_crimson")).toBe(true);
+    expect(ids.has("friendo_sage")).toBe(true);
+
+    for (const mascot of fromApi) {
+      expect(mascot.pitchHz).toBeGreaterThan(100);
+      expect(mascot.pattern.length).toBeGreaterThanOrEqual(2);
+      expect(mascot.accentColor).toMatch(/^#/);
+    }
+  });
+});
+
+describe("src/api/tauri.ts safe browser/non-Tauri fallbacks", () => {
+  it("detects non-Tauri runtime cleanly and resolves asset URLs", async () => {
+    expect(isTauriRuntime()).toBe(false);
+    expect(toAssetUrl("https://example.com/art.png")).toBe("https://example.com/art.png");
+    expect(toAssetUrl(null)).toBeUndefined();
+
+    const unsub = await subscribeEvent("dash-notification", () => {});
+    expect(typeof unsub).toBe("function");
+    unsub();
+  });
+
+  it("round-trips settings, DPAPI secrets, Modo Gamer, and Game Bar flags", async () => {
+    const initial = await getSettings();
+    expect(initial.themeId).toBe("friendo_sala_palco");
+
+    const updated = await saveSettings({ ...initial, crtDimEnabled: true });
+    expect(updated.crtDimEnabled).toBe(true);
+
+    const keys = await setSecret("ra_api_key", "secret-demo-123");
+    expect(keys).toContain("ra_api_key");
+    expect(await listSecretKeys()).toContain("ra_api_key");
+
+    const boostOn = await toggleModoGamerBoost(true);
+    expect(boostOn.active).toBe(true);
+    expect(boostOn.freedRamMb).toBeGreaterThan(0);
+
+    const gb = await setGameBarHijackDisabled(true);
+    expect(gb.gameBarGuideHijackEnabled).toBe(false);
+  });
+
+  it("handles Friendo Voice social, chat sketches, voice call, and notifications safely", async () => {
+    const logged = await friendoLogin(
+      "https://voice.example/api/v9",
+      "player@example.com",
+      "demo-pass",
+    );
+    expect(logged.profile.connectedFriendoVoice).toBe(true);
+
+    const prof = await updateProfileStatus("Jogando Chrono Trigger!", "online", "friendo_sage");
+    expect(prof.customStatus).toBe("Jogando Chrono Trigger!");
+    expect(prof.chirperId).toBe("friendo_sage");
+
+    const msg = await sendMessage(
+      "chan-test",
+      "Bora Netplay!",
+      "data:image/png;base64,iVBORw0KGgo=",
+      "ABCD-1234",
+      "Monster Hunter Freedom Unite",
+    );
+    expect(msg.netplayRoomCode).toBe("ABCD-1234");
+    const history = await getMessages("chan-test");
+    expect(history.some((m) => m.id === msg.id)).toBe(true);
+
+    const joined = await joinVoiceChannel("room-1", "Palco Principal", "demo");
+    expect(joined.call.connected).toBe(true);
+    expect(joined.livekit).toBeNull(); // no media server in the browser preview
+    const muted = await toggleVoiceMute();
+    expect(muted.muted).toBe(true);
+    const deaf = await toggleVoiceDeafen();
+    expect(deaf.deafened).toBe(true);
+    const left = await leaveVoiceChannel();
+    expect(left.connected).toBe(false);
+
+    const notif = await triggerTestNotification();
+    expect(notif.read).toBe(false);
+    await markAllNotificationsRead();
+    const afterRead = await listNotifications();
+    expect(afterRead.every((n) => n.read)).toBe(true);
+
+    const out = await friendoLogout();
+    expect(out.profile.connectedFriendoVoice).toBe(false);
+    const socialNow = await getSocialState();
+    expect(socialNow.profile.connectedFriendoVoice).toBe(false);
+  });
+
+  it("handles RSS feeds and Netplay rooms", async () => {
+    const feeds = await listRssFeeds();
+    expect(feeds.length).toBeGreaterThanOrEqual(4);
+
+    const ts = await detectTailscale();
+    expect(typeof ts.connected).toBe("boolean");
+
+    const room = await createNetplayRoom("psp:mhfu");
+    expect(room.roomCode).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(room.transport).toBe("tailscale");
+    expect((await getNetplayRoom())?.roomCode).toBe(room.roomCode);
+    // The invite carries the host address so the friend can connect.
+    const code = await netplayInviteCode();
+    expect(code).toBe(`${room.roomCode}@${room.hostVirtualIp}:${room.port}`);
+    await leaveNetplayRoom();
+    expect(await getNetplayRoom()).toBeNull();
+
+    const joined = await joinNetplayRoom("WXYZ-2345@100.64.0.9:55435", "psp:mhfu");
+    expect(joined.status).toBe("joined");
+    expect(joined.hostVirtualIp).toBe("100.64.0.9");
+    expect(joined.port).toBe(55435);
+    await leaveNetplayRoom();
+  });
+
+  it("lists Friendo Voice servers with text channels and voice rooms", async () => {
+    const guilds = await listGuilds();
+    expect(guilds.length).toBeGreaterThan(0);
+    const channels = await listGuildChannels(guilds[0].id);
+    const kinds = new Set(channels.map((c) => c.kind));
+    expect(kinds.has("text") && kinds.has("voice")).toBe(true);
+    const room = channels.find((c) => c.kind === "voice" && c.members.length > 0);
+    expect(room?.members[0].name).toBeTruthy();
+
+  });
+});
+
+describe("View components smoke rendering", () => {
+  it("renders all exported views cleanly in JSDOM", () => {
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+
+    render(h(OverlayApp, {}), mount);
+    // HUD estilo guia: a aba Início abre primeiro; o volume fica na aba "Som".
+    expect(mount.textContent).toContain("Voltar ao jogo");
+    expect(mount.textContent).toContain("Encerrar jogo");
+
+    render(null, mount);
+    mount.remove();
+  });
+});
+
+describe("session length in the recap", () => {
+  it("drops the seconds and reads naturally", async () => {
+    const { formatSessionShort, formatPlayTime } = await import("../state/appStore");
+    expect(formatPlayTime(3_600_000)).toBe("1h");
+    expect(formatPlayTime(2.3 * 3_600_000)).toBe("2,3h");
+    expect(formatSessionShort(20_000)).toBe("menos de 1 min");
+    expect(formatSessionShort(45 * 60_000 + 30_000)).toBe("45 min");
+    expect(formatSessionShort(90 * 60_000)).toBe("1h 30min");
+    expect(formatSessionShort(2 * 3600_000)).toBe("2h");
+    expect(formatSessionShort(3600_000 + 5 * 60_000)).toBe("1h 05min");
+  });
+});
+
+describe("Barra Cruzada home (Onda theme)", () => {
+  it("shows categories across and the games of the open category down", async () => {
+    const store = await import("../state/appStore");
+    const { HomeScreen, homeSection } = await import("./games/HomeScreen");
+    const prevSettings = store.settings.value;
+    const prevGames = store.games.value;
+    store.settings.value = { ...prevSettings, themeId: "onda", themeVariant: "", layoutOverride: "" };
+    const base = {
+      provider: "steam", providerGameId: "1", platformId: "pc", platformLabel: "PC", playCount: 0, playTimeMs: 0, favorite: false,
+      hidden: false, linkedGameIds: [], discPaths: [], screenshots: [], genres: [], artAlignX: 50, artAlignY: 50, artZoom: 1,
+      achievementsUnlocked: 0, achievementsTotal: 0, masteredHardcore: false, scrapeState: "", addedAt: 0, lastSeenAt: 0,
+    };
+    store.games.value = [
+      { ...base, id: "a", title: "Antigo", sortKey: "antigo", lastPlayedAt: 1 },
+      { ...base, id: "b", title: "Recente", sortKey: "recente", lastPlayedAt: 99, playTimeMs: 3_600_000 },
+    ] as never;
+    homeSection.value = "biblioteca"; // the dock section folds into "Jogos"
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    render(h(HomeScreen, { entry: { key: "home#1", id: "home", params: {} } } as never), mount);
+
+    expect(mount.querySelector(".xb")).not.toBeNull();
+    expect(mount.querySelector(".dock")).toBeNull();
+    const current = mount.querySelector('.xb-cat[aria-current="page"]');
+    expect(current?.textContent).toContain("Jogos");
+    const titles = Array.from(mount.querySelectorAll(".xb-title")).map((e) => e.textContent);
+    expect(titles).toEqual(["Recente", "Antigo"]); // last played first
+    expect(mount.textContent).toContain("1h jogadas");
+
+    render(null, mount);
+    mount.remove();
+    store.settings.value = prevSettings;
+    store.games.value = prevGames;
+    homeSection.value = "inicio";
+  });
+});

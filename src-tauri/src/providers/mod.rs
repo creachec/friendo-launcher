@@ -1,0 +1,995 @@
+pub mod emulators;
+pub mod epic;
+pub mod loose;
+pub mod extra_stores;
+pub mod steam;
+pub mod xbox;
+
+use crate::db::Database;
+use crate::models::{
+    EmulatorProfile, GameProviderId, GameRecord, LibraryRoot, LibraryScanResult, ShellSettings,
+};
+use anyhow::{anyhow, Result};
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+/// Scans all enabled PC stores, Xbox / Game Pass, Emulators / ROMs, and companion apps,
+/// performs smart deduplication, upserts everything to SQLite, and returns a `LibraryScanResult`.
+pub async fn scan_all_providers(
+    db: &Database,
+    settings: &ShellSettings,
+) -> Result<LibraryScanResult> {
+    let started = Instant::now();
+    let mut warnings = Vec::new();
+    let mut discovered: Vec<GameRecord> = Vec::new();
+
+    // 1. Detect installed emulators & cache profile list in SQLite KV store
+    let detected_emulators = detect_emulators();
+    let _ = db.set_kv("detected_emulators", &detected_emulators);
+
+    // 2. Steam
+    match steam::scan_steam_games(settings) {
+        Ok((g, w)) => {
+            discovered.extend(g);
+            warnings.extend(w);
+        }
+        Err(e) => warnings.push(format!("Steam scan falhou: {e}")),
+    }
+
+    // 3. Epic Games
+    match epic::scan_epic_games() {
+        Ok((g, w)) => {
+            discovered.extend(g);
+            warnings.extend(w);
+        }
+        Err(e) => warnings.push(format!("Epic scan falhou: {e}")),
+    }
+
+    // 4. Xbox / PC Game Pass + keyless HD DisplayCatalog artwork hydration
+    match xbox::scan_xbox_games() {
+        Ok((mut g, w)) => {
+            for game in &mut g {
+                if game.box_art_path.is_none() || game.hero_path.is_none() {
+                    if let Some(ref store_id) = game.store_id {
+                        if let Ok(Some(meta)) = xbox::fetch_display_catalog_metadata(store_id).await {
+                            if game.box_art_path.is_none() {
+                                game.box_art_path = meta.poster_url.clone().or(meta.hero_url.clone());
+                            }
+                            if game.screenshots.is_empty() && !meta.screenshots.is_empty() {
+                                game.screenshots = meta.screenshots.clone();
+                            }
+                            if game.hero_path.is_none() {
+                                game.hero_path = meta.hero_url.clone();
+                            }
+                            if game.logo_path.is_none() {
+                                game.logo_path = meta.logo_url.clone();
+                            }
+                            if game.description.is_none() {
+                                game.description = meta.description.clone();
+                            }
+                            if game.developer.is_none() {
+                                game.developer = meta.developer.clone();
+                            }
+                            if game.release_year.is_none() {
+                                game.release_year = meta.release_year.clone();
+                            }
+                            if game.genres.is_empty() && !meta.genres.is_empty() {
+                                game.genres = meta.genres.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            discovered.extend(g);
+            warnings.extend(w);
+        }
+        Err(e) => warnings.push(format!("Xbox scan falhou: {e}")),
+    }
+
+    // 5. Emulators & ROMs
+    let user_roots = db
+        .get_kv::<Vec<LibraryRoot>>("library_roots")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    match emulators::scan_emulator_roms(&user_roots, &detected_emulators) {
+        Ok((g, w)) => {
+            discovered.extend(g);
+            warnings.extend(w);
+        }
+        Err(e) => warnings.push(format!("Emulator ROM scan falhou: {e}")),
+    }
+
+    // 6. Extra Stores (Ubisoft, EA, GOG, Riot, Battle.net, itch.io, Windows Apps)
+    match extra_stores::scan_extra_stores() {
+        Ok((g, w)) => {
+            discovered.extend(g);
+            warnings.extend(w);
+        }
+        Err(e) => warnings.push(format!("Extra stores scan falhou: {e}")),
+    }
+
+    discovered.extend(loose::scan(std::path::Path::new(loose::ROOT), &discovered));
+
+    // Smart cross-provider deduplication: suppress Steam non-Steam shortcuts whose title matches
+    // an already-discovered native Xbox or Emulator title.
+    let native_titles: HashSet<String> = discovered
+        .iter()
+        .filter(|g| matches!(g.provider, GameProviderId::Xbox | GameProviderId::Emulator | GameProviderId::Epic | GameProviderId::Manual))
+        .map(|g| GameRecord::normalize_sort_key(&g.title))
+        .collect();
+
+    discovered.retain(|g| {
+        if g.provider == GameProviderId::Steam && g.provider_game_id.starts_with("shortcut_") {
+            !native_titles.contains(&GameRecord::normalize_sort_key(&g.title))
+        } else {
+            true
+        }
+    });
+
+    // Upsert all discovered records into SQLite
+    let mut by_provider: HashMap<String, usize> = HashMap::new();
+    for game in &discovered {
+        if let Err(e) = db.upsert_game(game) {
+            warnings.push(format!("Falha ao salvar {}: {e}", game.title));
+            continue;
+        }
+        *by_provider
+            .entry(game.provider.as_str().to_string())
+            .or_insert(0) += 1;
+    }
+
+    let total_games = db.list_games().map(|v| v.len()).unwrap_or(discovered.len());
+
+    Ok(LibraryScanResult {
+        total_games,
+        by_provider,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        warnings,
+    })
+}
+
+/// Incremental startup scan. No network or rewrites of unchanged games.
+pub fn refresh_local_installs(db: &Database) -> Result<usize> {
+    let existing = db.list_games()?;
+    let (mut local, _) = epic::scan_epic_games()?;
+    // Skip folders already owned by another store or a manual shortcut.
+    // Borrow the library rather than cloning covers and screenshots at startup.
+    let occupied = local.iter().chain(existing.iter());
+    let standalone = loose::scan(std::path::Path::new(loose::ROOT), occupied);
+    local.extend(standalone);
+    let mut updated = 0;
+    for mut record in local {
+        if let Some(prev) = existing.iter().find(|g| g.id == record.id) {
+            if prev.executable_path == record.executable_path && prev.launch_uri == record.launch_uri &&
+               !(prev.box_art_path.is_none() && record.box_art_path.is_some()) { continue; }
+            let mut merged = prev.clone();
+            merged.install_dir = record.install_dir;
+            merged.executable_path = record.executable_path;
+            merged.launch_uri = record.launch_uri;
+            merged.launch_args = record.launch_args;
+            merged.box_art_path = merged.box_art_path.or(record.box_art_path);
+            merged.hero_path = merged.hero_path.or(record.hero_path);
+            record = merged;
+        }
+        db.upsert_game(&record)?;
+        updated += 1;
+    }
+    Ok(updated)
+}
+
+/// Auto-detects all installed Windows emulators (EmuDeck, RetroArch + cores, Ryujinx, PCSX2, etc.).
+pub fn detect_emulators() -> Vec<EmulatorProfile> {
+    emulators::detect_emulators()
+}
+
+/// Adds a manual `.exe` / `.lnk` / `.url` game or Windows app into SQLite.
+pub fn add_manual_game(
+    db: &Database,
+    title: String,
+    executable_path: String,
+    launch_args: Option<String>,
+    platform_id: Option<String>,
+) -> Result<GameRecord> {
+    let rec =
+        extra_stores::build_manual_game_record(title, executable_path, launch_args, platform_id)?;
+    db.upsert_game(&rec)?;
+    Ok(db.get_game(&rec.id)?.unwrap_or(rec))
+}
+
+/// Imports games, playtime, and custom artwork from a local Playnite library.
+pub fn import_playnite(db: &Database, custom_dir: Option<String>) -> Result<usize> {
+    extra_stores::import_playnite_library(db, custom_dir)
+}
+
+/// Links two game records (e.g., same game owned on Steam and Xbox/Emulator) under a shared
+/// `dedup_group_id` so the UI offers a duplicate platform switcher.
+pub fn link_duplicate_games(
+    db: &Database,
+    primary_id: &str,
+    secondary_id: &str,
+) -> Result<GameRecord> {
+    if primary_id == secondary_id {
+        return Err(anyhow!("Não é possível vincular um jogo a si mesmo"));
+    }
+    let mut primary = db
+        .get_game(primary_id)?
+        .ok_or_else(|| anyhow!("Jogo primário não encontrado: {primary_id}"))?;
+    let mut secondary = db
+        .get_game(secondary_id)?
+        .ok_or_else(|| anyhow!("Jogo secundário não encontrado: {secondary_id}"))?;
+
+    let group_id = primary
+        .dedup_group_id
+        .clone()
+        .or_else(|| secondary.dedup_group_id.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    primary.dedup_group_id = Some(group_id.clone());
+    secondary.dedup_group_id = Some(group_id);
+
+    if !primary.linked_game_ids.iter().any(|id| id == secondary_id) {
+        primary.linked_game_ids.push(secondary_id.to_string());
+    }
+    if !secondary.linked_game_ids.iter().any(|id| id == primary_id) {
+        secondary.linked_game_ids.push(primary_id.to_string());
+    }
+
+    db.save_game_exact(&primary)?;
+    db.save_game_exact(&secondary)?;
+    Ok(primary)
+}
+
+/// Use the original installation and store arguments, and only change this launch.
+/// Never append user text to a URI, a shell command or a saved game record.
+pub fn launch_configured(game: &GameRecord, emulators: &[EmulatorProfile], options: &str) -> Result<Option<u32>> {
+    let options = options.trim();
+    if options.is_empty() { return launch_game_process(game, emulators, false); }
+    if options.len() > 512 || options.chars().any(char::is_control) || options.matches('"').count() % 2 != 0 {
+        return Err(anyhow!("Revise as opções de inicialização. Confira as aspas e o limite de 512 bytes."));
+    }
+    if game.provider == GameProviderId::Steam && game.provider_game_id.parse::<u32>().is_ok() {
+        let exe = steam::get_steam_path().ok_or_else(|| anyhow!("Steam não encontrada"))?.join("steam.exe");
+        std::process::Command::new(exe).arg("-applaunch").arg(&game.provider_game_id)
+            .args(win_util::split_command_args(options)).spawn()?;
+        return Ok(None);
+    }
+    let Some(exe) = game.executable_path.as_ref().filter(|s| s.to_ascii_lowercase().ends_with(".exe")) else {
+        return launch_game_process(game, emulators, false);
+    };
+    if matches!(game.provider, GameProviderId::Manual | GameProviderId::Gog | GameProviderId::Itch | GameProviderId::Epic) {
+        return Ok(Some(direct_command(game, exe, options).spawn()?.id()));
+    }
+    launch_game_process(game, emulators, false)
+}
+
+fn direct_command(game: &GameRecord, exe: &str, options: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(dir) = &game.install_dir { cmd.current_dir(dir); }
+    if let Some(base) = &game.launch_args { cmd.args(win_util::split_command_args(base)); }
+    cmd.args(win_util::split_command_args(options));
+    cmd
+}
+
+#[cfg(test)]
+mod configured_tests {
+    use super::*;
+
+    #[test]
+    fn separate_options_preserve_store_arguments_and_do_not_mutate_the_record() {
+        let game = GameRecord { launch_args: Some("-store 123".into()), ..Default::default() };
+        let cmd = direct_command(&game, "Game.exe", r#"-windowed -name "Player One""#);
+        let args: Vec<_> = cmd.get_args().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(args, ["-store", "123", "-windowed", "-name", "Player One"]);
+        assert_eq!(game.launch_args.as_deref(), Some("-store 123"));
+        assert!(launch_configured(&game, &[], "bad\\\"").unwrap_err().to_string().contains("aspas"));
+    }
+
+    #[test]
+    fn library_preferences_survive_roundtrip_and_old_settings_default_to_empty() {
+        let mut s: ShellSettings = serde_json::from_str(r#"{"profileChirperId":"sora"}"#).unwrap();
+        assert!(s.play_later.is_empty() && s.smart_lists.is_empty());
+        s.play_later.push("g".into());
+        s.completed_games.push("g2".into());
+        s.launch_options.insert("g".into(), "-windowed".into());
+        s.game_ratings.insert("g".into(), 5);
+        s.smart_lists.push(crate::models::SmartList { name:"RPG".into(), min_rating:4, ..Default::default() });
+        let data = serde_json::to_value(s).unwrap();
+        assert_eq!(data["smartLists"][0]["minRating"], 4);
+        let saved: ShellSettings = serde_json::from_value(data).unwrap();
+        assert_eq!(saved.profile_chirper_id, "sora");
+        assert_eq!(saved.game_ratings["g"], 5);
+        assert_eq!(saved.play_later, ["g"]);
+        assert_eq!(saved.completed_games, ["g2"]);
+        assert_eq!(saved.launch_options["g"], "-windowed");
+    }
+}
+
+/// Dispatches game launch to the appropriate native provider, returning an optional spawned PID.
+pub fn launch_game_process(
+    game: &GameRecord,
+    emulators: &[EmulatorProfile],
+    prefer_direct_epic_exe: bool,
+) -> Result<Option<u32>> {
+    match game.provider {
+        GameProviderId::Steam => {
+            steam::launch_steam_game(game)?;
+            Ok(None)
+        }
+        GameProviderId::Epic => epic::launch_epic_game(game, prefer_direct_epic_exe),
+        GameProviderId::Xbox => xbox::launch_xbox_game(game),
+        GameProviderId::Emulator => emulators::launch_emulator_game(game, emulators),
+        _ => extra_stores::launch_extra_game(game),
+    }
+}
+
+pub(crate) mod win_util {
+    use crate::models::{GameProviderId, GameRecord};
+    use anyhow::Result;
+    use std::path::Path;
+
+    pub fn base_game_record(
+        id: String,
+        provider: GameProviderId,
+        provider_game_id: String,
+        platform_id: &str,
+        platform_label: &str,
+        title: String,
+    ) -> GameRecord {
+        let now = chrono::Utc::now().timestamp_millis();
+        GameRecord {
+            id,
+            provider,
+            provider_game_id,
+            platform_id: platform_id.to_string(),
+            platform_label: platform_label.to_string(),
+            sort_key: GameRecord::normalize_sort_key(&title),
+            title,
+            install_dir: None,
+            executable_path: None,
+            launch_uri: None,
+            launch_args: None,
+            store_id: None,
+            title_id: None,
+            aumid: None,
+            emulator_id: None,
+            rom_hash_ra: None,
+            ra_game_id: None,
+            play_count: 0,
+            play_time_ms: 0,
+            last_played_at: None,
+            favorite: false,
+            hidden: false,
+            dedup_group_id: None,
+            linked_game_ids: Vec::new(),
+            disc_paths: Vec::new(),
+            box_art_path: None,
+            hero_path: None,
+            logo_path: None,
+            icon_path: None,
+            bubble_path: None,
+            banner_path: None,
+            soundbite_path: None,
+            trailer_url: None,
+            trailer_start_sec: None,
+            trailer_duration_sec: None,
+            manual_pdf_path: None,
+            screenshots: Vec::new(),
+            description: None,
+            genres: Vec::new(),
+            developer: None,
+            release_year: None,
+            art_align_x: 0.5,
+            art_align_y: 0.5,
+            art_zoom: 1.0,
+            achievements_unlocked: 0,
+            achievements_total: 0,
+            mastered_hardcore: false,
+            scrape_state: "local".into(),
+            added_at: now,
+            last_seen_at: now,
+            ..Default::default()
+        }
+    }
+
+    /// Converts a Windows `FILETIME` (100-ns ticks since 1601-01-01) to Unix epoch milliseconds.
+    pub fn filetime_to_unix_ms(ft: u64) -> Option<i64> {
+        const EPOCH_DIFF_MS: u64 = 11_644_473_600_000;
+        let ms = ft / 10_000;
+        if ms <= EPOCH_DIFF_MS {
+            None
+        } else {
+            Some((ms - EPOCH_DIFF_MS) as i64)
+        }
+    }
+
+    pub fn expand_env_vars(raw: &str) -> String {
+        let mut out = raw.to_string();
+        for var in ["APPDATA", "LOCALAPPDATA", "USERPROFILE", "PROGRAMDATA"] {
+            let token = format!("%{var}%");
+            if out.contains(&token) {
+                if let Ok(val) = std::env::var(var) {
+                    out = out.replace(&token, &val);
+                }
+            }
+        }
+        out
+    }
+
+    /// Splits a Windows-style CLI string respecting quoted arguments.
+    pub fn split_command_args(input: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        let mut cur = String::new();
+        let mut in_quotes = false;
+
+        for c in input.chars() {
+            match c {
+                '"' => {
+                    in_quotes = !in_quotes;
+                }
+                c if c.is_whitespace() && !in_quotes => {
+                    if !cur.is_empty() {
+                        args.push(std::mem::take(&mut cur));
+                    }
+                }
+                _ => cur.push(c),
+            }
+        }
+        if !cur.is_empty() {
+            args.push(cur);
+        }
+        args
+    }
+
+    /// Percent-encodes a URI component safely without external crates.
+    pub fn url_encode_component(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for b in s.bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    out.push(b as char);
+                }
+                _ => out.push_str(&format!("%{:02X}", b)),
+            }
+        }
+        out
+    }
+
+    /// Pure-Rust `[MS-SHLLINK]` `.lnk` parser extracting `(target_path, optional_arguments)`.
+    /// Works without COM or `Win32_Storage_FileSystem`!
+    pub fn parse_lnk_file(path: &Path) -> Option<(String, Option<String>)> {
+        let data = std::fs::read(path).ok()?;
+        parse_lnk_bytes(&data)
+    }
+
+    pub fn parse_lnk_bytes(data: &[u8]) -> Option<(String, Option<String>)> {
+        if data.len() < 0x4C {
+            return None;
+        }
+        let header_size = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        if header_size != 0x4C {
+            return None;
+        }
+        let link_flags = u32::from_le_bytes([data[0x14], data[0x15], data[0x16], data[0x17]]);
+        let has_id_list = (link_flags & 0x0001) != 0;
+        let has_link_info = (link_flags & 0x0002) != 0;
+        let has_name = (link_flags & 0x0004) != 0;
+        let has_rel_path = (link_flags & 0x0008) != 0;
+        let has_working_dir = (link_flags & 0x0010) != 0;
+        let has_args = (link_flags & 0x0020) != 0;
+        let is_unicode = (link_flags & 0x0080) != 0;
+
+        let mut pos = 0x4Cusize;
+
+        if has_id_list {
+            if pos + 2 > data.len() {
+                return None;
+            }
+            let id_list_size = u16::from_le_bytes([data[pos], data[pos + 1]]) as usize;
+            pos = pos.checked_add(2 + id_list_size)?;
+        }
+
+        let mut target_path: Option<String> = None;
+
+        if has_link_info && pos + 4 <= data.len() {
+            let info_start = pos;
+            let info_size = u32::from_le_bytes([
+                data[pos],
+                data[pos + 1],
+                data[pos + 2],
+                data[pos + 3],
+            ]) as usize;
+            if info_size >= 0x1C && info_start + info_size <= data.len() {
+                let info_hdr_size = u32::from_le_bytes([
+                    data[info_start + 4],
+                    data[info_start + 5],
+                    data[info_start + 6],
+                    data[info_start + 7],
+                ]) as usize;
+                let info_flags = u32::from_le_bytes([
+                    data[info_start + 8],
+                    data[info_start + 9],
+                    data[info_start + 10],
+                    data[info_start + 11],
+                ]);
+                if (info_flags & 0x01) != 0 {
+                    // Prefer Unicode offsets if header >= 0x24
+                    let mut parsed_unicode = false;
+                    if info_hdr_size >= 0x24 && info_start + 0x24 <= data.len() {
+                        let uni_base_off = u32::from_le_bytes([
+                            data[info_start + 0x1C],
+                            data[info_start + 0x1D],
+                            data[info_start + 0x1E],
+                            data[info_start + 0x1F],
+                        ]) as usize;
+                        let uni_suffix_off = u32::from_le_bytes([
+                            data[info_start + 0x20],
+                            data[info_start + 0x21],
+                            data[info_start + 0x22],
+                            data[info_start + 0x23],
+                        ]) as usize;
+                        if uni_base_off > 0 && info_start + uni_base_off < info_start + info_size {
+                            let base = read_utf16_nul(&data[info_start + uni_base_off..info_start + info_size]);
+                            let suffix = if uni_suffix_off > 0
+                                && info_start + uni_suffix_off < info_start + info_size
+                            {
+                                read_utf16_nul(&data[info_start + uni_suffix_off..info_start + info_size])
+                            } else {
+                                String::new()
+                            };
+                            if !base.is_empty() {
+                                target_path = Some(format!("{base}{suffix}"));
+                                parsed_unicode = true;
+                            }
+                        }
+                    }
+
+                    if !parsed_unicode {
+                        let base_off = u32::from_le_bytes([
+                            data[info_start + 0x10],
+                            data[info_start + 0x11],
+                            data[info_start + 0x12],
+                            data[info_start + 0x13],
+                        ]) as usize;
+                        let suffix_off = u32::from_le_bytes([
+                            data[info_start + 0x18],
+                            data[info_start + 0x19],
+                            data[info_start + 0x1A],
+                            data[info_start + 0x1B],
+                        ]) as usize;
+                        if base_off > 0 && info_start + base_off < info_start + info_size {
+                            let base = read_ansi_nul(&data[info_start + base_off..info_start + info_size]);
+                            let suffix = if suffix_off > 0
+                                && info_start + suffix_off < info_start + info_size
+                            {
+                                read_ansi_nul(&data[info_start + suffix_off..info_start + info_size])
+                            } else {
+                                String::new()
+                            };
+                            if !base.is_empty() {
+                                target_path = Some(format!("{base}{suffix}"));
+                            }
+                        }
+                    }
+                }
+            }
+            pos = info_start.checked_add(info_size)?;
+        }
+
+        // StringData section
+        let read_sd = |p: &mut usize| -> Option<String> {
+            if *p + 2 > data.len() {
+                return None;
+            }
+            let count = u16::from_le_bytes([data[*p], data[*p + 1]]) as usize;
+            *p += 2;
+            if is_unicode {
+                let byte_len = count * 2;
+                if *p + byte_len > data.len() {
+                    return None;
+                }
+                let u16s: Vec<u16> = data[*p..*p + byte_len]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                *p += byte_len;
+                Some(String::from_utf16_lossy(&u16s))
+            } else {
+                if *p + count > data.len() {
+                    return None;
+                }
+                let s = String::from_utf8_lossy(&data[*p..*p + count]).into_owned();
+                *p += count;
+                Some(s)
+            }
+        };
+
+        if has_name {
+            let _ = read_sd(&mut pos);
+        }
+        let rel_path = if has_rel_path {
+            read_sd(&mut pos)
+        } else {
+            None
+        };
+        let working_dir = if has_working_dir {
+            read_sd(&mut pos)
+        } else {
+            None
+        };
+        let args = if has_args {
+            read_sd(&mut pos).filter(|s| !s.trim().is_empty())
+        } else {
+            None
+        };
+
+        if target_path.is_none() {
+            if let (Some(wd), Some(rp)) = (&working_dir, &rel_path) {
+                let joined = Path::new(wd).join(rp);
+                target_path = Some(joined.to_string_lossy().into_owned());
+            } else if let Some(rp) = rel_path {
+                target_path = Some(rp);
+            }
+        }
+
+        target_path.map(|t| (t, args))
+    }
+
+    fn read_ansi_nul(slice: &[u8]) -> String {
+        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        String::from_utf8_lossy(&slice[..end]).into_owned()
+    }
+
+    fn read_utf16_nul(slice: &[u8]) -> String {
+        let mut u16s = Vec::new();
+        for c in slice.chunks_exact(2) {
+            let v = u16::from_le_bytes([c[0], c[1]]);
+            if v == 0 {
+                break;
+            }
+            u16s.push(v);
+        }
+        String::from_utf16_lossy(&u16s)
+    }
+
+    #[cfg(windows)]
+    pub fn shell_open_uri(uri: &str) -> Result<()> {
+        use std::process::Command;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = uri.encode_utf16().chain(std::iter::once(0)).collect();
+        let hinst = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                PCWSTR(op.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) > 32 {
+            Ok(())
+        } else {
+            // Fallback via cmd /C start
+            Command::new("cmd.exe").args(["/C", "start", "", uri]).spawn()?;
+            Ok(())
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn shell_open_uri(_uri: &str) -> Result<()> {
+        Err(anyhow::anyhow!("shell_open_uri só disponível no Windows"))
+    }
+
+    #[cfg(windows)]
+    fn to_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    #[cfg(windows)]
+    fn reg_read_string(
+        root: windows::Win32::System::Registry::HKEY,
+        subkey: &str,
+        value_name: &str,
+    ) -> Option<String> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ,
+            REG_VALUE_TYPE,
+        };
+
+        let sub_w = to_wide(subkey);
+        let val_w = to_wide(value_name);
+        let mut hkey = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS
+            {
+                return None;
+            }
+            let mut val_type = REG_VALUE_TYPE::default();
+            let mut size = 0u32;
+            let st = RegQueryValueExW(
+                hkey,
+                PCWSTR(val_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut size),
+            );
+            if st != ERROR_SUCCESS || size == 0 {
+                let _ = RegCloseKey(hkey);
+                return None;
+            }
+            let mut buf = vec![0u8; size as usize];
+            let st2 = RegQueryValueExW(
+                hkey,
+                PCWSTR(val_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            );
+            let _ = RegCloseKey(hkey);
+            if st2 != ERROR_SUCCESS {
+                return None;
+            }
+            if val_type == REG_SZ || val_type == REG_EXPAND_SZ {
+                let u16s: Vec<u16> = buf[..size as usize]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|&v| v != 0)
+                    .collect();
+                let s = String::from_utf16_lossy(&u16s);
+                if val_type == REG_EXPAND_SZ {
+                    Some(expand_env_vars(&s))
+                } else {
+                    Some(s)
+                }
+            } else {
+                None
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn reg_read_u32(
+        root: windows::Win32::System::Registry::HKEY,
+        subkey: &str,
+        value_name: &str,
+    ) -> Option<u32> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_DWORD,
+            REG_VALUE_TYPE,
+        };
+
+        let sub_w = to_wide(subkey);
+        let val_w = to_wide(value_name);
+        let mut hkey = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS
+            {
+                return None;
+            }
+            let mut val_type = REG_VALUE_TYPE::default();
+            let mut data = [0u8; 4];
+            let mut size = 4u32;
+            let st = RegQueryValueExW(
+                hkey,
+                PCWSTR(val_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(data.as_mut_ptr()),
+                Some(&mut size),
+            );
+            let _ = RegCloseKey(hkey);
+            if st == ERROR_SUCCESS && val_type == REG_DWORD && size == 4 {
+                return Some(u32::from_le_bytes(data));
+            }
+        }
+        reg_read_string(root, subkey, value_name).and_then(|s| s.trim().parse::<u32>().ok())
+    }
+
+    #[cfg(windows)]
+    fn reg_read_u64(
+        root: windows::Win32::System::Registry::HKEY,
+        subkey: &str,
+        value_name: &str,
+    ) -> Option<u64> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_DWORD, REG_QWORD,
+            REG_VALUE_TYPE,
+        };
+
+        let sub_w = to_wide(subkey);
+        let val_w = to_wide(value_name);
+        let mut hkey = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS
+            {
+                return None;
+            }
+            let mut val_type = REG_VALUE_TYPE::default();
+            let mut data = [0u8; 8];
+            let mut size = 8u32;
+            let st = RegQueryValueExW(
+                hkey,
+                PCWSTR(val_w.as_ptr()),
+                None,
+                Some(&mut val_type),
+                Some(data.as_mut_ptr()),
+                Some(&mut size),
+            );
+            let _ = RegCloseKey(hkey);
+            if st == ERROR_SUCCESS {
+                if val_type == REG_QWORD && size == 8 {
+                    return Some(u64::from_le_bytes(data));
+                }
+                if val_type == REG_DWORD && size == 4 {
+                    return Some(u64::from(u32::from_le_bytes([
+                        data[0], data[1], data[2], data[3],
+                    ])));
+                }
+            }
+        }
+        reg_read_string(root, subkey, value_name).and_then(|s| s.trim().parse::<u64>().ok())
+    }
+
+    #[cfg(windows)]
+    fn reg_enum_subkeys(
+        root: windows::Win32::System::Registry::HKEY,
+        subkey: &str,
+    ) -> Vec<String> {
+        use windows::core::{PCWSTR, PWSTR};
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, KEY_READ,
+        };
+
+        let mut out = Vec::new();
+        let sub_w = to_wide(subkey);
+        let mut hkey = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), 0, KEY_READ, &mut hkey) != ERROR_SUCCESS
+            {
+                return out;
+            }
+            let mut idx = 0u32;
+            let mut name_buf = vec![0u16; 512];
+            loop {
+                let mut len = name_buf.len() as u32;
+                let st = RegEnumKeyExW(
+                    hkey,
+                    idx,
+                    PWSTR(name_buf.as_mut_ptr()),
+                    &mut len,
+                    None,
+                    PWSTR::null(),
+                    None,
+                    None,
+                );
+                if st != ERROR_SUCCESS {
+                    break;
+                }
+                out.push(String::from_utf16_lossy(&name_buf[..len as usize]));
+                idx += 1;
+            }
+            let _ = RegCloseKey(hkey);
+        }
+        out
+    }
+
+    #[cfg(windows)]
+    pub fn reg_read_string_hkcu(subkey: &str, value_name: &str) -> Option<String> {
+        reg_read_string(
+            windows::Win32::System::Registry::HKEY_CURRENT_USER,
+            subkey,
+            value_name,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn reg_read_string_hklm(subkey: &str, value_name: &str) -> Option<String> {
+        reg_read_string(
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            subkey,
+            value_name,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn reg_read_u32_hkcu(subkey: &str, value_name: &str) -> Option<u32> {
+        reg_read_u32(
+            windows::Win32::System::Registry::HKEY_CURRENT_USER,
+            subkey,
+            value_name,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn reg_read_u32_hklm(subkey: &str, value_name: &str) -> Option<u32> {
+        reg_read_u32(
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            subkey,
+            value_name,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn reg_read_u64_hklm(subkey: &str, value_name: &str) -> Option<u64> {
+        reg_read_u64(
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            subkey,
+            value_name,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn reg_enum_subkeys_hklm(subkey: &str) -> Vec<String> {
+        reg_enum_subkeys(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, subkey)
+    }
+
+    #[cfg(windows)]
+    pub fn reg_key_exists_hklm(subkey: &str) -> bool {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+        };
+        let sub_w = to_wide(subkey);
+        let mut hkey = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(sub_w.as_ptr()),
+                0,
+                KEY_READ,
+                &mut hkey,
+            ) == ERROR_SUCCESS
+            {
+                let _ = RegCloseKey(hkey);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn reg_read_string_hkcu(_subkey: &str, _value_name: &str) -> Option<String> {
+        None
+    }
+    #[cfg(not(windows))]
+    pub fn reg_read_string_hklm(_subkey: &str, _value_name: &str) -> Option<String> {
+        None
+    }
+    #[cfg(not(windows))]
+    pub fn reg_read_u32_hkcu(_subkey: &str, _value_name: &str) -> Option<u32> {
+        None
+    }
+    #[cfg(not(windows))]
+    pub fn reg_read_u32_hklm(_subkey: &str, _value_name: &str) -> Option<u32> {
+        None
+    }
+    #[cfg(not(windows))]
+    pub fn reg_read_u64_hklm(_subkey: &str, _value_name: &str) -> Option<u64> {
+        None
+    }
+    #[cfg(not(windows))]
+    pub fn reg_enum_subkeys_hklm(_subkey: &str) -> Vec<String> {
+        Vec::new()
+    }
+    #[cfg(not(windows))]
+    pub fn reg_key_exists_hklm(_subkey: &str) -> bool {
+        false
+    }
+}

@@ -1,0 +1,284 @@
+import { computed, signal } from "@preact/signals";
+import type { DirectMessage, FriendEntry, GuildChannel, GuildSummary, VoiceCallState, VoiceMember } from "../types";
+import * as api from "../api/tauri";
+import { soundEngine } from "../audio/soundEngine";
+import { friends, messagesByChannel, profile, voiceCall } from "../state/appStore";
+import { pushToast } from "../ui/toast";
+
+// ============================================================================
+// Friendo Voice in the launcher: servers, channels, voice rooms and live
+// updates. Voice audio runs in the WebView with livekit-client, bundled with the
+// launcher (its own chunk, loaded on the first join), using the access the
+// backend gets when joining a room.
+// ============================================================================
+
+export const guilds = signal<GuildSummary[]>([]);
+export const guildsError = signal<string | null>(null);
+export const channelsByGuild = signal<Record<string, GuildChannel[]>>({});
+/** Who is in each voice room (channel id → members), kept live by the gateway. */
+export const voiceRooms = signal<Record<string, VoiceMember[]>>({});
+/** Ids of people talking right now (from LiveKit). */
+export const speakingIds = signal<Set<string>>(new Set());
+/** Screen shares available in the current room. */
+export const streams = signal<Array<{ id: string; name: string }>>([]);
+/** The room the user is in: guild + channel, for the "in call" bar. */
+export const currentRoom = signal<{ guildId: string | null; channelId: string; name: string } | null>(null);
+export const voiceAudio = signal<"off" | "connecting" | "on" | "unavailable">("off");
+
+export const connected = computed(() => profile.value.connectedFriendoVoice);
+export const friendsPlaying = computed(() => friends.value.filter((f) => f.presence !== "offline" && f.playingGameTitle));
+export const friendsOnline = computed(() => friends.value.filter((f) => f.presence !== "offline" && f.presence !== "invisible"));
+
+// ----------------------------------------------------------------------------
+// Servers and channels
+// ----------------------------------------------------------------------------
+export async function loadGuilds(): Promise<void> {
+  try {
+    guilds.value = await api.listGuilds();
+    guildsError.value = null;
+  } catch (e) {
+    guildsError.value = String(e);
+  }
+}
+
+export async function loadChannels(guildId: string): Promise<GuildChannel[]> {
+  const list = await api.listGuildChannels(guildId);
+  channelsByGuild.value = { ...channelsByGuild.value, [guildId]: list };
+  // Seed the live room map with what the server returned.
+  const rooms = { ...voiceRooms.value };
+  for (const c of list) if (c.kind === "voice") rooms[c.id] = c.members;
+  voiceRooms.value = rooms;
+  return list;
+}
+
+export function roomMembers(channelId: string): VoiceMember[] {
+  return voiceRooms.value[channelId] ?? [];
+}
+
+// ----------------------------------------------------------------------------
+// Messages
+// ----------------------------------------------------------------------------
+export async function loadMessages(channelId: string): Promise<DirectMessage[]> {
+  const list = await api.getMessages(channelId);
+  messagesByChannel.value = { ...messagesByChannel.value, [channelId]: list };
+  return list;
+}
+
+export async function send(channelId: string, content: string, extra?: { sketch?: string; netplayCode?: string; netplayGame?: string }): Promise<void> {
+  const msg = await api.sendMessage(channelId, content, extra?.sketch ?? null, extra?.netplayCode ?? null, extra?.netplayGame ?? null);
+  appendMessage(msg);
+}
+
+function appendMessage(msg: DirectMessage): void {
+  const cur = messagesByChannel.value[msg.channelId];
+  if (!cur) return; // not open: it loads fresh when opened
+  if (cur.some((m) => m.id === msg.id)) return;
+  messagesByChannel.value = { ...messagesByChannel.value, [msg.channelId]: [...cur, msg] };
+}
+
+/** Invite code inside a message: `ABCD-1234@100.64.0.7:55435`. */
+export function inviteOf(msg: DirectMessage): { code: string; host: string | null; game: string | null } | null {
+  if (!msg.netplayRoomCode) return null;
+  const [code, host] = msg.netplayRoomCode.split("@");
+  return { code, host: host ?? null, game: msg.netplayGameTitle ?? null };
+}
+
+// ----------------------------------------------------------------------------
+// Voice (LiveKit in the WebView)
+// ----------------------------------------------------------------------------
+/* Minimal shape of the livekit-client API we use. */
+interface LkParticipant {
+  identity: string;
+  name?: string;
+}
+interface LkTrack {
+  kind: string;
+  source?: string;
+  attach(): HTMLMediaElement;
+  detach(): HTMLMediaElement[];
+}
+interface LkRoom {
+  connect(url: string, token: string): Promise<void>;
+  disconnect(): Promise<void>;
+  on(event: string, cb: (...args: unknown[]) => void): LkRoom;
+  localParticipant: { setMicrophoneEnabled(on: boolean): Promise<unknown> };
+  remoteParticipants: Map<string, LkParticipant & { trackPublications: Map<string, { track?: LkTrack; kind: string }> }>;
+}
+interface LkGlobal {
+  Room: new (opts?: Record<string, unknown>) => LkRoom;
+  RoomEvent: Record<string, string>;
+}
+
+let lkPromise: Promise<LkGlobal> | null = null;
+let room: LkRoom | null = null;
+const audioEls = new Map<string, HTMLMediaElement>();
+const videoTracks = new Map<string, LkTrack>();
+
+function loadLivekit(): Promise<LkGlobal> {
+  if (lkPromise) return lkPromise;
+  lkPromise = import("livekit-client")
+    .then((mod) => mod as unknown as LkGlobal)
+    .catch((e) => {
+      lkPromise = null; // try again on the next join
+      throw new Error(`livekit-client não carregou: ${e instanceof Error ? e.message : e}`);
+    });
+  return lkPromise;
+}
+
+const baseIdentity = (id: string) => id.split("~")[0];
+
+function applyDeafen(): void {
+  const deaf = voiceCall.value.deafened;
+  for (const el of audioEls.values()) el.muted = deaf;
+}
+
+async function connectAudio(access: { url: string; token: string }): Promise<void> {
+  voiceAudio.value = "connecting";
+  try {
+    const Lk = await loadLivekit();
+    const r = new Lk.Room({ adaptiveStream: true, dynacast: true });
+    const E = Lk.RoomEvent;
+    r.on(E.TrackSubscribed, (...args) => {
+      const [track, , participant] = args as [LkTrack, unknown, LkParticipant];
+      const key = `${participant.identity}:${track.source ?? track.kind}`;
+      if (track.kind === "audio") {
+        const el = track.attach();
+        el.muted = voiceCall.value.deafened;
+        audioEls.set(key, el);
+        document.body.appendChild(el);
+      } else if (track.kind === "video") {
+        videoTracks.set(participant.identity, track);
+        const name = participant.name || participant.identity;
+        streams.value = [...streams.value.filter((s) => s.id !== participant.identity), { id: participant.identity, name }];
+      }
+    });
+    r.on(E.TrackUnsubscribed, (...args) => {
+      const [track, , participant] = args as [LkTrack, unknown, LkParticipant];
+      const key = `${participant.identity}:${track.source ?? track.kind}`;
+      for (const el of track.detach()) el.remove();
+      audioEls.delete(key);
+      if (track.kind === "video") {
+        videoTracks.delete(participant.identity);
+        streams.value = streams.value.filter((s) => s.id !== participant.identity);
+      }
+    });
+    r.on(E.ActiveSpeakersChanged, (...args) => {
+      const [speakers] = args as [LkParticipant[]];
+      speakingIds.value = new Set(speakers.map((p) => baseIdentity(p.identity)));
+    });
+    r.on(E.Disconnected, () => {
+      voiceAudio.value = "off";
+      speakingIds.value = new Set();
+      streams.value = [];
+    });
+    await r.connect(access.url, access.token);
+    room = r;
+    await r.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {
+      pushToast({ kind: "error", title: "Microfone indisponível", body: "Você entra ouvindo; confira a permissão do microfone." });
+    });
+    voiceAudio.value = "on";
+  } catch (e) {
+    voiceAudio.value = "unavailable";
+    pushToast({ kind: "error", title: "Sem áudio na sala", body: String(e instanceof Error ? e.message : e) });
+  }
+}
+
+async function disconnectAudio(): Promise<void> {
+  const r = room;
+  room = null;
+  for (const el of audioEls.values()) el.remove();
+  audioEls.clear();
+  videoTracks.clear();
+  streams.value = [];
+  speakingIds.value = new Set();
+  voiceAudio.value = "off";
+  if (r) await r.disconnect().catch(() => {});
+}
+
+export async function joinRoom(channel: { id: string; name: string; guildId?: string | null }): Promise<void> {
+  if (currentRoom.value?.channelId === channel.id) return;
+  if (currentRoom.value) await leaveRoom();
+  try {
+    const res = await api.joinVoiceChannel(channel.id, channel.name, channel.guildId ?? null);
+    voiceCall.value = res.call;
+    currentRoom.value = { guildId: channel.guildId ?? null, channelId: channel.id, name: channel.name };
+    soundEngine.playConfirm();
+    if (res.livekit) void connectAudio(res.livekit);
+    else voiceAudio.value = api.isTauriRuntime() ? "unavailable" : "off";
+  } catch (e) {
+    pushToast({ kind: "error", title: "Não foi possível entrar na sala", body: String(e) });
+  }
+}
+
+export async function leaveRoom(): Promise<void> {
+  await disconnectAudio();
+  voiceCall.value = await api.leaveVoiceChannel();
+  currentRoom.value = null;
+}
+
+export async function toggleMute(): Promise<void> {
+  voiceCall.value = await api.toggleVoiceMute();
+  await room?.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {});
+}
+
+export async function toggleDeafen(): Promise<void> {
+  voiceCall.value = await api.toggleVoiceDeafen();
+  applyDeafen();
+  await room?.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {});
+}
+
+/** Puts a friend's screen share in `container` (the stream viewer screen). */
+export function attachStream(id: string, container: HTMLElement): () => void {
+  const track = videoTracks.get(id);
+  if (!track) return () => {};
+  const el = track.attach();
+  el.setAttribute("playsinline", "");
+  container.appendChild(el);
+  return () => {
+    track.detach().forEach((e) => {
+      if (e === el) e.remove();
+    });
+    el.remove();
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Live events from the gateway (started once by the Shell)
+// ----------------------------------------------------------------------------
+let started = false;
+export function startSocialLive(): () => void {
+  if (started) return () => {};
+  started = true;
+  const offs: Array<Promise<() => void>> = [
+    api.subscribeEvent<DirectMessage>("social-message", (m) => {
+      appendMessage(m);
+    }),
+    api.subscribeEvent<FriendEntry>("social-presence", (f) => {
+      const list = friends.value;
+      const i = list.findIndex((x) => x.id === f.id);
+      friends.value = i >= 0 ? list.map((x) => (x.id === f.id ? f : x)) : [...list, f];
+    }),
+    api.subscribeEvent<VoiceCallState>("social-voice-state", (vc) => {
+      // Also changed from the in-game overlay: keep the audio in step.
+      voiceCall.value = vc;
+      if (!vc.connected && room) {
+        currentRoom.value = null;
+        void disconnectAudio();
+        return;
+      }
+      applyDeafen();
+      void room?.localParticipant.setMicrophoneEnabled(!vc.muted).catch(() => {});
+    }),
+    api.subscribeEvent<Record<string, VoiceMember[]>>("social-voice-rooms", (rooms) => {
+      voiceRooms.value = rooms;
+    }),
+    // The in-game HUD asks to join a room: the audio lives in this window.
+    api.subscribeEvent<{ id: string; name: string; guildId?: string | null }>("hud-join-room", (ch) => {
+      void joinRoom(ch);
+    }),
+  ];
+  return () => {
+    started = false;
+    for (const p of offs) void p.then((off) => off());
+  };
+}

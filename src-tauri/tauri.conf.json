@@ -1,0 +1,92 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Friendo Launcher",
+  "version": "1.0.0",
+  "identifier": "com.friendo.launcher",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Friendo Launcher",
+        "width": 1600,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 600,
+        "center": true,
+        "fullscreen": true,
+        "decorations": false,
+        "backgroundColor": "#0a0b0e",
+        "resizable": true
+      },
+      {
+        "label": "overlay",
+        "title": "Friendo Quick Overlay",
+        "url": "index.html?window=overlay",
+        "width": 1280,
+        "height": 720,
+        "center": true,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "resizable": false
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' asset: http://asset.localhost https: data: blob:",
+        "media-src": "'self' asset: http://asset.localhost https: blob: mediastream:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost https: wss:",
+        "frame-src": "https://www.youtube-nocookie.com https://www.youtube.com",
+        "object-src": "'none'",
+        "base-uri": "'self'"
+      },
+      "assetProtocol": {
+        "enable": true,
+        "scope": [
+          "$LOCALDATA/Friendo Launcher/**",
+          "$APPDATA/**",
+          "$APPLOCALDATA/**",
+          "$PICTURE/**",
+          "$VIDEO/**",
+          "$AUDIO/**"
+        ]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDREQ0IzMzU4NTQ5NEI1MzEKUldReHRaUlVXRFBMVGNmMDJGYmZqdG1aYWhPK0lNUXlmRjZ4cWVha0hrR1RCVVRIRzVQZ1AyVFgK",
+      "endpoints": [
+        "https://github.com/creachec/friendo-launcher/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

@@ -1,0 +1,549 @@
+// ============================================================================
+// Friendo Launcher — Shared TypeScript Contract (1:1 mirror of Rust models.rs)
+// ============================================================================
+
+export type GameProviderId =
+  | "steam"
+  | "epic"
+  | "xbox"
+  | "emulator"
+  | "ubisoft"
+  | "ea"
+  | "gog"
+  | "riot"
+  | "battlenet"
+  | "itch"
+  | "manual"
+  | "windows_app";
+
+/** Home layout: Grade + Dock (default) or Barra Cruzada (Onda theme). */
+export type LayoutMode = "grid" | "xmb";
+export type VisualStyle = "friendo" | "xora_wave" | "mizu_glass" | "flat_ui";
+export type PerformanceMode = "auto" | "quality" | "performance";
+export type PresenceMode = "online" | "away" | "busy" | "invisible";
+export type InputDeviceKind = "xbox" | "playstation" | "switch" | "keyboard";
+
+export interface SmartList {
+  name: string;
+  provider: string;
+  genre: string;
+  state: string;
+  minRating: number;
+  favorites: boolean;
+}
+
+export interface GameRecord {
+  id: string;
+  provider: GameProviderId;
+  providerGameId: string;
+  platformId: string;
+  platformLabel: string;
+  title: string;
+  sortKey: string;
+  installDir?: string | null;
+  executablePath?: string | null;
+  launchUri?: string | null;
+  launchArgs?: string | null;
+  storeId?: string | null;
+  titleId?: string | null;
+  aumid?: string | null;
+  emulatorId?: string | null;
+  romHashRa?: string | null;
+  raGameId?: number | null;
+  playCount: number;
+  playTimeMs: number;
+  lastPlayedAt?: number | null;
+  favorite: boolean;
+  hidden: boolean;
+  dedupGroupId?: string | null;
+  linkedGameIds: string[];
+  discPaths: string[];
+  boxArtPath?: string | null;
+  heroPath?: string | null;
+  logoPath?: string | null;
+  iconPath?: string | null;
+  bubblePath?: string | null;
+  bannerPath?: string | null;
+  soundbitePath?: string | null;
+  trailerUrl?: string | null;
+  trailerStartSec?: number | null;
+  trailerDurationSec?: number | null;
+  manualPdfPath?: string | null;
+  screenshots: string[];
+  description?: string | null;
+  genres: string[];
+  developer?: string | null;
+  releaseYear?: string | null;
+  artAlignX: number;
+  artAlignY: number;
+  artZoom: number;
+  achievementsUnlocked: number;
+  achievementsTotal: number;
+  masteredHardcore: boolean;
+  scrapeState: string;
+  addedAt: number;
+  lastSeenAt: number;
+  /** Steam / Xbox / Nintendo numbers read from the Friendo Voice profile. */
+  platformProvider?: string | null;
+  platformPlayTimeMs?: number;
+  platformLastPlayedAt?: number | null;
+  platformAchievementsEarned?: number | null;
+  platformAchievementsTotal?: number | null;
+  platformSyncedAt?: number | null;
+}
+
+export interface LibraryScanResult {
+  totalGames: number;
+  byProvider: Record<string, number>;
+  elapsedMs: number;
+  warnings: string[];
+}
+
+export interface ActiveGameSession {
+  sessionId: string;
+  gameId: string;
+  gameTitle: string;
+  provider: GameProviderId;
+  platformId: string;
+  startedAt: number;
+  elapsedMs: number;
+  standbyActive: boolean;
+  standbyRssMb: number;
+  achievementsAtStart: number;
+  achievementsNow: number;
+  screenshotsCount: number;
+  missedAlertsCount: number;
+  modoGamerActive: boolean;
+}
+
+export interface SessionRecap {
+  sessionId: string;
+  gameId: string;
+  gameTitle: string;
+  platformLabel: string;
+  heroPath?: string | null;
+  boxArtPath?: string | null;
+  startedAt: number;
+  endedAt: number;
+  durationMs: number;
+  totalPlayTimeMs: number;
+  trophiesEarned: AchievementRecord[];
+  newScreenshots: string[];
+  missedAlertsCount: number;
+  resumeMusicTimestampSec?: number | null;
+}
+
+export interface AchievementRecord {
+  id: string;
+  gameId: string;
+  gameTitle: string;
+  provider: "retroachievements" | "steam" | "xbox" | "epic";
+  title: string;
+  description: string;
+  iconUrl?: string | null;
+  iconLockedUrl?: string | null;
+  points: number;
+  rarityPct?: number | null;
+  unlocked: boolean;
+  hardcore: boolean;
+  unlockedAt?: number | null;
+}
+
+export interface GameAchievementsSummary {
+  gameId: string;
+  gameTitle: string;
+  platformId: string;
+  provider: string;
+  unlocked: number;
+  total: number;
+  pointsEarned: number;
+  pointsTotal: number;
+  completionPct: number;
+  masteredHardcore: boolean;
+  beaten: boolean;
+  achievements: AchievementRecord[];
+}
+
+export interface RaFriendComparison {
+  username: string;
+  avatarUrl?: string | null;
+  points: number;
+  unlockedCount: number;
+  totalCount: number;
+  masteredTitles: string[];
+}
+
+export interface EmulatorProfile {
+  id: string;
+  name: string;
+  executablePath: string;
+  installed: boolean;
+  platforms: string[];
+  argsTemplate: string;
+  saveDir?: string | null;
+  stateDir?: string | null;
+  cores: string[];
+}
+
+export interface LibraryRoot {
+  id: string;
+  path: string;
+  kind: "roms" | "music" | "photos" | "videos" | "manual";
+  label: string;
+  forcedPlatformId?: string | null;
+  recursive: boolean;
+}
+
+export interface GameCollection {
+  id: string;
+  name: string;
+  description?: string | null;
+  pinnedToHome: boolean;
+  accentColor?: string | null;
+  gameIds: string[];
+}
+
+export interface SpeedrunEntry {
+  category: string;
+  runner: string;
+  timeFormatted: string;
+  videoUrl?: string | null;
+  date?: string | null;
+}
+
+export interface GameInsights {
+  gameId: string;
+  wikipediaSummary?: string | null;
+  wikipediaUrl?: string | null;
+  speedruns: SpeedrunEntry[];
+}
+
+export interface ThemePreset {
+  id: string;
+  name: string;
+  category: "friendo" | "xora_wave" | "mizu" | "custom";
+  isLight: boolean;
+  bgBase: string;
+  bgPanel: string;
+  bgSurface: string;
+  bgCard: string;
+  accent: string;
+  accentSoft: string;
+  wine: string;
+  cream: string;
+  sage: string;
+  waveColorA: string;
+  waveColorB: string;
+  waveColorC: string;
+  particleColor: string;
+  wallpaperPath?: string | null;
+  bgmPath?: string | null;
+  trayBgmPath?: string | null;
+  bootVideoPath?: string | null;
+  launchVideoPath?: string | null;
+}
+
+export interface ChirperMascot {
+  id: string;
+  name: string;
+  tagline: string;
+  accentColor: string;
+  glyph: string;
+  pitchHz: number;
+  pattern: number[];
+}
+
+export interface SocialProfile {
+  userId: string;
+  displayName: string;
+  username: string;
+  avatarUrl?: string | null;
+  customStatus: string;
+  presence: PresenceMode;
+  chirperId: string;
+  points: number;
+  favoriteGameId?: string | null;
+  favoriteGameTitle?: string | null;
+  favoriteGameHours: number;
+  friendsCount: number;
+  gamesCount: number;
+  achievementsCount: number;
+  masteredCount: number;
+  connectedFriendoVoice: boolean;
+  connectedDiscordRpc: boolean;
+  connectedRa: boolean;
+  currentActivity?: string | null;
+}
+
+export interface FriendEntry {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  presence: PresenceMode | "offline";
+  activityText?: string | null;
+  playingGameTitle?: string | null;
+  listeningTrack?: string | null;
+  chirperId: string;
+  pinned: boolean;
+  channelId?: string | null;
+  inVoiceChannel?: string | null;
+  netplayRoomCode?: string | null;
+}
+
+export interface DirectMessage {
+  id: string;
+  channelId: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string | null;
+  content: string;
+  sketchDataUrl?: string | null;
+  netplayRoomCode?: string | null;
+  netplayGameTitle?: string | null;
+  timestamp: number;
+  reactions: string[];
+}
+
+export interface VoiceCallState {
+  connected: boolean;
+  roomName?: string | null;
+  channelName?: string | null;
+  muted: boolean;
+  deafened: boolean;
+  participants: { id: string; name: string; speaking: boolean; muted: boolean }[];
+}
+
+/** A Friendo Voice server. */
+export interface GuildSummary {
+  id: string;
+  name: string;
+  iconUrl?: string | null;
+}
+
+/** Someone in a voice room. */
+export interface VoiceMember {
+  userId: string;
+  name: string;
+  avatarUrl?: string | null;
+  muted: boolean;
+  deafened: boolean;
+}
+
+/** Text channel, voice room or category of a server. */
+export interface GuildChannel {
+  id: string;
+  guildId: string;
+  name: string;
+  kind: "text" | "voice" | "category";
+  parentId?: string | null;
+  position: number;
+  members: VoiceMember[];
+}
+
+/** Result of joining a voice room: call state + LiveKit access for the WebView. */
+export interface VoiceJoin {
+  call: VoiceCallState;
+  livekit: { token: string; url: string } | null;
+}
+
+export interface DashNotification {
+  id: string;
+  kind:
+    | "achievement"
+    | "friend_online"
+    | "friend_playing"
+    | "chirper"
+    | "dm"
+    | "music"
+    | "netplay_invite"
+    | "windows_toast"
+    | "system";
+  title: string;
+  body: string;
+  sourceApp?: string | null;
+  chirperId?: string | null;
+  iconUrl?: string | null;
+  timestamp: number;
+  read: boolean;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  folderName: string;
+  filePath: string;
+  durationSec: number;
+  coverPath?: string | null;
+}
+
+export interface LyricsLine {
+  timeSec: number;
+  text: string;
+}
+
+export interface SmtcMediaState {
+  available: boolean;
+  sourceApp?: string | null;
+  title?: string | null;
+  artist?: string | null;
+  album?: string | null;
+  playing: boolean;
+  positionSec: number;
+  durationSec: number;
+}
+
+export interface MediaGalleryItem {
+  id: string;
+  kind: "photo" | "screenshot" | "video" | "clip";
+  title: string;
+  filePath: string;
+  folderLabel: string;
+  gameId?: string | null;
+  favorite: boolean;
+  createdAt: number;
+  sizeBytes: number;
+}
+
+export interface RssFeed {
+  id: string;
+  name: string;
+  url: string;
+  iconUrl?: string | null;
+  enabled: boolean;
+}
+
+export interface RssArticle {
+  id: string;
+  feedName: string;
+  title: string;
+  summary: string;
+  link: string;
+  imageUrl?: string | null;
+  publishedAt?: string | null;
+}
+
+export interface NetplayRoom {
+  roomCode: string;
+  hostName: string;
+  gameId: string;
+  gameTitle: string;
+  emulatorId: string;
+  emulatorVersion: string;
+  romHash?: string | null;
+  transport: string;
+  hostVirtualIp: string;
+  port: number;
+  peers: { name: string; virtualIp: string; hashMatch: "same_build" | "different_build" | "unknown"; pingMs?: number | null }[];
+  status: "idle" | "hosting" | "joined" | "relay_ready";
+  createdAt: number;
+}
+
+export interface HintChapter {
+  id: string;
+  number: number;
+  title: string;
+  subtitle: string;
+  unlocked: boolean;
+  pages: { heading: string; body: string; tip: string }[];
+}
+
+export interface ModoGamerStatus {
+  enabled: boolean;
+  active: boolean;
+  suspendedProcesses: string[];
+  freedRamMb: number;
+  wslShutdownEnabled: boolean;
+  targetProcesses: string[];
+}
+
+export interface GameBarConflictStatus {
+  gameBarGuideHijackEnabled: boolean;
+  steamGuideFocusDetected: boolean;
+}
+
+export interface ShellSettings {
+  themeId: string;
+  visualStyle: VisualStyle;
+  homeLanding: LayoutMode;
+  platformLayouts: Record<string, LayoutMode>;
+  performanceMode: PerformanceMode;
+  particlesEnabled: boolean;
+  crtDimEnabled: boolean;
+  idleClockEnabled: boolean;
+  idleClockMinutes: number;
+  showPlaytime: boolean;
+  showHiddenGames: boolean;
+  gamesSecondarySlot: "continue" | "favorite";
+  gridColumns: number;
+  uiTextScale: number;
+  bgmVolume: number;
+  gameThemesEnabled: boolean;
+  downloadGameThemes: boolean;
+  musicVolume: number;
+  sfxVolume: number;
+  allowMusicDuringStandby: boolean;
+  autoScrapeAfterScan: boolean;
+  idleTrailersEnabled: boolean;
+  idleTrailerDelaySec: number;
+  trailerSourcePreference: "auto" | "steam" | "youtube" | "igdb";
+  showSteamTools: boolean;
+  raEnabled: boolean;
+  raUsername: string;
+  raHardcoreOnly: boolean;
+  raUnlockNotifications: boolean;
+  raBarMaximized: boolean;
+  friendoVoiceApiUrl: string;
+  friendoVoiceGatewayUrl: string;
+  friendoVoiceMediaUrl: string;
+  friendoVoiceEmail: string;
+  discordRpcEnabled: boolean;
+  notificationsEnabled: boolean;
+  notificationSoundEnabled: boolean;
+  doNotDisturb: boolean;
+  friendOnlineNotifications: boolean;
+  friendPlayingNotifications: boolean;
+  quickOverlayEnabled: boolean;
+  hudPauseGameIds: string[];
+  playLater: string[];
+  completedGames: string[];
+  gameRatings: Record<string,number>;
+  launchOptions: Record<string,string>;
+  smartLists: SmartList[];
+  quickOverlayShortcut: string;
+  /** Captures and replays; empty = Imagens\Friendo Screenshots. */
+  screenshotsFolder: string;
+  modoGamerAutoBoost: boolean;
+  modoGamerWslShutdown: boolean;
+  instantReplayEnabled: boolean;
+  instantReplaySeconds: number;
+  netplayPreferredTransport: "tailscale" | "wireguard_nt" | "emulator_native";
+  wireguardRelayEndpoint: string;
+  profileDisplayName: string;
+  profileCustomStatus: string;
+  profileChirperId: string;
+  profileAvatarPath?: string | null;
+  profileFavoriteGameId?: string | null;
+  presenceMode: PresenceMode;
+  onboardingComplete: boolean;
+  bootAnimationEnabled: boolean;
+  welcomeVoiceCueEnabled: boolean;
+  unlockedHints: string[];
+  // --- TV / controller redesign (ADR-0004..0006) ---
+  /** Color variant inside the active theme ("" = the theme's default palette). */
+  themeVariant: string;
+  /** "" follows the theme's layout; otherwise "grade-dock" | "barra-cruzada". */
+  layoutOverride: string;
+  wallpaperMode: "dynamic" | "focus" | "theme";
+  interfaceHdrEnabled: boolean;
+  /** TV overscan margin, percent of the screen on each edge (0–10). */
+  safeAreaPercent: number;
+  reduceMotion: boolean;
+  /** Nintendo-style layout: A goes back, B confirms. */
+  swapConfirmBack: boolean;
+  startFullscreen: boolean;
+  /** "auto" follows the controller in use; otherwise a fixed glyph family. */
+  glyphStyle: "auto" | "xbox" | "playstation" | "switch";
+}

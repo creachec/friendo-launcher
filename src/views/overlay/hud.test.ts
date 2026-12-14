@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import type { DirectMessage, FriendEntry, GuildChannel, VoiceMember } from "../../types";
+import { dmConversations, guildPeople, HUD_TABS, nextHudTab, roomPeople } from "./OverlayApp";
+
+describe("HUD guide tabs", () => {
+  it("has the Xbox-guide tabs in order, with Mensagens after Friendo Voice", () => {
+    expect(HUD_TABS.map((t) => t.id)).toEqual(["inicio", "voz", "mensagens", "capturar", "transmitir", "conquistas", "som"]);
+  });
+
+  it("LB / RB move between tabs and wrap around", () => {
+    expect(nextHudTab("inicio", 1)).toBe("voz");
+    expect(nextHudTab("voz", 1)).toBe("mensagens");
+    expect(nextHudTab("som", 1)).toBe("inicio");
+    expect(nextHudTab("inicio", -1)).toBe("som");
+    expect(nextHudTab("transmitir", -1)).toBe("capturar");
+  });
+});
+
+const member = (userId: string, name: string): VoiceMember => ({ userId, name, avatarUrl: null, muted: false, deafened: false });
+const room = (id: string, members: VoiceMember[] = []): GuildChannel => ({ id, guildId: "g", name: id, kind: "voice", parentId: null, position: 0, members });
+
+describe("HUD voice rooms by server", () => {
+  it("counts people in a server's rooms, preferring the live list", () => {
+    const rooms = [room("a", [member("1", "Velho")]), room("b"), room("c")];
+    const live = { a: [member("1", "Ana"), member("2", "Bia")], c: [member("3", "Caio")] };
+    expect(roomPeople(rooms[0], live).map((m) => m.name)).toEqual(["Ana", "Bia"]);
+    expect(roomPeople(rooms[1], live)).toEqual([]);
+    expect(guildPeople(rooms, live)).toBe(3);
+    expect(guildPeople(undefined, live)).toBe(0);
+  });
+});
+
+const friend = (id: string, name: string, presence: string, channelId: string | null): FriendEntry =>
+  ({ id, username: name, displayName: name, presence, chirperId: "x", pinned: false, channelId }) as FriendEntry;
+const msg = (channelId: string, timestamp: number): DirectMessage =>
+  ({ id: `${channelId}:${timestamp}`, channelId, authorId: "x", authorName: "x", content: "oi", timestamp, reactions: [] }) as DirectMessage;
+
+describe("HUD conversations", () => {
+  it("lists new messages first, then online friends, and skips friends with no DM channel", () => {
+    const friends = [
+      friend("1", "Zé", "online", "dm1"),
+      friend("2", "Ana", "offline", "dm2"),
+      friend("3", "Bia", "online", "dm3"),
+      friend("4", "Sem canal", "online", null),
+    ];
+    const order = dmConversations(friends, [msg("dm2", 10)]).map((f) => f.displayName);
+    expect(order).toEqual(["Ana", "Bia", "Zé"]);
+  });
+});

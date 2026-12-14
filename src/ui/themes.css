@@ -1,0 +1,389 @@
+/* =====================================================================
+   Onda 4 themes: video backgrounds (XOrA), Bolhas (Vita), Capas (iiSU).
+   ===================================================================== */
+
+/* ---------- Looping video background ---------- */
+.bg-video {
+  position: absolute;
+  inset: 0;
+}
+.bg-video video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: bg-video-in 900ms var(--ease-out) both;
+}
+@keyframes bg-video-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+/* White text over the light XOrA waves: a soft dim keeps every row legible. */
+html[data-mode="dark"] .bg-video::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(4, 12, 32, 0.42) 0%, rgba(4, 12, 32, 0.18) 55%, rgba(4, 12, 32, 0.08) 100%),
+    linear-gradient(180deg, rgba(4, 12, 32, 0.12) 0%, rgba(4, 12, 32, 0.3) 100%);
+}
+html[data-bg="video"] .xb-item:not([data-focused]) {
+  opacity: 0.9;
+}
+/* Over a moving picture, text needs its own contrast (the XMB used a soft shadow). */
+html[data-bg="video"][data-mode="dark"] body {
+  text-shadow: 0 0.08em 0.35em rgba(0, 0, 0, 0.45);
+}
+html[data-bg="video"][data-mode="light"] body {
+  text-shadow: 0 0.06em 0.3em rgba(255, 255, 255, 0.55);
+}
+/* Capas shows the focused game's art over the video: keep it dim. */
+html[data-theme="capas"] :is(.bg-hero,.hdr-art) {
+  opacity: 0.32;
+  filter: blur(6px) saturate(1.1);
+  transform: scale(1.04);
+}
+html[data-theme="capas"] .bg-hero-scrim {
+  background: linear-gradient(180deg, rgba(6, 6, 12, 0.55) 0%, rgba(6, 6, 12, 0.2) 45%, rgba(6, 6, 12, 0.85) 100%);
+}
+
+/* ---------- Bolhas (Vita home) ---------- */
+.bubble-home {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: calc(1.5rem + var(--safe) * 1vh) calc(var(--pad-x) + 2rem) calc(5.5rem + var(--safe) * 1vh);
+}
+.bubble-status {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  padding: 0.6rem 1.5rem;
+  border-radius: 999px;
+  background: rgba(46, 16, 58, 0.32);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  font-size: 1.25rem;
+}
+/* Like the Vita: white labels with a shadow, legible over any part of the wallpaper. */
+.bubble-status,
+.bubble-label {
+  color: #ffffff;
+  text-shadow:
+    0 0.06em 0.2em rgba(40, 10, 50, 0.65),
+    0 0 0.6em rgba(40, 10, 50, 0.35);
+}
+.bubble-cont {
+  opacity: 0.9;
+}
+.bubble-clock {
+  margin-left: auto;
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+.bubble-page {
+  align-self: center;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  justify-items: center;
+  row-gap: 3.5rem;
+  column-gap: 2rem;
+  animation: bubble-page-in 420ms var(--ease-spring) both;
+}
+@keyframes bubble-page-in {
+  from {
+    opacity: 0;
+    transform: translateX(4rem) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.bubble-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.875rem;
+  width: 13rem;
+  cursor: pointer;
+  animation: bubble-pop 520ms var(--ease-spring) both;
+  animation-delay: calc(var(--i) * 35ms);
+}
+@keyframes bubble-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.bubble-disc {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 10.5rem;
+  height: 10.5rem;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--surface-strong);
+  color: #ffffff;
+  box-shadow:
+    0 0 0 0.3rem rgba(255, 255, 255, 0.85),
+    0 0.9rem 1.8rem rgba(40, 20, 60, 0.28);
+  transition:
+    transform var(--dur) var(--ease-spring),
+    box-shadow var(--dur) var(--ease-out);
+}
+.bubble-disc img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.bubble-disc svg {
+  width: 4.5rem;
+  height: 4.5rem;
+  filter: drop-shadow(0 0.2rem 0.4rem rgba(0, 0, 0, 0.25));
+}
+.bubble-initial {
+  font-family: var(--font-display);
+  font-size: 3rem;
+  font-weight: 700;
+  color: var(--text);
+}
+/* The glossy cap of a Vita bubble. */
+.bubble-shine {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(60% 40% at 35% 18%, rgba(255, 255, 255, 0.55), transparent 70%);
+}
+.bubble-label {
+  padding: 0.2rem 0.8rem;
+  border-radius: 999px;
+  background: rgba(46, 16, 58, 0.38);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  max-width: 100%;
+  font-size: 1.2rem;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+.bubble-item[data-focused] .bubble-disc {
+  transform: scale(1.14);
+  box-shadow:
+    0 0 0 0.35rem #ffffff,
+    0 0 0 0.65rem var(--focus),
+    0 0 2.5rem 0.6rem var(--glow);
+}
+.bubble-item[data-focused] .bubble-label {
+  opacity: 1;
+}
+.bubble-dots {
+  justify-self: center;
+  display: flex;
+  gap: 0.9rem;
+  padding: 0.75rem 1.25rem;
+  border-radius: 999px;
+  background: var(--surface);
+  -webkit-backdrop-filter: blur(var(--blur));
+  backdrop-filter: blur(var(--blur));
+}
+.bubble-dot {
+  width: 0.85rem;
+  height: 0.85rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--text);
+  opacity: 0.3;
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    opacity var(--dur),
+    transform var(--dur) var(--ease-spring);
+}
+.bubble-dot.on {
+  opacity: 1;
+  transform: scale(1.35);
+}
+html[data-motion="none"] .bubble-page,
+html[data-motion="none"] .bubble-item {
+  animation: none;
+}
+
+/* ---------- Capas (iiSU) ---------- */
+.home-covers .home-content {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.cover-home {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-height: 100%;
+}
+.cover-info {
+  align-self: end;
+  padding: 0 var(--pad-x) 1.5rem;
+  max-width: 70rem;
+  animation: cover-info-in 380ms var(--ease-out) both;
+}
+@keyframes cover-info-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.cover-title {
+  margin: 0.25rem 0 0.75rem;
+  font-size: clamp(3rem, 4.4vw, 5.5rem);
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+.cover-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 2rem;
+  overflow-x: auto;
+  overflow-y: visible;
+  padding: 7rem var(--pad-x) 4.5rem calc(var(--pad-x) + 1.75rem);
+  scroll-padding-inline: calc(var(--pad-x) + 1.75rem);
+  scrollbar-width: none;
+}
+.cover-row .tile {
+  --tile-w: 15rem;
+  transition:
+    transform var(--dur) var(--ease-spring),
+    opacity var(--dur);
+  opacity: 0.72;
+  transform-origin: 50% 100%;
+}
+.cover-row .tile[data-focused] {
+  transform: scale(1.22) translateY(-1rem);
+  opacity: 1;
+}
+.cover-row .tile-title {
+  display: none;
+}
+/* The big dock of the handheld frontends. */
+.home-covers .dock {
+  justify-content: center;
+  gap: 1.25rem;
+  padding: 1rem 2rem 1.25rem;
+}
+.home-covers .dock-item {
+  width: 8.5rem;
+}
+.home-covers .dock-item svg {
+  width: 2.6rem;
+  height: 2.6rem;
+}
+
+/* ---------- Notifications over the game (own window, no focus) ---------- */
+html[data-window="toast"],
+html[data-window="toast"] body,
+html[data-window="toast"] #app {
+  background: transparent;
+  overflow: hidden;
+}
+.toastwin {
+  position: fixed;
+  inset: 0.5rem;
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.9rem 1.1rem;
+  overflow: hidden;
+  border-radius: var(--r-panel, 1rem);
+  border: 1px solid var(--border);
+  background: var(--surface-strong);
+  color: var(--text);
+  box-shadow: 0 0.6rem 1.6rem rgba(0, 0, 0, 0.45);
+  font-family: var(--font-body);
+  font-size: 15px;
+  animation: toastwin-in 380ms var(--ease-spring, cubic-bezier(0.2, 1.2, 0.3, 1)) both;
+}
+@keyframes toastwin-in {
+  from {
+    opacity: 0;
+    transform: translateX(2.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.toastwin-icon {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+.toastwin-initial {
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 700;
+  font-size: 22px;
+}
+.toastwin-text {
+  min-width: 0;
+}
+.toastwin-app {
+  font-size: 12px;
+  opacity: 0.7;
+  text-transform: var(--label-case, none);
+  letter-spacing: var(--label-tracking, 0);
+}
+.toastwin-title {
+  font-weight: 700;
+  font-size: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toastwin-body {
+  margin-top: 0.15rem;
+  opacity: 0.85;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.toastwin-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  animation: toastwin-bar linear both;
+}
+@keyframes toastwin-bar {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}

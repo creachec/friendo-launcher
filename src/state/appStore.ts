@@ -1,0 +1,636 @@
+import { searchGames } from "./search";
+import { computed, effect, signal } from "@preact/signals";
+import * as api from "../api/tauri";
+import { pushToast } from "../ui/toast";
+import { soundEngine } from "../audio/soundEngine";
+import {
+  applyThemePreset,
+  BUILTIN_THEME_PRESETS,
+} from "../theme/presets";
+import { legacyPresetFor, resolveTheme, type ResolvedTheme } from "../theme/manifest";
+import type {
+  ActiveGameSession,
+  DashNotification,
+  DirectMessage,
+  EmulatorProfile,
+  FriendEntry,
+  GameAchievementsSummary,
+  GameCollection,
+  GameProviderId,
+  GameRecord,
+
+  LyricsLine,
+  MediaGalleryItem,
+  ModoGamerStatus,
+  MusicTrack,
+  NetplayRoom,
+  RaFriendComparison,
+  RssArticle,
+  RssFeed,
+  SessionRecap,
+  ShellSettings,
+  SmtcMediaState,
+  SocialProfile,
+  ThemePreset,
+  VoiceCallState,
+} from "../types";
+import { achievementPct, lastPlayed, playTime } from "./gameStats";
+
+// ============================================================================
+// Friendo Launcher — Central Reactive @preact/signals App Store
+// ============================================================================
+
+export type GameSortMode = "recent" | "title" | "playtime" | "achievements" | "rating";
+
+// Local persistence helpers (collections)
+function loadLocalJson<T>(key: string, fallback: T): T {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveLocalJson<T>(key: string, data: T): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Core Signals
+// ----------------------------------------------------------------------------
+export const games = signal<GameRecord[]>([]);
+export const searchQuery = signal<string>("");
+export const selectedPlatformFilter = signal<string>("all");
+export const selectedProviderFilter = signal<GameProviderId | "all">("all");
+export const gameSortMode = signal<GameSortMode>("recent");
+export const selectedGameId = signal<string | null>(null);
+
+export const settings = signal<ShellSettings>(api.createDefaultShellSettings());
+export const customThemes = signal<ThemePreset[]>([]);
+
+export const activeSession = signal<ActiveGameSession | null>(null);
+export const sessionRecap = signal<SessionRecap | null>(null);
+
+export const achievements = signal<GameAchievementsSummary[]>([]);
+export const raFriends = signal<RaFriendComparison[]>([]);
+
+export const profile = signal<SocialProfile>({
+  userId: "local-user",
+  displayName: "Jogador",
+  username: "player",
+  avatarUrl: null,
+  customStatus: "Explorando o Friendo Launcher",
+  presence: "online",
+  chirperId: "friendo_crimson",
+  points: 0,
+  favoriteGameId: null,
+  favoriteGameTitle: null,
+  favoriteGameHours: 0,
+  friendsCount: 0,
+  gamesCount: 0,
+  achievementsCount: 0,
+  masteredCount: 0,
+  connectedFriendoVoice: false,
+  connectedDiscordRpc: false,
+  connectedRa: false,
+  currentActivity: "No Friendo Launcher",
+});
+
+export const friends = signal<FriendEntry[]>([]);
+export const messagesByChannel = signal<Record<string, DirectMessage[]>>({});
+export const voiceCall = signal<VoiceCallState>({
+  connected: false,
+  roomName: null,
+  channelName: null,
+  muted: false,
+  deafened: false,
+  participants: [],
+});
+export const notifications = signal<DashNotification[]>([]);
+
+export const musicTracks = signal<MusicTrack[]>([]);
+export const currentTrack = signal<MusicTrack | null>(null);
+export const musicPlaying = signal<boolean>(false);
+export const musicPositionSec = signal<number>(0);
+export const lyrics = signal<LyricsLine[]>([]);
+export const smtc = signal<SmtcMediaState>({
+  available: false,
+  sourceApp: null,
+  title: null,
+  artist: null,
+  album: null,
+  playing: false,
+  positionSec: 0,
+  durationSec: 0,
+});
+
+export const gallery = signal<MediaGalleryItem[]>([]);
+
+export const rssFeeds = signal<RssFeed[]>(api.DEFAULT_RSS_FEEDS);
+export const rssArticles = signal<RssArticle[]>([]);
+export const netplayRoom = signal<NetplayRoom | null>(null);
+export const emulators = signal<EmulatorProfile[]>([]);
+export const modoGamer = signal<ModoGamerStatus>({
+  enabled: true,
+  active: false,
+  suspendedProcesses: [],
+  freedRamMb: 0,
+  wslShutdownEnabled: false,
+  targetProcesses: ["OneDrive.exe", "SearchIndexer.exe", "Widgets.exe", "PhoneExperienceHost.exe"],
+});
+
+export const collections = signal<GameCollection[]>(
+  loadLocalJson<GameCollection[]>("fl_collections_v1", [
+    {
+      id: "col_favoritos_retro",
+      name: "Clássicos Favoritos",
+      description: "Seleção especial de consoles & PC",
+      pinnedToHome: true,
+      accentColor: "#d8304b",
+      gameIds: [],
+    },
+  ]),
+);
+
+export const bootDone = signal<boolean>(false);
+export const isScanning = signal<boolean>(false);
+export const scanMessage = signal<string | null>(null);
+export const idleClockActive = signal<boolean>(false);
+
+// ----------------------------------------------------------------------------
+// Computed Derived State
+// ----------------------------------------------------------------------------
+export const allThemes = computed<ThemePreset[]>(() => [
+  ...BUILTIN_THEME_PRESETS,
+  ...customThemes.value,
+]);
+
+/** Theme v2 (ADR-0005): manifest + colour variant chosen in the settings. */
+export const resolvedTheme = computed<ResolvedTheme>(() =>
+  resolveTheme(settings.value.themeId, settings.value.themeVariant, customThemes.value),
+);
+
+/** Same colours as a legacy preset, for WebGL and screens not migrated yet. */
+export const activeTheme = computed<ThemePreset>(() => legacyPresetFor(resolvedTheme.value));
+
+export const standbyActive = computed<boolean>(() => Boolean(activeSession.value?.standbyActive));
+
+export const unreadNotificationCount = computed<number>(
+  () => notifications.value.filter((n) => !n.read).length,
+);
+
+/** Apps (Discord, Spotify, browsers...) live in the Apps section, not among the games. */
+export function isAppEntry(g: GameRecord): boolean {
+  return g.provider === "windows_app";
+}
+
+/** Games shown in Início / Biblioteca / search (no apps; hidden ones only when asked). */
+export const libraryGames = computed<GameRecord[]>(() =>
+  games.value.filter((g) => !isAppEntry(g) && (!g.hidden || settings.value.showHiddenGames)),
+);
+
+export const appEntries = computed<GameRecord[]>(() =>
+  games.value.filter((g) => isAppEntry(g) && !g.hidden).sort((a, b) => a.sortKey.localeCompare(b.sortKey)),
+);
+
+export const filteredGames = computed<GameRecord[]>(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  const plat = selectedPlatformFilter.value;
+  const prov = selectedProviderFilter.value;
+  const showHidden = settings.value.showHiddenGames;
+  const sort = gameSortMode.value;
+
+  const list = (q ? searchGames(games.value, q) : games.value).filter((g) => {
+    if (isAppEntry(g)) return false;
+    if (!showHidden && g.hidden) return false;
+    if (plat !== "all" && g.platformId !== plat) return false;
+    if (prov !== "all" && g.provider !== prov) return false;
+    return true;
+  });
+
+  return list.sort((a, b) => {
+    if (sort === "rating") return (settings.value.gameRatings[b.id] || 0) - (settings.value.gameRatings[a.id] || 0) || a.sortKey.localeCompare(b.sortKey);
+    if (sort === "title") return a.sortKey.localeCompare(b.sortKey);
+    if (sort === "playtime") return playTime(b) - playTime(a) || a.sortKey.localeCompare(b.sortKey);
+    if (sort === "achievements") {
+      const pctA = achievementPct(a) ?? -1;
+      const pctB = achievementPct(b) ?? -1;
+      return pctB - pctA || a.sortKey.localeCompare(b.sortKey);
+    }
+    // default "recent": recently played first, then favorites, then title
+    const lpA = lastPlayed(a) ?? 0;
+    const lpB = lastPlayed(b) ?? 0;
+    if (lpA !== lpB) return lpB - lpA;
+    if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+    return a.sortKey.localeCompare(b.sortKey);
+  });
+});
+
+export const selectedGame = computed<GameRecord | null>(() => {
+  const id = selectedGameId.value;
+  if (id) {
+    const found = games.value.find((g) => g.id === id);
+    if (found) return found;
+  }
+  return filteredGames.value[0] ?? games.value[0] ?? null;
+});
+
+export const recentGames = computed<GameRecord[]>(() =>
+  [...games.value]
+    .filter((g) => !g.hidden && !isAppEntry(g) && (lastPlayed(g) || playTime(g) > 0))
+    .sort((a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0))
+    .slice(0, 12),
+);
+
+export const favoriteGames = computed<GameRecord[]>(() =>
+  games.value.filter((g) => !g.hidden && !isAppEntry(g) && g.favorite),
+);
+
+export const availablePlatforms = computed<{ id: string; label: string; count: number }[]>(() => {
+  const map = new Map<string, { label: string; count: number }>();
+  for (const g of games.value) {
+    if (g.hidden && !settings.value.showHiddenGames) continue;
+    const prev = map.get(g.platformId);
+    map.set(g.platformId, {
+      label: g.platformLabel || g.platformId,
+      count: (prev?.count ?? 0) + 1,
+    });
+  }
+  return Array.from(map.entries())
+    .map(([id, v]) => ({ id, label: v.label, count: v.count }))
+    .sort((a, b) => b.count - a.count);
+});
+
+// ----------------------------------------------------------------------------
+// Reactive DOM & Audio Sync Effect
+// ----------------------------------------------------------------------------
+effect(() => {
+  const theme = activeTheme.value;
+  const s = settings.value;
+  applyThemePreset(theme, s.visualStyle, s.uiTextScale);
+  soundEngine.setVolumes(s.sfxVolume, s.bgmVolume);
+});
+
+// ----------------------------------------------------------------------------
+// Store Action Helpers
+// ----------------------------------------------------------------------------
+export function selectGame(gameId: string | null): void {
+  selectedGameId.value = gameId;
+}
+
+export function setActiveTheme(themeId: string): void {
+  void updateSettingsPatch({ themeId });
+}
+
+/** Last settings the backend accepted: a failed save reverts to these. */
+let savedSettings: ShellSettings | null = null;
+// Rapid controller adjustments must reach disk in the order they were made.
+let pendingSave: Promise<ShellSettings> | undefined;
+
+export async function updateSettingsPatch(patch: Partial<ShellSettings>): Promise<ShellSettings> {
+  // Onboarding, the quick menu and Settings must activate the same console layout.
+  if (patch.themeId && patch.themeId !== settings.value.themeId && ["orbita", "lumen"].includes(patch.themeId)) {
+    patch = { layoutOverride: "", wallpaperMode: patch.themeId === "lumen" ? "focus" : "dynamic", ...patch };
+  }
+  savedSettings ??= settings.value;
+  const next: ShellSettings = { ...settings.value, ...patch };
+  settings.value = next;
+  const write = () => api.saveSettings(next);
+  const saving: Promise<ShellSettings> = pendingSave ? pendingSave.then(write,write) : write();
+  pendingSave = saving;
+  try {
+    const saved = await saving;
+    savedSettings = saved;
+    // Keep newer optimistic changes made while this save was in flight.
+    settings.value = { ...saved, ...diffFrom(next, settings.value) };
+    return saved;
+  } catch (e) {
+    // Not saved (e.g. an invalid shortcut): these keys go back to what is in effect.
+    const base = savedSettings;
+    const revert: Partial<ShellSettings> = {};
+    for (const k of Object.keys(patch) as Array<keyof ShellSettings>) (revert as Record<string, unknown>)[k] = base[k];
+    settings.value = { ...settings.value, ...revert };
+    pushToast({ kind: "error", title: "Ajuste não foi salvo", body: String(e instanceof Error ? e.message : e) });
+    return settings.value;
+  } finally {
+    if (pendingSave === saving) pendingSave = undefined;
+  }
+}
+
+/** Keys whose value changed from `before` to `after`. */
+function diffFrom(before: ShellSettings, after: ShellSettings): Partial<ShellSettings> {
+  const out: Partial<ShellSettings> = {};
+  for (const k of Object.keys(after) as Array<keyof ShellSettings>) {
+    if (after[k] !== before[k]) (out as Record<string, unknown>)[k] = after[k];
+  }
+  return out;
+}
+
+export async function saveGameRecord(game: GameRecord): Promise<GameRecord> {
+  const saved = await api.saveGame(game);
+  const idx = games.value.findIndex((g) => g.id === saved.id);
+  if (idx >= 0) {
+    const copy = [...games.value];
+    copy[idx] = saved;
+    games.value = copy;
+  } else {
+    games.value = [saved, ...games.value];
+  }
+  return saved;
+}
+
+export async function toggleFavoriteGame(gameId: string): Promise<void> {
+  const target = games.value.find((g) => g.id === gameId);
+  if (!target) return;
+  soundEngine.playConfirm();
+  await saveGameRecord({ ...target, favorite: !target.favorite });
+}
+
+export async function runLibraryScan(): Promise<void> {
+  if (isScanning.value) return;
+  isScanning.value = true;
+  scanMessage.value = "Procurando em lojas, emuladores e C:\\Games…";
+  try {
+    const res = await api.scanLibrary();
+    const list = await api.listGames();
+    games.value = list;
+    if (!selectedGameId.value && list.length > 0) {
+      selectedGameId.value = list[0].id;
+    }
+    scanMessage.value = `${res.totalGames} jogos encontrados (${res.elapsedMs}ms)`;
+    pushNotification({
+      id: `scan-${Date.now()}`,
+      kind: "system",
+      title: "Biblioteca atualizada",
+      body: `${res.totalGames} jogos prontos no Friendo Launcher.`,
+      timestamp: Date.now(),
+      read: false,
+    });
+  } catch (err) {
+    scanMessage.value = `Falha no scan: ${String(err)}`;
+  } finally {
+    isScanning.value = false;
+  }
+}
+
+export async function launchGameWithHandoff(gameId: string): Promise<ActiveGameSession | null> {
+  const game = games.value.find((g) => g.id === gameId);
+  if (!game) return null;
+
+  soundEngine.playLaunch();
+  const rememberedSec = settings.value.allowMusicDuringStandby
+    ? undefined
+    : soundEngine.fadeOutAndRememberPosition();
+
+  try {
+    const session = await api.launchGame(gameId, rememberedSec);
+    activeSession.value = session;
+    return session;
+  } catch (err) {
+    soundEngine.resumeExactPosition();
+    pushNotification({
+      id: `launch-err-${Date.now()}`,
+      kind: "system",
+      title: `Erro ao iniciar ${game.title}`,
+      body: String(err),
+      timestamp: Date.now(),
+      read: false,
+    });
+    return null;
+  }
+}
+
+/**
+ * Covers for games no store gives art to (emulated, Riot, EA, manual), from Steam's
+ * store and Wikipedia. The launcher tries each game at most once a week.
+ */
+export async function fillMissingArt(): Promise<number> {
+  const filled = await api.fillMissingArt().catch(() => 0);
+  if (filled > 0) games.value = await api.listGames();
+  return filled;
+}
+
+let platformFollowUp: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Reads the platform numbers from Friendo Voice and reloads the library when something matched.
+ * With `refresh`, the server re-reads Steam/Xbox/Nintendo in the background, so a second read
+ * a minute later picks up the new numbers.
+ */
+export async function syncPlatformStats(refresh = false): Promise<api.PlatformSyncReport> {
+  const report = await api.syncPlatformStats(refresh).catch(
+    (e): api.PlatformSyncReport => ({ fetched: 0, matched: 0, providers: [], error: String(e) }),
+  );
+  if (report.matched > 0) games.value = await api.listGames();
+  if (refresh && !report.error) {
+    if (platformFollowUp) clearTimeout(platformFollowUp);
+    platformFollowUp = setTimeout(() => void syncPlatformStats(false), 60_000);
+  }
+  return report;
+}
+
+// The final poll can add trophies earned just before the game closed.
+// Only announce those that did not already arrive during the session.
+const announcedTrophies = new Set<string>();
+let lastRecapId: string | undefined;
+
+export function announceTrophies(items: SessionRecap["trophiesEarned"]): void {
+  const fresh = items.filter(t => !announcedTrophies.has(t.id));
+  for (const t of fresh) announcedTrophies.add(t.id);
+  const s = settings.peek();
+  if (fresh.length && s.notificationSoundEnabled && !s.doNotDisturb) {
+    soundEngine.playTrophy(fresh.some(t => t.hardcore));
+  }
+}
+
+export function completeSessionWithRecap(recap: SessionRecap): void {
+  // Force-end may return a recap and deliver the same one over IPC.
+  if (lastRecapId === recap.sessionId) return;
+  lastRecapId = recap.sessionId;
+  activeSession.value = null;
+  sessionRecap.value = recap;
+  if (!settings.value.allowMusicDuringStandby) {
+    soundEngine.resumeExactPosition(undefined, recap.resumeMusicTimestampSec ?? null);
+  }
+  announceTrophies(recap.trophiesEarned);
+  announcedTrophies.clear();
+  // Refresh local game record playtime optimistically
+  const g = games.value.find((item) => item.id === recap.gameId);
+  if (g) {
+    const updated: GameRecord = {
+      ...g,
+      playCount: g.playCount + 1,
+      playTimeMs: Math.max(g.playTimeMs, recap.totalPlayTimeMs),
+      lastPlayedAt: recap.endedAt,
+    };
+    games.value = games.value.map((x) => (x.id === g.id ? updated : x));
+  }
+}
+
+export function pushNotification(notif: DashNotification): void {
+  if (settings.value.doNotDisturb && notif.kind !== "system") return;
+  notifications.value = [notif, ...notifications.value].slice(0, 60);
+  if (settings.value.notificationsEnabled && settings.value.notificationSoundEnabled && !settings.value.doNotDisturb) {
+    if (notif.id.startsWith("launch-err-")) soundEngine.playError();
+    else if (notif.kind === "achievement") soundEngine.playTrophy(false);
+    else if (notif.kind === "dm" || notif.kind === "netplay_invite") soundEngine.playChirper(settings.value.profileChirperId);
+    else if (notif.chirperId) soundEngine.playChirper(notif.chirperId);
+    else soundEngine.playNotify("banner");
+  }
+}
+
+export function saveCollectionsList(next: GameCollection[]): void {
+  collections.value = next;
+  saveLocalJson("fl_collections_v1", next);
+}
+
+/** Hydrates the entire frontend store from Rust/Tauri IPC (safe fallback in browser preview) */
+export async function hydrateStoreFromBackend(): Promise<void> {
+  const [
+    loadedSettings,
+    loadedGames,
+    loadedThemes,
+    loadedSocial,
+    loadedNotifs,
+    loadedEmus,
+    loadedSession,
+    loadedModo,
+    loadedAch,
+  ] = await Promise.all([
+    api.getSettings(),
+    api.listGames(),
+    api.listCustomThemes(),
+    api.getSocialState(),
+    api.listNotifications(),
+    api.detectEmulators(),
+    api.getActiveSession(),
+    api.getModoGamerStatus(),
+    api.listAllAchievements(),
+  ]);
+
+  settings.value = loadedSettings;
+  customThemes.value = loadedThemes;
+  games.value = loadedGames;
+  if (loadedGames.length > 0 && !selectedGameId.value) {
+    selectedGameId.value = loadedGames[0].id;
+  }
+  profile.value = loadedSocial.profile;
+  friends.value = loadedSocial.friends;
+  voiceCall.value = loadedSocial.voiceCall;
+  notifications.value = loadedNotifs;
+  emulators.value = loadedEmus;
+  activeSession.value = loadedSession;
+  modoGamer.value = loadedModo;
+  achievements.value = loadedAch;
+
+  if (!loadedSettings.bootAnimationEnabled) {
+    bootDone.value = true;
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Formatting & Asset Utilities
+// ----------------------------------------------------------------------------
+export function formatPlayTime(ms: number): string {
+  if (!ms || ms <= 0) return "Novo";
+  const mins = Math.floor(ms / 60000);
+  if (mins < 60) return `${Math.max(1, mins)} min`;
+  const hours = mins / 60;
+  return hours >= 10 ? `${Math.round(hours)}h` : `${hours.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}h`;
+}
+
+export function formatSessionHms(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, "0")}m ${String(s).padStart(2, "0")}s`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, "0")}s`;
+  return `${s}s`;
+}
+
+/** Finished session length, without seconds: "1h 30min", "45 min". */
+export function formatSessionShort(ms: number): string {
+  const min = Math.floor(Math.max(0, ms) / 60000);
+  if (min < 1) return "menos de 1 min";
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  if (h === 0) return `${m} min`;
+  return m === 0 ? `${h}h` : `${h}h ${String(m).padStart(2, "0")}min`;
+}
+
+// Store paths only, never decoded image data. A change of source or title
+// invalidates the match immediately, including while a download is in flight.
+const wideArt = signal(new Map<string,api.GameArtwork>());
+const pendingArt = new Set<string>();
+const missedArt = new Map<string,number>();
+function artKey(game: GameRecord) {
+  return JSON.stringify([game.id, game.title, game.heroPath, game.bannerPath, game.boxArtPath]);
+}
+export async function loadWideArt(game: GameRecord) {
+  const key = artKey(game);
+  if (wideArt.peek().has(key) || pendingArt.has(key) || (missedArt.get(key) ?? 0) > Date.now()) return;
+  pendingArt.add(key);
+  try {
+    const art = await api.getGameBackdrop(game.id);
+    if (!art?.hero && !art?.card) {
+      if (missedArt.size >= 256) missedArt.delete(missedArt.keys().next().value!);
+      missedArt.set(key,Date.now() + 900_000);
+      return;
+    }
+    const next = new Map(wideArt.peek());
+    if (next.size >= 128) next.delete(next.keys().next().value!);
+    next.set(key,art);
+    wideArt.value = next;
+  } catch {
+    // Keep the existing backdrop when the provider is unavailable.
+  } finally {
+    pendingArt.delete(key);
+  }
+}
+
+export function resolveGameArtwork(
+  game: GameRecord | null | undefined,
+  slot: "card" | "hero" | "bubble" | "logo" | "banner" = "card",
+): string | undefined {
+  if (!game) return undefined;
+  if (slot === "hero") {
+    return api.toAssetUrl(wideArt.value.get(artKey(game))?.hero || game.heroPath || game.bannerPath);
+  }
+  if (slot === "bubble") {
+    return api.toAssetUrl(game.bubblePath || game.iconPath || game.boxArtPath || game.bannerPath);
+  }
+  if (slot === "logo") {
+    return api.toAssetUrl(game.logoPath);
+  }
+  if (slot === "banner") {
+    return api.toAssetUrl(game.bannerPath || wideArt.value.get(artKey(game))?.hero || game.heroPath || game.boxArtPath);
+  }
+  const hd = wideArt.value.get(artKey(game));
+  return api.toAssetUrl(hd?.card || game.boxArtPath || game.bannerPath || hd?.hero || game.heroPath || game.iconPath);
+}
+
+export function providerDisplayName(provider: GameProviderId): string {
+  const map: Record<GameProviderId, string> = {
+    steam: "Steam",
+    epic: "Epic Games",
+    xbox: "Xbox / Game Pass",
+    emulator: "Emulador",
+    ubisoft: "Ubisoft",
+    ea: "EA App",
+    gog: "GOG Galaxy",
+    riot: "Riot Games",
+    battlenet: "Battle.net",
+    itch: "itch.io",
+    manual: "PC Manual",
+    windows_app: "Windows App",
+  };
+  return map[provider] ?? provider;
+}

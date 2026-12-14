@@ -1,0 +1,730 @@
+use crate::models::MediaGalleryItem;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+use walkdir::WalkDir;
+
+const PHOTO_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "avif"];
+const CLIP_EXTS: &[&str] = &["mp4", "mkv", "webm", "mov", "m4v"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoEditParams {
+    pub crop_x: Option<u32>,
+    pub crop_y: Option<u32>,
+    pub crop_width: Option<u32>,
+    pub crop_height: Option<u32>,
+    /// Range `-100..=100` (`0` = unchanged)
+    pub brightness: i32,
+    /// Range `-100.0..=100.0` (`0.0` = unchanged)
+    pub contrast: f32,
+}
+
+/// The old private captures folder (still shown in the gallery).
+pub fn captures_dir(app_data_dir: &Path) -> PathBuf {
+    let dir = app_data_dir.join("captures");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// `Imagens\Friendo Screenshots` (or the folder chosen in Ajustes), one subfolder per game.
+pub fn friendo_screenshots_root(custom: &str) -> PathBuf {
+    let custom = custom.trim();
+    let dir = if !custom.is_empty() {
+        PathBuf::from(custom)
+    } else if let Some(pics) = dirs::picture_dir() {
+        pics.join("Friendo Screenshots")
+    } else {
+        crate::app_data_dir().join("Friendo Screenshots")
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// A folder name Windows accepts for a game title ("Halo: MCC" → "Halo MCC").
+pub fn game_folder_name(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { ' ' } else { c })
+        .collect();
+    let name = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = name.trim_end_matches(['.', ' ']).to_string();
+    if name.is_empty() {
+        "Friendo Launcher".into()
+    } else {
+        name.chars().take(80).collect()
+    }
+}
+
+/// `<root>\<game>`, created.
+pub fn game_captures_dir(root: &Path, game_title: Option<&str>) -> PathBuf {
+    let dir = root.join(game_folder_name(game_title.unwrap_or("")));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Copies captures made by other apps (Steam, Game Bar, NVIDIA) during a session into the
+/// game's Friendo Screenshots folder. The originals stay where they were. Returns the copies.
+pub fn copy_into_game_folder(root: &Path, game_title: &str, files: &[PathBuf]) -> Vec<PathBuf> {
+    let dir = game_captures_dir(root, Some(game_title));
+    let mut out = Vec::new();
+    for src in files {
+        if src.starts_with(root) {
+            out.push(src.clone());
+            continue;
+        }
+        let Some(name) = src.file_name() else { continue };
+        let mut dest = dir.join(name);
+        // Already copied (the clip watcher and the HUD can both see the same file).
+        let same_size = |a: &Path, b: &Path| {
+            matches!((std::fs::metadata(a), std::fs::metadata(b)), (Ok(x), Ok(y)) if x.len() == y.len())
+        };
+        if dest.exists() && same_size(src, &dest) {
+            out.push(dest);
+            continue;
+        }
+        if dest.exists() {
+            let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("captura");
+            let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("png");
+            let ts = chrono::Local::now().format("%H%M%S%3f");
+            dest = dir.join(format!("{stem}_{ts}.{ext}"));
+        }
+        if std::fs::copy(src, &dest).is_ok() {
+            out.push(dest);
+        }
+    }
+    out
+}
+
+/// Scans Friendo Launcher captures, Windows `Videos\Captures`, Steam `userdata\*\760\remote`,
+/// NVIDIA Captures, `Pictures\Screenshots`, and user-specified directories into a unified gallery.
+pub fn scan_media_gallery(app_data_dir: &Path, extra_dirs: &[PathBuf]) -> Vec<MediaGalleryItem> {
+    scan_media_gallery_with_root(app_data_dir, None, extra_dirs)
+}
+
+/// Same, with Friendo Screenshots first: one album per game folder.
+pub fn scan_media_gallery_with_root(
+    app_data_dir: &Path,
+    friendo_root: Option<&Path>,
+    extra_dirs: &[PathBuf],
+) -> Vec<MediaGalleryItem> {
+    let mut sources: Vec<(PathBuf, String, bool)> = Vec::new();
+    if let Some(root) = friendo_root {
+        // Walk the tree once. The first directory below the root names the game.
+        sources.push((root.to_path_buf(), "Friendo Screenshots".into(), false));
+    }
+    // With the captures folder (chosen in Ajustes, or Imagens\Friendo Screenshots), the
+    // gallery shows only what is there: every capture and replay is copied into it.
+    if friendo_root.is_none() {
+        sources.push((captures_dir(app_data_dir), "Friendo Captures".into(), false));
+
+        if let Some(video_dir) = dirs::video_dir() {
+            sources.push((video_dir.join("Captures"), "Windows Captures".into(), false));
+            sources.push((video_dir.join("NVIDIA"), "NVIDIA Captures".into(), false));
+            // GeForce Experience / NVIDIA App also saves game folders directly under Videos
+            if let Ok(rd) = std::fs::read_dir(&video_dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+                        if !name.eq_ignore_ascii_case("Captures") && !name.eq_ignore_ascii_case("NVIDIA") {
+                            sources.push((p, format!("NVIDIA — {name}"), false));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(pic_dir) = dirs::picture_dir() {
+            sources.push((pic_dir.join("Screenshots"), "Screenshots".into(), false));
+        }
+
+        // Steam userdata\*\760\remote
+        for steam_root in candidate_steam_roots() {
+            let userdata = steam_root.join("userdata");
+            if let Ok(users) = std::fs::read_dir(&userdata) {
+                for u in users.flatten() {
+                    let remote_dir = u.path().join("760").join("remote");
+                    if remote_dir.exists() {
+                        sources.push((remote_dir, "Steam Screenshots".into(), true));
+                    }
+                }
+            }
+        }
+
+        for extra in extra_dirs {
+            let label = extra
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Pasta Personalizada")
+                .to_string();
+            sources.push((extra.clone(), label, false));
+        }
+    }
+
+    let mut items: Vec<MediaGalleryItem> = Vec::new();
+    let mut seen_paths = std::collections::HashSet::<String>::new();
+
+    for (dir, label, is_steam) in sources {
+        if !dir.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(&dir).max_depth(5).into_iter().flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if is_steam
+                && path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.eq_ignore_ascii_case("thumbnails"))
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .unwrap_or_default();
+            let kind = if PHOTO_EXTS.contains(&ext.as_str()) {
+                "photo"
+            } else if CLIP_EXTS.contains(&ext.as_str()) {
+                "clip"
+            } else {
+                continue;
+            };
+
+            let canonical_key = path.to_string_lossy().to_lowercase();
+            if !seen_paths.insert(canonical_key) {
+                continue;
+            }
+
+            let game_id = if is_steam {
+                extract_steam_screenshot_appid(path).map(|id| format!("steam:{id}"))
+            } else {
+                None
+            };
+
+            let folder = friendo_root.and_then(|r|path.strip_prefix(r).ok())
+                .and_then(|p|p.parent()?.components().next())
+                .and_then(|part|part.as_os_str().to_str()).unwrap_or(&label);
+            if let Ok(item) = build_gallery_item(path, kind, folder, game_id) {
+                items.push(item);
+            }
+        }
+    }
+
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    items
+}
+
+/// Restrict preview requests to the configured capture tree, even through junctions.
+pub fn checked_capture(root: &Path, source: &Path) -> Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    if !matches!(source.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))) {
+        bail!("Use um arquivo local da galeria");
+    }
+    let file = source.canonicalize()?;
+    let ext = file.extension().and_then(|e|e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if !file.starts_with(root.canonicalize()?) || !file.is_file()
+        || !(PHOTO_EXTS.contains(&ext.as_str()) || CLIP_EXTS.contains(&ext.as_str())) {
+        bail!("Arquivo fora da galeria ou não suportado");
+    }
+    Ok(file)
+}
+
+/// Steam install folders (for the `userdata` screenshot folders).
+pub fn steam_roots() -> Vec<PathBuf> {
+    candidate_steam_roots()
+}
+
+fn candidate_steam_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(p) = read_steam_path_reg() {
+        roots.push(p);
+    }
+    let default_root = PathBuf::from(r"C:\Program Files (x86)\Steam");
+    if !roots.contains(&default_root) && default_root.exists() {
+        roots.push(default_root);
+    }
+    roots
+}
+
+#[cfg(windows)]
+fn read_steam_path_reg() -> Option<PathBuf> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+        REG_VALUE_TYPE,
+    };
+
+    let subkey: Vec<u16> = r"Software\Valve\Steam"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let val_name: Vec<u16> = "SteamPath"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    } != ERROR_SUCCESS
+    {
+        return None;
+    }
+    let mut size: u32 = 0;
+    let mut ty = REG_VALUE_TYPE::default();
+    if unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(val_name.as_ptr()),
+            None,
+            Some(&mut ty),
+            None,
+            Some(&mut size),
+        )
+    } != ERROR_SUCCESS
+        || size == 0
+    {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize / 2) + 1];
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(val_name.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut size),
+        )
+    } == ERROR_SUCCESS;
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if !ok {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..len]);
+    Some(PathBuf::from(s.trim()))
+}
+
+#[cfg(not(windows))]
+fn read_steam_path_reg() -> Option<PathBuf> {
+    None
+}
+
+fn extract_steam_screenshot_appid(path: &Path) -> Option<String> {
+    let components: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect();
+    for i in 0..components.len() {
+        if components[i].eq_ignore_ascii_case("remote") {
+            if let Some(appid) = components.get(i + 1) {
+                if appid.chars().all(|c| c.is_ascii_digit()) {
+                    return Some(appid.clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn build_gallery_item(
+    path: &Path,
+    kind: &str,
+    folder_label: &str,
+    game_id: Option<String>,
+) -> Result<MediaGalleryItem> {
+    let meta = std::fs::metadata(path)?;
+    let size_bytes = meta.len();
+    let created_at = meta
+        .modified()
+        .or_else(|_| meta.created())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+
+    let title = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Captura")
+        .to_string();
+    let file_path = path.to_string_lossy().to_string();
+    let id = format!(
+        "media_{}",
+        crc32fast::hash(file_path.to_lowercase().as_bytes())
+    );
+
+    Ok(MediaGalleryItem {
+        id,
+        kind: kind.to_string(),
+        title,
+        file_path,
+        folder_label: folder_label.to_string(),
+        game_id,
+        favorite: false,
+        created_at,
+        size_bytes,
+    })
+}
+
+/// HDR10 AVIF on compatible outputs, lossless PNG otherwise.
+pub fn capture_screenshot(
+    friendo_root: &Path,
+    game_id: Option<&str>,
+    game_title: Option<&str>,
+) -> Result<MediaGalleryItem> {
+    let dir = game_captures_dir(friendo_root, game_title);
+    let ts = chrono::Local::now().format("%Y-%m-%d %H-%M-%S");
+    let mut out_path = dir.join(format!("{} {ts}.png", game_folder_name(game_title.unwrap_or(""))));
+    if out_path.exists() || out_path.with_extension("avif").exists() {
+        let ms = chrono::Local::now().format("%3f");
+        out_path = dir.join(format!("{} {ts}-{ms}.png", game_folder_name(game_title.unwrap_or(""))));
+    }
+
+    let hdr_path = out_path.with_extension("avif");
+    if super::hdr::try_capture_avif(&hdr_path) {
+        out_path = hdr_path;
+    } else {
+        capture_primary_screen_to_png(&out_path)?;
+    }
+    let label = game_folder_name(game_title.unwrap_or(""));
+    build_gallery_item(&out_path, "photo", &label, game_id.map(|s| s.to_string()))
+}
+
+#[cfg(windows)]
+fn capture_primary_screen_to_png(out_path: &Path) -> Result<()> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        HGDIOBJ, RGBQUAD, SRCCOPY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+
+    unsafe {
+        let width = GetSystemMetrics(SM_CXSCREEN);
+        let height = GetSystemMetrics(SM_CYSCREEN);
+        if width <= 0 || height <= 0 {
+            bail!("dimensões de tela inválidas ({width}x{height})");
+        }
+
+        let screen_dc = GetDC(HWND::default());
+        if screen_dc.is_invalid() {
+            bail!("GetDC retornou HDC inválido");
+        }
+
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_invalid() {
+            let _ = ReleaseDC(HWND::default(), screen_dc);
+            bail!("CreateCompatibleDC falhou");
+        }
+
+        let bitmap = CreateCompatibleBitmap(screen_dc, width, height);
+        if bitmap.is_invalid() {
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(HWND::default(), screen_dc);
+            bail!("CreateCompatibleBitmap falhou");
+        }
+
+        let old_obj = SelectObject(mem_dc, HGDIOBJ(bitmap.0));
+        let blit_res = BitBlt(mem_dc, 0, 0, width, height, screen_dc, 0, 0, SRCCOPY);
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height, // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                biSizeImage: 0,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            },
+            bmiColors: [RGBQUAD::default()],
+        };
+
+        let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+        let lines = if blit_res.is_ok() {
+            GetDIBits(
+                mem_dc,
+                bitmap,
+                0,
+                height as u32,
+                Some(bgra.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(HWND::default(), screen_dc);
+
+        blit_res.map_err(|e| anyhow::anyhow!("BitBlt falhou: {e}"))?;
+        if lines == 0 {
+            bail!("GetDIBits não retornou linhas da captura");
+        }
+
+        // Convert BGRA -> opaque RGBA
+        for px in bgra.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+
+        let img = image::RgbaImage::from_raw(width as u32, height as u32, bgra)
+            .context("falha ao montar buffer RGBA da captura")?;
+        img.save(out_path).context("falha ao salvar screenshot PNG")?;
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn capture_primary_screen_to_png(_out_path: &Path) -> Result<()> {
+    bail!("captura GDI disponível apenas no Windows");
+}
+
+/// Captures a real MP4 clip using `ffmpeg` (`gdigrab` + `h264_nvenc` with automatic `libx264` fallback).
+pub async fn save_instant_replay(
+    app_data_dir: &Path,
+    duration_sec: u32,
+    game_id: Option<&str>,
+) -> Result<MediaGalleryItem> {
+    let secs = duration_sec.clamp(3, 120);
+    let dir = captures_dir(app_data_dir);
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let out_path = dir.join(format!("clip_{ts}_{secs}s.mp4"));
+    let out_str = out_path.to_string_lossy().to_string();
+    let secs_str = secs.to_string();
+
+    // Try hardware NVENC first
+    let nvenc_ok = run_ffmpeg_capture(
+        &[
+            "-y",
+            "-f",
+            "gdigrab",
+            "-framerate",
+            "30",
+            "-t",
+            &secs_str,
+            "-i",
+            "desktop",
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-pix_fmt",
+            "yuv420p",
+            &out_str,
+        ],
+        secs + 20,
+    )
+    .await;
+
+    if !nvenc_ok {
+        // Software libx264 fallback
+        let x264_ok = run_ffmpeg_capture(
+            &[
+                "-y",
+                "-f",
+                "gdigrab",
+                "-framerate",
+                "30",
+                "-t",
+                &secs_str,
+                "-i",
+                "desktop",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-pix_fmt",
+                "yuv420p",
+                &out_str,
+            ],
+            secs + 30,
+        )
+        .await;
+        if !x264_ok || !out_path.exists() {
+            bail!("ffmpeg falhou ao gravar clipe (verifique se ffmpeg está no PATH)");
+        }
+    }
+
+    build_gallery_item(
+        &out_path,
+        "clip",
+        "Friendo Captures",
+        game_id.map(|s| s.to_string()),
+    )
+}
+
+async fn run_ffmpeg_capture(args: &[&str], timeout_secs: u32) -> bool {
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs as u64),
+        cmd.output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out.status.success(),
+        _ => false,
+    }
+}
+
+/// Non-destructive photo editor: crops and adjusts brightness/contrast via `image` crate
+/// and writes a NEW edited PNG copy without ever mutating the original image.
+pub fn edit_photo_copy(
+    source_path: &Path,
+    output_dir: &Path,
+    params: &PhotoEditParams,
+) -> Result<MediaGalleryItem> {
+    std::fs::create_dir_all(output_dir)?;
+    let mut img = image::open(source_path)
+        .with_context(|| format!("não foi possível abrir imagem {}", source_path.display()))?;
+
+    let (orig_w, orig_h) = (img.width(), img.height());
+    if let (Some(cw), Some(ch)) = (params.crop_width, params.crop_height) {
+        if cw > 0 && ch > 0 && orig_w > 0 && orig_h > 0 {
+            let cx = params.crop_x.unwrap_or(0).min(orig_w.saturating_sub(1));
+            let cy = params.crop_y.unwrap_or(0).min(orig_h.saturating_sub(1));
+            let clamped_w = cw.min(orig_w - cx).max(1);
+            let clamped_h = ch.min(orig_h - cy).max(1);
+            img = img.crop_imm(cx, cy, clamped_w, clamped_h);
+        }
+    }
+
+    if params.brightness != 0 {
+        img = img.brighten(params.brightness.clamp(-100, 100));
+    }
+    if params.contrast.abs() > f32::EPSILON {
+        img = img.adjust_contrast(params.contrast.clamp(-100.0, 100.0));
+    }
+
+    let stem = source_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("foto");
+    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
+    let out_path = output_dir.join(format!("{stem}_edit_{ts}.png"));
+    img.save(&out_path)
+        .context("falha ao salvar cópia editada da foto")?;
+
+    build_gallery_item(&out_path, "photo", "Friendo Captures", None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_destructive_photo_editor_crops_and_preserves_original() {
+        let tmp = std::env::temp_dir().join(format!("friendo_photo_edit_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let src = tmp.join("sample.png");
+        let img = image::RgbaImage::from_pixel(64, 48, image::Rgba([80, 120, 160, 255]));
+        img.save(&src).unwrap();
+
+        let edited = edit_photo_copy(
+            &src,
+            &tmp,
+            &PhotoEditParams {
+                crop_x: Some(10),
+                crop_y: Some(8),
+                crop_width: Some(32),
+                crop_height: Some(24),
+                brightness: 15,
+                contrast: 10.0,
+            },
+        )
+        .unwrap();
+
+        let out_path = PathBuf::from(&edited.file_path);
+        assert_ne!(out_path, src);
+        assert!(src.exists());
+        assert!(out_path.exists());
+
+        let reloaded = image::open(&out_path).unwrap();
+        assert_eq!(reloaded.width(), 32);
+        assert_eq!(reloaded.height(), 24);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn steam_screenshot_appid_extraction() {
+        let p = Path::new(r"C:\Program Files (x86)\Steam\userdata\28407232\760\remote\730\screenshots\20261202_1.jpg");
+        assert_eq!(extract_steam_screenshot_appid(p).as_deref(), Some("730"));
+    }
+}
+
+#[cfg(test)]
+mod friendo_screenshots_tests {
+    use super::*;
+
+    #[test]
+    fn game_titles_become_valid_folder_names() {
+        assert_eq!(game_folder_name("Halo: The Master Chief Collection"), "Halo The Master Chief Collection");
+        assert_eq!(game_folder_name("Who? / What*"), "Who What");
+        assert_eq!(game_folder_name("   "), "Friendo Launcher");
+        assert_eq!(game_folder_name("Game..."), "Game");
+    }
+
+    #[test]
+    fn session_captures_are_copied_into_the_game_folder() {
+        let base = std::env::temp_dir().join(format!("friendo_shots_{}", uuid::Uuid::new_v4()));
+        let root = base.join("Friendo Screenshots");
+        let elsewhere = base.join("Steam");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let shot = elsewhere.join("20261207_1.jpg");
+        std::fs::write(&shot, b"jpg").unwrap();
+        let copies = copy_into_game_folder(&root, "Species: Unknown", &[shot.clone()]);
+        assert_eq!(copies, vec![root.join("Species Unknown").join("20261207_1.jpg")]);
+        assert!(shot.exists(), "the original stays where Steam put it");
+        // The same file again (the clip watcher and the HUD both see it) is not copied twice.
+        let again = copy_into_game_folder(&root, "Species: Unknown", &[shot.clone()]);
+        assert_eq!(again, copies);
+        // Another file with the same name does not overwrite the first.
+        let other_dir = base.join("Outro");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let other = other_dir.join("20261207_1.jpg");
+        std::fs::write(&other, b"outra imagem").unwrap();
+        let third = copy_into_game_folder(&root, "Species: Unknown", &[other]);
+        assert_ne!(third[0], copies[0]);
+        assert!(third[0].exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+}

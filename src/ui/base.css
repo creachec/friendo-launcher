@@ -1,0 +1,1090 @@
+/* ==========================================================================
+   Friendo Launcher — 10-foot UI base (ADR-0004 / ADR-0005)
+   Designed on a 1920×1080 canvas: 1rem = 16 px at 1080p, 10.7 px at 720p,
+   32 px at 4K. Every size below is in rem, so the whole UI scales with the TV.
+   Theme values arrive as CSS variables and data-* attributes on <html>
+   (src/theme/manifest.ts).
+   ========================================================================== */
+
+@font-face {
+  font-family: "Sora";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("/fonts/sora-variable.ttf") format("truetype");
+}
+
+html {
+  font-size: min(calc(100vh / 67.5), calc(100vw / 120));
+  --pad-x: calc(var(--safe, 5) * 1vw);
+  --pad-y: calc(var(--safe, 5) * 1vh);
+  --hints-band: 3rem;
+  --tile-w: 13rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.45, 0.5, 1);
+  --dur: 220ms;
+  --focus-scale: 1.08;
+}
+html[data-tiles="portrait"] {
+  --tile-w: 11.5rem;
+}
+html[data-tiles="landscape"] {
+  --tile-w: 20rem;
+}
+html[data-motion="fade"] {
+  --ease-spring: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur: 280ms;
+  --focus-scale: 1.06;
+}
+html[data-motion="none"] *,
+html[data-motion="none"] *::before,
+html[data-motion="none"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+
+html,
+body,
+#app {
+  background: var(--bg, #0a0b0e);
+}
+
+/* The cursor disappears while a controller is in use. */
+html[data-input="gamepad"],
+html[data-input="gamepad"] * {
+  cursor: none !important;
+}
+
+.tv {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 1.5rem;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  color-scheme: light dark;
+}
+/* Zero specificity, so component classes (.btn, .menu-row, .chip...) win.
+   Screens not migrated yet keep their own button styles. */
+:where(.tv) button:not(:where(.legacy-host *)) {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: inherit;
+  cursor: pointer;
+}
+.tv [data-focus-id] {
+  outline: none;
+}
+.tv ::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Typography (minimums at 1080p: 20 / 24 / 32 / 40 / 64–88 px) ---------- */
+.t-hero {
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-style: var(--display-style);
+  font-size: 4.75rem;
+  line-height: 1.02;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+.t-section {
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: 2.5rem;
+  line-height: 1.1;
+  margin: 0;
+}
+.t-title {
+  font-size: 2rem;
+  font-weight: 650;
+  line-height: 1.15;
+  margin: 0;
+}
+.t-body {
+  font-size: 1.5rem;
+}
+.t-caption {
+  font-size: 1.25rem;
+  color: var(--text-dim);
+}
+.t-label {
+  font-family: var(--font-label);
+  text-transform: var(--label-case);
+  letter-spacing: var(--label-tracking);
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: var(--text-dim);
+}
+html[data-theme="palco"] .t-label {
+  font-size: 1.4rem;
+}
+.t-accent {
+  color: var(--accent);
+}
+.t-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Backgrounds ---------- */
+.bg-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* Cristal: diagonal light streaks + slow glass bubbles (CSS only, GPU transforms). */
+.bg-streaks {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(110% 80% at 8% -5%, color-mix(in srgb, var(--art-b) 85%, white) 0%, transparent 58%),
+    radial-gradient(90% 70% at 100% 105%, color-mix(in srgb, var(--art-a) 55%, white) 0%, transparent 62%),
+    linear-gradient(165deg, var(--bg) 0%, var(--bg-deep) 100%);
+}
+.bg-streaks .rays {
+  position: absolute;
+  inset: -40%;
+  transform: rotate(-22deg);
+}
+.bg-streaks .ray {
+  position: absolute;
+  left: 0;
+  width: 70%;
+  height: 7rem;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.7) 45%, rgba(255, 255, 255, 0) 100%);
+  filter: blur(1.25rem);
+  opacity: 0.75;
+  animation: ray-drift 26s linear infinite;
+  will-change: transform;
+}
+.bg-streaks .ray:nth-child(1) {
+  top: 38%;
+  animation-duration: 30s;
+}
+.bg-streaks .ray:nth-child(2) {
+  top: 47%;
+  height: 3rem;
+  animation-duration: 22s;
+  animation-delay: -9s;
+  opacity: 0.55;
+}
+.bg-streaks .ray:nth-child(3) {
+  top: 58%;
+  height: 11rem;
+  animation-duration: 38s;
+  animation-delay: -20s;
+  opacity: 0.45;
+}
+.bg-streaks .ray:nth-child(4) {
+  top: 66%;
+  height: 2rem;
+  animation-duration: 18s;
+  animation-delay: -4s;
+}
+@keyframes ray-drift {
+  from {
+    transform: translateX(-60%);
+  }
+  to {
+    transform: translateX(160%);
+  }
+}
+.bg-streaks .bubble {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 28%, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.18) 42%, transparent 70%);
+  box-shadow: inset 0 0 1.5rem rgba(255, 255, 255, 0.6);
+  opacity: 0.55;
+  animation: bubble-float 24s ease-in-out infinite alternate;
+  will-change: transform;
+}
+@keyframes bubble-float {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(3rem, -4rem, 0);
+  }
+}
+
+/* Palco: crisp hero art of the focused game under a theatre-dark scrim. */
+.bg-hero {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center 30%;
+  animation: hero-in 700ms var(--ease-out) both;
+}
+@keyframes hero-in {
+  from {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.bg-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(10, 11, 14, 0.94) 0%, rgba(10, 11, 14, 0.7) 38%, rgba(10, 11, 14, 0.2) 75%, rgba(10, 11, 14, 0.35) 100%),
+    linear-gradient(0deg, var(--bg) 0%, rgba(10, 11, 14, 0.55) 42%, transparent 70%);
+}
+
+/* ---------- Router screens ---------- */
+.screen {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+.screen[data-vis="hidden"] {
+  visibility: hidden;
+}
+.screen[data-vis="behind"] {
+  pointer-events: none;
+}
+.screen[data-vis="active"].screen-enter {
+  animation: screen-in var(--dur) var(--ease-out) both;
+}
+@keyframes screen-in {
+  from {
+    opacity: 0;
+    transform: translateY(1rem) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.screen-overlay {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--bg-deep) 55%, transparent);
+  backdrop-filter: blur(0.5rem);
+}
+
+/* ---------- Surfaces ---------- */
+.glass {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow);
+}
+html[data-surface="glass"] .glass {
+  backdrop-filter: blur(var(--blur)) saturate(1.5);
+}
+.panel-strong {
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow);
+}
+html[data-surface="glass"] .panel-strong {
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
+}
+
+/* ---------- Focus (one element, visible from 3 m) ---------- */
+.fx-ring[data-focused] {
+  box-shadow:
+    0 0 0 0.25rem var(--bg),
+    0 0 0 0.5rem var(--focus),
+    0 1rem 2.5rem var(--glow);
+}
+html[data-focus-style="glow"] .fx-ring[data-focused] {
+  box-shadow:
+    0 0 0 0.25rem var(--focus),
+    0 0 2.5rem 0.25rem var(--glow);
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 4rem;
+  padding: 0 2rem;
+  border-radius: var(--r-pill);
+  font-size: 1.5rem;
+  font-weight: 650;
+  white-space: nowrap;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  transition:
+    transform var(--dur) var(--ease-spring),
+    box-shadow var(--dur) var(--ease-out),
+    background var(--dur);
+}
+.btn svg {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+.btn[data-focused] {
+  transform: scale(1.05);
+  box-shadow:
+    0 0 0 0.25rem var(--bg),
+    0 0 0 0.5rem var(--focus),
+    0 0.75rem 2rem var(--glow);
+}
+html[data-focus-style="glow"] .btn[data-focused] {
+  box-shadow:
+    0 0 0 0.25rem var(--focus),
+    0 0 2rem 0.25rem var(--glow);
+}
+.btn[data-disabled] {
+  opacity: 0.45;
+}
+
+/* ---------- Chips (filters) ---------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 3.25rem;
+  padding: 0 1.5rem;
+  border-radius: var(--r-pill);
+  font-size: 1.25rem;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  transition:
+    transform var(--dur) var(--ease-spring),
+    box-shadow var(--dur);
+}
+.chip[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+.chip[data-focused] {
+  transform: scale(1.06);
+  box-shadow:
+    0 0 0 0.1875rem var(--bg),
+    0 0 0 0.4375rem var(--focus);
+}
+.chip .count {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Game tiles ---------- */
+.tile {
+  position: relative;
+  flex: none;
+  width: var(--tile-w);
+  aspect-ratio: var(--tile-ratio);
+  border-radius: var(--r-tile);
+  transition: transform var(--dur) var(--ease-spring);
+}
+.tile-art {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: var(--surface-strong);
+  box-shadow: 0 0.75rem 1.75rem rgba(0, 0, 0, 0.18);
+  transition: box-shadow var(--dur) var(--ease-out);
+}
+html[data-mode="dark"] .tile-art {
+  box-shadow: 0 0.75rem 2rem rgba(0, 0, 0, 0.5);
+}
+.tile-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.tile-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  text-align: center;
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: 1.6rem;
+  line-height: 1.1;
+  color: var(--text);
+  background:
+    radial-gradient(120% 90% at 20% 0%, var(--accent-soft), transparent 70%),
+    linear-gradient(160deg, var(--surface-strong), var(--bg-deep));
+}
+.tile-badges {
+  max-width:calc(100% - 1.5rem);
+  flex-wrap:wrap;
+  justify-content:flex-end;
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: flex;
+  gap: 0.375rem;
+}
+.tile-badge {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  background: var(--surface-strong);
+  color: var(--accent);
+}
+.tile-badge svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.tile-title {
+  position: absolute;
+  left: -0.5rem;
+  right: -0.5rem;
+  top: calc(100% + 0.875rem);
+  font-size: 1.375rem;
+  font-weight: 650;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transform: translateY(-0.25rem);
+  transition:
+    opacity var(--dur),
+    transform var(--dur) var(--ease-out);
+}
+html[data-theme="palco"] .tile-title {
+  text-align: left;
+  left: 0;
+}
+.tile[data-focused] {
+  transform: scale(var(--focus-scale));
+  z-index: 2;
+}
+.tile[data-focused] .tile-title {
+  opacity: 1;
+  transform: none;
+}
+.tile[data-focused] .tile-art {
+  box-shadow:
+    0 0 0 0.25rem var(--bg),
+    0 0 0 0.5rem var(--focus),
+    0 1.5rem 3rem var(--glow);
+}
+html[data-focus-style="glow"] .tile[data-focused] .tile-art {
+  box-shadow:
+    0 0 0 0.25rem var(--focus),
+    0 0 3rem 0.5rem var(--glow);
+}
+
+/* ---------- Shelves (horizontal rows) ---------- */
+.shelf {
+  display: flex;
+  flex-direction: column;
+}
+.shelf-head {
+  display: flex;
+  align-items: baseline;
+  gap: 1.25rem;
+  padding: 0 var(--pad-x);
+}
+.shelf-title {
+  font-family: var(--font-display);
+  font-weight: var(--display-weight);
+  font-size: 2rem;
+  margin: 0;
+}
+html[data-theme="palco"] .shelf-title {
+  font-family: var(--font-label);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-size: 1.6rem;
+  color: var(--text-dim);
+}
+.shelf-row {
+  display: flex;
+  gap: 1.75rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2.1rem var(--pad-x) 4.25rem;
+  scrollbar-width: none;
+}
+.shelf-empty {
+  padding: 1.5rem var(--pad-x) 2.5rem;
+  color: var(--text-dim);
+  font-size: 1.375rem;
+}
+
+/* ---------- Grid ---------- */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, var(--tile-w));
+  justify-content: space-between;
+  column-gap: 1.75rem;
+  row-gap: 4.25rem;
+  padding: 1.5rem var(--pad-x) 6rem;
+}
+
+/* ---------- Glyphs & hint bar ---------- */
+.glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  font-family: "Segoe UI", sans-serif;
+  font-size: 1.05rem;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--glyph-fg, var(--text));
+  background: var(--glyph-bg, var(--surface-strong));
+  border: 0.125rem solid var(--glyph-border, var(--border));
+}
+.glyph[data-shape="face"] {
+  width: 2.25rem;
+  padding: 0;
+}
+.glyph[data-shape="key"] {
+  border-radius: 0.5rem;
+  font-size: 0.95rem;
+  min-width: 2.75rem;
+}
+.hints {
+  position: fixed;
+  right: var(--pad-x);
+  bottom: var(--pad-y);
+  height: var(--hints-band);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 1.75rem;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.25rem 0.5rem;
+  margin: 0 -0.5rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  pointer-events: auto;
+  cursor: pointer;
+}
+html[data-input="pointer"] .hint:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+/* ---------- Top bar ---------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  padding: var(--pad-y) var(--pad-x) 0.75rem;
+}
+.topbar-spacer {
+  flex: 1;
+}
+.topbar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-height: 4rem;
+  padding: 0.375rem 1.25rem 0.375rem 0.375rem;
+  border-radius: var(--r-pill);
+  transition:
+    transform var(--dur) var(--ease-spring),
+    box-shadow var(--dur);
+}
+.topbar-item.icon-only {
+  padding: 0.375rem 1rem;
+}
+.topbar-item svg {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.topbar-item[data-focused] {
+  transform: scale(1.05);
+  background: var(--surface-strong);
+  box-shadow: 0 0 0 0.25rem var(--focus);
+}
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 800;
+  font-size: 1.5rem;
+  overflow: hidden;
+}
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.clock {
+  font-size: 2rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+html[data-theme="palco"] .clock {
+  font-family: var(--font-label);
+  font-size: 2.25rem;
+  letter-spacing: 0.06em;
+}
+.badge-count {
+  min-width: 1.75rem;
+  height: 1.75rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 1rem;
+  font-weight: 800;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* ---------- Dock ---------- */
+.dock-row {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 1.25rem;
+  /* The hint bar owns the last band of the screen; the dock sits above it. */
+  padding: 0 var(--pad-x) calc(var(--pad-y) + var(--hints-band));
+}
+.dock {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem 0.5rem;
+}
+html[data-theme="cristal"] .dock {
+  border-radius: var(--r-pill);
+}
+.dock-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+  width: 6.75rem;
+  transition: transform var(--dur) var(--ease-spring);
+}
+.dock-bubble {
+  display: grid;
+  place-items: center;
+  width: 4.25rem;
+  height: 4.25rem;
+  border-radius: 50%;
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  transition:
+    background var(--dur),
+    box-shadow var(--dur);
+}
+.dock-bubble svg {
+  width: 2.25rem;
+  height: 2.25rem;
+}
+.dock-label {
+  font-size: 1.25rem;
+  font-weight: 650;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--dur);
+}
+.dock-item[aria-current="page"] .dock-bubble {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+.dock-item[aria-current="page"] .dock-label,
+.dock-item[data-focused] .dock-label {
+  opacity: 1;
+}
+.dock-item[data-focused] {
+  transform: translateY(-0.375rem) scale(1.1);
+}
+.dock-item[data-focused] .dock-bubble {
+  box-shadow:
+    0 0 0 0.1875rem var(--bg),
+    0 0 0 0.4375rem var(--focus),
+    0 0.75rem 2rem var(--glow);
+}
+/* Palco: a flat stage bar with thin line icons and an underline. */
+html[data-theme="palco"] .dock {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  padding-top: 1rem;
+}
+html[data-theme="palco"] .dock-bubble {
+  background: none;
+  border: 0;
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 0.75rem;
+}
+html[data-theme="palco"] .dock-label {
+  font-family: var(--font-label);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+html[data-theme="palco"] .dock-item[aria-current="page"] .dock-bubble {
+  background: none;
+  color: var(--accent);
+}
+html[data-theme="palco"] .dock-item[aria-current="page"] .dock-label {
+  color: var(--accent);
+}
+html[data-theme="palco"] .dock-item[data-focused] .dock-bubble {
+  box-shadow: 0 0 2rem 0.25rem var(--glow);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--focus);
+}
+.dock-shoulder {
+  opacity: 0.85;
+}
+
+/* ---------- Home ---------- */
+.home {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+.home-content {
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  padding-top: 0.5rem;
+  /* Rows fade into the dock instead of being cut by it. */
+  -webkit-mask-image: linear-gradient(180deg, black calc(100% - 2rem), transparent);
+  mask-image: linear-gradient(180deg, black calc(100% - 2rem), transparent);
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+  padding: 1rem var(--pad-x) 0.5rem;
+}
+
+/* "Continuar jogando" hero */
+.hero {
+  position: relative;
+  margin: 0.5rem var(--pad-x) 2rem;
+  min-height: 21rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  overflow: hidden;
+}
+.hero-text {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.875rem;
+  padding: 2.5rem 3rem;
+}
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+  font-size: 1.375rem;
+  color: var(--text-dim);
+}
+.hero-actions {
+  display: flex;
+  gap: 1.25rem;
+  margin-top: 0.75rem;
+}
+.hero-art {
+  position: absolute;
+  inset: 0 0 0 38%;
+  background-size: cover;
+  background-position: center;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, black 30%);
+  mask-image: linear-gradient(90deg, transparent 0%, black 30%);
+}
+.hero-logo {
+  max-width: 28rem;
+  max-height: 8rem;
+  object-fit: contain;
+  object-position: left center;
+}
+html[data-theme="palco"] .hero {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  min-height: 18rem;
+  margin-bottom: 0.5rem;
+  /* No card around the text here, so the focus ring must not be clipped. */
+  overflow: visible;
+}
+html[data-theme="palco"] .hero-art {
+  display: none;
+}
+html[data-theme="palco"] .hero-text {
+  padding: 1.5rem 0;
+}
+html[data-theme="palco"] .hero .t-hero {
+  font-size: 5.5rem;
+}
+
+/* ---------- Menus & dialogs (START, X, confirmations) ---------- */
+.sheet {
+  position: absolute;
+  top: var(--pad-y);
+  bottom: var(--pad-y);
+  right: var(--pad-x);
+  width: 38rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  /* The hint bar sits over the bottom of the sheet. */
+  padding: 2rem 1.5rem calc(var(--hints-band) + 1rem);
+  overflow-y: auto;
+  scrollbar-width: none;
+  animation: sheet-in var(--dur) var(--ease-out) both;
+}
+@keyframes sheet-in {
+  from {
+    opacity: 0;
+    transform: translateX(2rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.dialog {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 46rem;
+  max-width: calc(100vw - 2 * var(--pad-x));
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 2.5rem;
+  animation: dialog-in var(--dur) var(--ease-out) both;
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -46%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+}
+.menu-title {
+  padding: 0 1rem 1rem;
+}
+.menu-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  min-height: 4rem;
+  padding: 0 1.25rem;
+  border-radius: calc(var(--r-panel) * 0.6);
+  font-size: 1.5rem;
+  font-weight: 600;
+  transition:
+    background var(--dur),
+    transform var(--dur) var(--ease-spring);
+}
+.menu-row svg {
+  width: 2rem;
+  height: 2rem;
+  flex: none;
+  color: var(--text-dim);
+}
+.menu-row-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 30%;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+.menu-row-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.menu-row .value {
+  margin-left: auto;
+  font-size: 1.25rem;
+  color: var(--text-dim);
+}
+.menu-row[data-focused] {
+  background: var(--accent);
+  color: var(--accent-text);
+  transform: scale(1.02);
+}
+.menu-row[data-focused] svg,
+.menu-row[data-focused] .value {
+  color: var(--accent-text);
+}
+.menu-row.danger svg {
+  color: var(--accent);
+}
+.menu-sep {
+  height: 1px;
+  margin: 0.5rem 1rem;
+  background: var(--border);
+}
+
+/* ---------- Toasts ---------- */
+.toasts {
+  position: fixed;
+  top: var(--pad-y);
+  right: var(--pad-x);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  width: 34rem;
+  pointer-events: none;
+}
+.toast {
+  display: flex;
+  gap: 1.25rem;
+  align-items: flex-start;
+  padding: 1.25rem 1.5rem;
+  animation: sheet-in var(--dur) var(--ease-out) both;
+}
+.toast svg {
+  width: 2.25rem;
+  height: 2.25rem;
+  flex: none;
+  color: var(--accent);
+}
+.toast-title {
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+.toast-body {
+  font-size: 1.25rem;
+  color: var(--text-dim);
+}
+
+/* ---------- Empty / placeholder screens ---------- */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.25rem;
+  max-width: 56rem;
+  margin: 3rem var(--pad-x);
+  padding: 3rem;
+}
+.empty svg.big {
+  width: 4.5rem;
+  height: 4.5rem;
+  color: var(--accent);
+}
+
+/* ---------- Standby (a game is running) ---------- */
+.standby {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.standby-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.25rem;
+  padding: 3rem 4rem;
+  text-align: center;
+  max-width: 64rem;
+}
+
+/* ---------- Idle clock (screensaver) ---------- */
+.idle-clock {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: blur(1.5rem);
+  cursor: pointer;
+  animation: idle-in 600ms ease both;
+}
+@keyframes idle-in {
+  from {
+    opacity: 0;
+  }
+}
+.idle-clock-time {
+  font-family: var(--font-display);
+  font-size: 9rem;
+  line-height: 1;
+  color: var(--text);
+}
+.idle-clock-date {
+  color: var(--text-dim);
+  text-transform: capitalize;
+}
+
+/* ---------- Legacy screens (not migrated yet, Onda 1) ---------- */
+.legacy-host {
+  position: absolute;
+  inset: 0;
+  font-size: 16px;
+}
+.legacy-host [data-focused] {
+  outline: 0.25rem solid var(--focus) !important;
+  outline-offset: 0.2rem;
+  border-radius: 0.5rem;
+}

@@ -1,0 +1,94 @@
+[package]
+name = "friendo-launcher"
+version = "1.0.0"
+description = "Friendo Launcher — Console-grade Windows game, emulator, media & social launcher"
+authors = ["Binho (@creachec)"]
+license = "MIT"
+repository = "https://github.com/creachec/friendo-launcher"
+edition = "2021"
+
+[lib]
+name = "friendo_launcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri-plugin-shell = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+async-trait = "0.1"
+anyhow = "1"
+thiserror = "2"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+tracing = "0.1"
+
+rusqlite = { version = "0.32", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+keyvalues-parser = "0.2"
+roxmltree = "0.20"
+zip = "2"
+walkdir = "2"
+regex = "1"
+base64 = "0.22"
+sha2 = "0.10"
+md-5 = "0.10"
+crc32fast = "1.4"
+lofty = "0.22"
+sysinfo = "0.33"
+discord-rich-presence = "0.2"
+gilrs = "0.11"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+
+[target.'cfg(windows)'.dependencies]
+# Same versions Tauri/wry already build: the WebView2 microphone permission handler.
+half = "2.7"
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_Security_Cryptography",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_XboxController",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = "thin"
+opt-level = "s"
+strip = true

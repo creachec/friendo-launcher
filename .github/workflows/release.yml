@@ -1,0 +1,202 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (ex.: v1.0.0). Deixe vazio para usar v<version> do package.json."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release-windows:
+    name: Build, Sign, Attest & Publish (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve version and release tag
+        id: meta
+        shell: pwsh
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $version = $pkg.version
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ inputs.tag }}".Trim() -ne "") {
+            "${{ inputs.tag }}".Trim()
+          } elseif ("${{ github.ref_type }}" -eq "tag") {
+            "${{ github.ref_name }}"
+          } else {
+            "v$version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building Friendo Launcher $version ($tag)"
+
+      - name: Run verification suite
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1
+
+      - name: Build signed Windows NSIS installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "Secret TAURI_SIGNING_PRIVATE_KEY não configurada no repositório."
+          }
+          pnpm tauri build --bundles nsis
+
+      - name: Package installer, ZIP, checksums and updater manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $repo = "${{ github.repository }}"
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $outDir = "release-assets"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $exe = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Instalador NSIS não encontrado em $nsisDir" }
+          $sigPath = "$($exe.FullName).sig"
+          if (-not (Test-Path $sigPath)) { throw "Assinatura do updater (.sig) não encontrada em $sigPath" }
+
+          $exeName = "Friendo-Launcher_${version}_x64-setup.exe"
+          $sigName = "${exeName}.sig"
+          $zipName = "Friendo-Launcher_${version}_x64-setup.zip"
+
+          $dstExe = Join-Path $outDir $exeName
+          $dstSig = Join-Path $outDir $sigName
+          $dstZip = Join-Path $outDir $zipName
+
+          Copy-Item $exe.FullName $dstExe -Force
+          Copy-Item $sigPath $dstSig -Force
+
+          # Compacta o instalador + notas de verificação no .zip
+          $zipStage = Join-Path $env:TEMP "friendo-zip-stage"
+          if (Test-Path $zipStage) { Remove-Item $zipStage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $zipStage | Out-Null
+          Copy-Item $dstExe (Join-Path $zipStage $exeName) -Force
+          $exeHash = (Get-FileHash $dstExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$exeHash  $exeName" | Set-Content -Path (Join-Path $zipStage "SHA256.txt") -Encoding utf8
+          Compress-Archive -Path "$zipStage/*" -DestinationPath $dstZip -CompressionLevel Optimal -Force
+
+          $zipHash = (Get-FileHash $dstZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$exeHash  $exeName"
+            "$zipHash  $zipName"
+          ) | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding utf8
+
+          $signature = (Get-Content -Raw $dstSig).Trim()
+          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $downloadUrl = "https://github.com/$repo/releases/download/$tag/$exeName"
+
+          $latest = [ordered]@{
+            version = $version
+            notes = "Friendo Launcher $tag — confira as novidades completas no GitHub Releases."
+            pub_date = $pubDate
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url = $downloadUrl
+              }
+            }
+          }
+          $latestJson = $latest | ConvertTo-Json -Depth 6
+          [System.IO.File]::WriteAllText((Join-Path $outDir "latest.json"), $latestJson, [System.Text.UTF8Encoding]::new($false))
+
+          Write-Host "=== Release assets ready ==="
+          Get-ChildItem $outDir | Select-Object Name, Length
+
+      - name: Attest build provenance (GitHub Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/Friendo-Launcher_*_x64-setup.exe
+            release-assets/Friendo-Launcher_*_x64-setup.zip
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $repo = "${{ github.repository }}"
+          $exeName = "Friendo-Launcher_${version}_x64-setup.exe"
+          $zipName = "Friendo-Launcher_${version}_x64-setup.zip"
+
+          $notesFile = Join-Path $env:TEMP "release-notes.md"
+          @"
+          ## Friendo Launcher $tag
+
+          Primeira release pública para Windows 10/11 (x64), com assistente de configuração inicial, 8 temas completos, interface WebGPU HDR e atualização automática conectada ao GitHub Releases.
+
+          ### Downloads
+          - **Instalador Windows (NSIS):** ``$exeName``
+          - **Instalador compactado (.zip):** ``$zipName``
+          - **Checksums SHA-256:** ``SHA256SUMS.txt``
+          - **Manifesto de auto-update:** ``latest.json`` + ``$exeName.sig``
+
+          ### Verificação criptográfica (GitHub Artifact Attestations)
+          ``````powershell
+          gh attestation verify $exeName -R $repo
+          gh attestation verify $zipName -R $repo
+          ``````
+          "@ | Set-Content -Path $notesFile -Encoding utf8
+
+          $assets = @(
+            "release-assets/$exeName"
+            "release-assets/$zipName"
+            "release-assets/$exeName.sig"
+            "release-assets/latest.json"
+            "release-assets/SHA256SUMS.txt"
+          )
+
+          $exists = $true
+          try {
+            gh release view $tag --repo $repo | Out-Null
+          } catch {
+            $exists = $false
+          }
+
+          if ($exists) {
+            gh release upload $tag @assets --repo $repo --clobber
+            gh release edit $tag --repo $repo --title "Friendo Launcher $tag" --notes-file $notesFile
+          } else {
+            gh release create $tag @assets --repo $repo --title "Friendo Launcher $tag" --notes-file $notesFile --latest
+          }

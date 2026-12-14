@@ -1,0 +1,383 @@
+import { signal } from "@preact/signals";
+import { useEffect, useLayoutEffect } from "preact/hooks";
+import * as api from "../api/tauri";
+import { HdrInterface } from "../ui/HdrSurface";
+import { GameThemePlayer } from "../audio/GameThemePlayer";
+import { soundEngine } from "../audio/soundEngine";
+import { dispatchAction, useGlobalActions } from "../nav/dispatch";
+import { focusById, onFocusMoved, setFocusReduceMotion, setPointerModeProbe } from "../nav/focus";
+import { inputSource, installInput, lastInputAt } from "../nav/input";
+import { closeScreen, popScreen, pushScreen, resetToRoot, screenStack, topScreen } from "../nav/router";
+import { setFullscreen, syncFullscreenState, toggleFullscreen } from "../nav/window";
+import {
+  achievements,
+  activeSession,
+  announceTrophies,
+  bootDone,
+  completeSessionWithRecap,
+  games,
+  hydrateStoreFromBackend,
+  notifications,
+  musicPlaying,
+  pushNotification,
+  resolveGameArtwork,
+  loadWideArt,
+  resolvedTheme,
+  runLibraryScan,
+  syncPlatformStats,
+  fillMissingArt,
+  sessionRecap,
+  settings,
+  updateSettingsPatch,
+} from "../state/appStore";
+import { applyTheme, legacyPresetFor } from "../theme/manifest";
+import { applyThemePreset } from "../theme/presets";
+import type { AchievementRecord, ActiveGameSession, DashNotification, SessionRecap } from "../types";
+import { Backdrop } from "../ui/Backdrop";
+import { HintBar } from "../ui/HintBar";
+import { Toasts } from "../ui/Toasts";
+import { pushToast, type ToastKind } from "../ui/toast";
+import { BootSplash } from "../views/BootSplash";
+import { Organizer } from "../views/games/Organizer";
+import { GameOptionsSheet } from "../views/games/GameOptionsSheet";
+import { HomeScreen, homeSection } from "../views/games/HomeScreen";
+import { StandbyScreen } from "../views/games/StandbyScreen";
+import { AchievementsScreen } from "../views/games/Achievements";
+import { EditMediaScreen } from "../views/games/EditMediaScreen";
+import { GamePage } from "../views/games/GamePage";
+import { ImageViewer } from "../views/games/ImageViewer";
+import { RecapScreen } from "../views/games/RecapScreen";
+import { SearchScreen } from "../views/games/SearchScreen";
+import { KeyboardScreen } from "../views/system/KeyboardScreen";
+import { OnboardingScreen } from "../views/system/OnboardingScreen";
+import { SettingsScreen } from "../views/system/SettingsScreen";
+import { ArticleSheet, GalleryScreen, MusicScreen, NewsScreen } from "../views/media/MediaScreens";
+import "../media/musicService";
+import { ChatScreen, FriendsScreen, GuildScreen, ProfileScreen, StreamScreen } from "../views/social/SocialScreens";
+import { NetplayScreen } from "../views/social/NetplayScreen";
+import { SketchScreen } from "../views/social/SketchScreen";
+import { startSocialLive } from "../social/socialService";
+import { checkForAppUpdate } from "../system/autoUpdater";
+import { MenuSheet } from "../ui/MenuSheet";
+import { ConfirmDialog } from "../views/system/ConfirmDialog";
+import { IdleClock } from "../views/system/IdleClock";
+import { PowerMenu } from "../views/system/PowerMenu";
+import { Outlet, type ScreenRegistry } from "./Outlet";
+import { stageGame } from "./stage";
+
+const SCREENS: ScreenRegistry = {
+  home: HomeScreen,
+  power: PowerMenu,
+  confirm: ConfirmDialog,
+  idle: IdleClock,
+  standby: StandbyScreen,
+  "game-options": GameOptionsSheet,
+  organizer: Organizer,
+  game: GamePage,
+  "edit-media": EditMediaScreen,
+  achievements: AchievementsScreen,
+  search: SearchScreen,
+  viewer: ImageViewer,
+  recap: RecapScreen,
+  keyboard: KeyboardScreen,
+  settings: SettingsScreen,
+  onboarding: OnboardingScreen,
+  music: MusicScreen,
+  gallery: GalleryScreen,
+  news: NewsScreen,
+  article: ArticleSheet,
+  menu: MenuSheet,
+  friends: FriendsScreen,
+  profile: ProfileScreen,
+  guild: GuildScreen,
+  chat: ChatScreen,
+  sketch: SketchScreen,
+  stream: StreamScreen,
+  netplay: NetplayScreen,
+};
+
+const hydrated = signal(false);
+/** The in-game overlay window is open: it owns the controller until it closes. */
+const overlayOpen = signal(false);
+
+function onBootDone(): void {
+  bootDone.value = true;
+}
+
+const NOTIF_TOAST: Partial<Record<DashNotification["kind"], ToastKind>> = {
+  achievement: "achievement",
+  dm: "social",
+  friend_online: "social",
+  friend_playing: "social",
+  netplay_invite: "social",
+  chirper: "social",
+};
+
+/** The whole launcher: theme, background, router, hints, toasts and input. */
+export function Shell() {
+  const theme = resolvedTheme.value;
+  const s = settings.value;
+
+  // 1. Theme v2 on <html>: CSS variables, data-* switches, sounds, motion.
+  useLayoutEffect(() => {
+    applyTheme(theme, {
+      safeAreaPercent: s.safeAreaPercent,
+      reduceMotion: s.reduceMotion,
+      layoutOverride: s.layoutOverride,
+    });
+    // Screens not migrated yet (Onda 1) still read the --fl-* variables.
+    applyThemePreset(legacyPresetFor(theme), s.visualStyle, s.uiTextScale);
+    document.documentElement.dataset.performance = s.performanceMode;
+    if (hydrated.value) soundEngine.setSoundPack(theme.manifest.sounds);
+    setFocusReduceMotion(s.reduceMotion);
+  }, [hydrated.value, theme, s.safeAreaPercent, s.reduceMotion, s.layoutOverride, s.visualStyle, s.uiTextScale, s.performanceMode]);
+
+  // 2. One input pipeline: the W3C gamepad while the window has focus, the Rust
+  //    gamepad events otherwise (and Guide always), see `src/nav/input.ts`.
+  useEffect(() => {
+    setPointerModeProbe(() => inputSource.value === "pointer");
+    const offInput = installInput({
+      isTauri: api.isTauriRuntime(),
+      subscribeGamepad: (cb) => api.subscribeEvent("gamepad-event", cb),
+      subscribeSuppressed: (cb) => api.subscribeEvent<boolean>("pad-suppressed", cb),
+      swapConfirmBack: () => settings.value.swapConfirmBack,
+      onToggleFullscreen: () => {
+        void toggleFullscreen().then(() => updateSettingsPatch({ startFullscreen: !settings.value.startFullscreen }));
+      },
+      onAction: (action) => {
+        if (!bootDone.value) return;
+        // Gamepad events reach every window; while the overlay is up they are its.
+        if (overlayOpen.value && action !== "guide") return;
+        const oldKey = topScreen.value.key;
+        dispatchAction(action);
+        if (action === "confirm" && oldKey === topScreen.value.key && topScreen.value.id !== "viewer") soundEngine.playConfirm();
+      },
+    });
+    const offTick = onFocusMoved((_el, dir) => {
+      if (dir) soundEngine.playTick(0);
+    });
+    const click = (ev: MouseEvent) => {
+      if (!(ev.target as Element | null)?.closest?.("[data-focus-id]:not([data-disabled])")) return;
+      const screen = topScreen.peek();
+      if (screen.id !== "viewer") queueMicrotask(() => {
+        if (screen.key === topScreen.peek().key) soundEngine.playConfirm();
+      });
+    };
+    document.addEventListener("click", click, true);
+    const offIpc = api.onIpcError((report) => {
+      pushToast({ id: `ipc-${report.command}`, kind: "error", title: "Algo deu errado", body: report.message });
+    });
+    return () => {
+      offInput();
+      offTick();
+      document.removeEventListener("click", click, true);
+      offIpc();
+    };
+  }, []);
+
+  useEffect(() => {
+    let previous = screenStack.peek();
+    return screenStack.subscribe((stack) => {
+      if (stack.length > previous.length && stack.at(-1)?.overlay) soundEngine.playOpen();
+      if (stack.length < previous.length) {
+        if (previous.at(-1)?.overlay) soundEngine.playClose();
+        else soundEngine.playBack();
+      }
+      previous = stack;
+    });
+  }, []);
+
+  const playingMedia = musicPlaying.value || ["viewer", "stream", "idle"].includes(topScreen.value.id);
+  const ready = hydrated.value && bootDone.value;
+  useEffect(() => {
+    if (!ready || activeSession.peek()) return;
+    if (playingMedia || s.bgmVolume <= .01) soundEngine.stopAmbientBgm();
+    else soundEngine.startAmbientBgm();
+  }, [ready, playingMedia, s.bgmVolume, theme.manifest.sounds, activeSession.value?.gameId]);
+
+  // 3. Load everything from the backend, then follow its events.
+  useEffect(() => {
+    const unsubs: Array<() => void> = [];
+    void (async () => {
+      try {
+        await hydrateStoreFromBackend();
+      } finally {
+        hydrated.value = true;
+      }
+      soundEngine.setVolumes(settings.value.sfxVolume, settings.value.bgmVolume);
+      if (!settings.value.startFullscreen) await setFullscreen(false);
+      else await syncFullscreenState();
+      if (api.isTauriRuntime()) {
+        if (!games.value.length) await runLibraryScan();
+        else if (await api.refreshLocalInstalls().catch(() => 0)) games.value = await api.listGames();
+      }
+      if (api.isTauriRuntime()) void syncPlatformStats(true);
+      if (api.isTauriRuntime()) void fillMissingArt();
+    })();
+
+    void api
+      .subscribeEvent<SessionRecap>("session-recap", (recap) => {
+        completeSessionWithRecap(recap);
+        void api.listGames().then((list) => (games.value = list));
+        void api.listAllAchievements().then((list) => (achievements.value = list));
+        void syncPlatformStats(true);
+        void api.reportVoiceSession(recap).catch(() => false);
+      })
+      .then((u) => unsubs.push(u));
+    void api
+      .subscribeEvent<ActiveGameSession | null>("standby-changed", (sess) => {
+        activeSession.value = sess;
+      })
+      .then((u) => unsubs.push(u));
+    void api
+      .subscribeEvent<DashNotification>("quick-toast", (n) => {
+        pushToast({ kind: "info", title: n.title, body: n.body || undefined });
+        const st = settings.peek();
+        if (!document.hasFocus() && !overlayOpen.peek() && st.notificationSoundEnabled && !st.doNotDisturb) soundEngine.playNotify();
+      })
+      .then((u) => unsubs.push(u));
+    void api
+      .subscribeEvent<DashNotification>("dash-notification", (n) => pushNotification(n))
+      .then((u) => unsubs.push(u));
+    // All native windows receive this event. Only this one plays the sound.
+    void api
+      .subscribeEvent<AchievementRecord>("achievement-unlocked", (a) => {
+        announceTrophies([a]);
+        pushToast({ id: `ach-${a.id}`, kind: "achievement", title: a.title, body: `${a.gameTitle}${a.points ? ` · ${a.points} pts` : ""}` });
+      })
+      .then((u) => unsubs.push(u));
+    void api.subscribeEvent<boolean>("overlay-toggled", (open) => (overlayOpen.value = open)).then((u) => unsubs.push(u));
+    // Friendo Voice live: messages, presence, voice rooms.
+    unsubs.push(startSocialLive());
+    return () => unsubs.forEach((u) => u());
+  }, []);
+
+  // 4. Screens that follow app state: onboarding, standby, recap.
+  useEffect(() => {
+    if (hydrated.value && bootDone.value && !settings.value.onboardingComplete) {
+      pushScreen("onboarding");
+    }
+  }, [hydrated.value, bootDone.value]);
+
+  useEffect(() => {
+    const open = screenStack.value.find((e) => e.id === "standby");
+    if (activeSession.value && !open) pushScreen("standby");
+    if (!activeSession.value && open) closeScreen(open.key);
+  }, [activeSession.value]);
+
+  useEffect(() => {
+    if (sessionRecap.value) pushScreen("recap");
+  }, [sessionRecap.value]);
+
+  // 5. New notifications become toasts (the hydrated backlog does not).
+  useEffect(() => {
+    let seen = new Set<string>();
+    return notifications.subscribe((list) => {
+      if (!hydrated.value) {
+        seen = new Set(list.map((n) => n.id));
+        return;
+      }
+      if (seen.size > Math.max(list.length * 2, 256)) {
+        seen = new Set(list.filter(n => seen.has(n.id)).map(n => n.id));
+      }
+      for (const n of list) {
+        if (seen.has(n.id)) continue;
+        seen.add(n.id);
+        pushToast({ id: n.id, kind: NOTIF_TOAST[n.kind] ?? "info", title: n.title, body: n.body });
+      }
+    });
+  }, []);
+
+  // 6. Idle clock after N minutes without input (not while a game runs).
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const st = settings.value;
+      if (!st.idleClockEnabled || activeSession.value || !bootDone.value) return;
+      if (topScreen.value.id === "idle") return;
+      if (Date.now() - lastInputAt.value > Math.max(1, st.idleClockMinutes) * 60_000) {
+        pushScreen("idle", {}, { overlay: true });
+      }
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // 6b. Silent background update check via GitHub Releases once the launcher is ready.
+  useEffect(() => {
+    if (!ready || !api.isTauriRuntime()) return;
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate().then((res) => {
+        if (res.status === "available" && res.latestVersion) {
+          pushToast({
+            id: `app-update-${res.latestVersion}`,
+            kind: "info",
+            title: `Atualização v${res.latestVersion} disponível`,
+            body: "Abra Ajustes › Sistema para atualizar automaticamente.",
+          });
+        }
+      });
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [ready]);
+
+  // 7. Shell-wide buttons.
+  useGlobalActions((action) => {
+    // Esc on the first screen (keyboard or mouse) opens the menu, as most PC apps do.
+    if (action === "back" && screenStack.value.length <= 1 && inputSource.value !== "gamepad") {
+      pushScreen("power", {}, { overlay: true });
+      return true;
+    }
+    if (action === "start") {
+      if (topScreen.value.id === "power") popScreen();
+      else pushScreen("power", {}, { overlay: true });
+      return true;
+    }
+    if (action === "guide") {
+      // In game the Rust side opens the overlay window; in the launcher: Início.
+      if (activeSession.value) return true;
+      resetToRoot();
+      homeSection.value = "inicio";
+      window.requestAnimationFrame(() => focusById("dock:inicio", { silent: true }));
+      return true;
+    }
+    if (action === "lt") {
+      if (topScreen.value.id === "friends") popScreen();
+      else pushScreen("friends");
+      return true;
+    }
+    if (action === "rt") {
+      if (topScreen.value.id === "profile") popScreen();
+      else pushScreen("profile");
+      return true;
+    }
+    if (action === "search") {
+      pushScreen("search");
+      return true;
+    }
+    return false;
+  });
+
+  const selected = stageGame.value;
+  const useWide = ready && !activeSession.value && s.performanceMode !== "performance" &&
+    (theme.manifest.background.kind !== "wallpaper" || s.wallpaperMode !== "theme");
+  useEffect(() => {
+    if (!useWide || !selected || selected.provider === "windows_app") return;
+    const timer = window.setTimeout(() => void loadWideArt(selected), 250);
+    return () => window.clearTimeout(timer);
+  }, [useWide, selected?.id, selected?.title, selected?.heroPath, selected?.bannerPath, selected?.boxArtPath]);
+
+  const heroUrl = theme.manifest.background.heroArt ? (resolveGameArtwork(stageGame.value, "hero") ?? null) : null;
+
+  return (
+    <div class="tv">
+      <HdrInterface enabled={hydrated.value && s.interfaceHdrEnabled && !activeSession.value} />
+      <GameThemePlayer enabled={ready && !playingMedia && !overlayOpen.value} />
+      <Backdrop theme={theme} heroUrl={heroUrl} />
+      <Outlet screens={SCREENS} />
+      <HintBar />
+      <Toasts />
+      {hydrated.value && !bootDone.value && s.bootAnimationEnabled && (
+        <BootSplash displayName={s.profileDisplayName} welcomeVoiceCueEnabled={s.welcomeVoiceCueEnabled} onComplete={onBootDone} />
+      )}
+    </div>
+  );
+}

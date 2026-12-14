@@ -1,0 +1,256 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AMBIENT_LEVEL, EFFECT_LEVEL, SoundEngine, sampleTrim, chirperClip, PACK_BGM, PACK_SAMPLES, sampleFor, type Cue, type SoundPack } from "./soundEngine";
+
+const PUBLIC = join(__dirname, "..", "..", "public");
+const CUES: Cue[] = [
+  "tick", "confirm", "back", "category", "open", "close", "launch", "trophy", "trophyHardcore",
+  "notify", "chat", "chatSend", "friend", "error", "boot", "welcome", "overlay", "peel",
+];
+const PACKS = Object.keys(PACK_SAMPLES) as SoundPack[];
+
+describe("sound engine (original bundled samples)", () => {
+  it("has a sample file on disk for every cue of every pack", () => {
+    for (const pack of PACKS) {
+      for (const cue of CUES) {
+        const url = sampleFor(pack, cue);
+        expect(url.startsWith("/sounds/friendo/"), url).toBe(true);
+        expect(existsSync(join(PUBLIC, url)), `${pack}/${cue} → ${url}`).toBe(true);
+      }
+      expect(existsSync(join(PUBLIC, PACK_BGM[pack])), PACK_BGM[pack]).toBe(true);
+    }
+  });
+
+  it("packs change the sound: Vita uses the Vita set, Palco the soft confirm", () => {
+    expect(sampleFor("orbit", "category")).toBe("/sounds/friendo/orbit_tab.ogg");
+    expect(sampleFor("vita", "open")).toBe("/sounds/friendo/vita_open.ogg");
+    expect(sampleFor("vita", "category")).toBe("/sounds/friendo/vita_page_navigate.ogg");
+    expect(sampleFor("velvet", "confirm")).toBe("/sounds/friendo/confirm.ogg");
+    expect(sampleFor("classic", "confirm")).toBe("/sounds/friendo/nav_select.ogg");
+  });
+
+  it("gives each chirper its own voice clips", () => {
+    expect(chirperClip("redead", 0)).toBe("/sounds/friendo/redead_1.ogg");
+    expect(chirperClip("redead", 0.999)).toBe("/sounds/friendo/redead_8.ogg");
+    expect(existsSync(join(PUBLIC, chirperClip("usagiishii", 0.5)))).toBe(true);
+    // Unknown id falls back to the house chirper instead of silence.
+    expect(chirperClip("nope", 0)).toBe("/sounds/friendo/angel_1.ogg");
+  });
+});
+
+describe("quiet mix across all windows", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function sample(value: number) {
+    return {
+      numberOfChannels: 1, sampleRate: 1000,
+      getChannelData: () => new Float32Array(100).fill(value),
+    } as unknown as AudioBuffer;
+  }
+
+  function mixer() {
+    const gains: number[] = [];
+    const stops: number[] = [];
+    const starts: number[] = [];
+    class AudioMock {
+      state = "running";
+      currentTime = 0;
+      createGain() {
+        const index = gains.length;
+        gains.push(0);
+        return { gain: { set value(n: number) { gains[index] = n; }, setTargetAtTime: vi.fn() }, connect:vi.fn(), disconnect:vi.fn() };
+      }
+      createBufferSource() {
+        return { playbackRate:{value:1}, connect:vi.fn(), disconnect:vi.fn(),
+          start: () => starts.push(gains.length), stop:(n=0) => stops.push(n) };
+      }
+      async decodeAudioData() { return sample(.1); }
+    }
+    vi.stubGlobal("AudioContext", AudioMock);
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok:true, arrayBuffer:async () => new ArrayBuffer(1) })));
+    return {engine:new SoundEngine(), gains, starts, stops};
+  }
+
+  it("caps loud samples without boosting a quiet cue", () => {
+    expect(sampleTrim(sample(.12))).toBe(1);
+    expect(sampleTrim(sample(.9))).toBeCloseTo(.2);
+    const peak = sample(0);
+    peak.getChannelData = () => new Float32Array([1.1]);
+    expect(sampleTrim(peak)).toBeCloseTo(.85 / 1.1);
+  });
+
+  it.each(PACKS)("applies the quieter master and mutes playing effects in %s", async (pack) => {
+    const {engine,gains,starts,stops} = mixer();
+    engine.setSoundPack(pack,false);
+    engine.setVolumes(1,0);
+    // Both calls represent one input event, regardless of OS scheduling.
+    const clock = vi.spyOn(performance,"now").mockReturnValue(1000);
+    try {
+      engine.playCategory();
+      clock.mockReturnValue(1044);
+      engine.playConfirm();
+    } finally {
+      clock.mockRestore();
+    }
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    expect(gains[0]).toBeCloseTo(.16);
+    expect(gains[0]*gains[1]).toBeLessThan(.1);
+    engine.setVolumes(0,0);
+    expect(stops).toHaveLength(1);
+    expect(gains[0]).toBe(0);
+    engine.playChirper("redead");
+    engine.playTrophy();
+    engine.playOverlay();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a separate confirmation after the 45 ms suppression window", async () => {
+    const {engine,starts} = mixer();
+    const clock = vi.spyOn(performance,"now").mockReturnValue(1000);
+    try {
+      engine.playCategory();
+      clock.mockReturnValue(1045);
+      engine.playConfirm();
+    } finally {
+      clock.mockRestore();
+    }
+    await vi.waitFor(() => expect(starts).toHaveLength(1));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps only the newest queued cue per channel, and fades the previous one",async () => {
+    const {engine,starts,stops} = mixer();
+    engine.playTick();
+    engine.playCategory();
+    engine.playNotify();
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
+    engine.playBack();
+    await vi.waitFor(() => expect(stops).toEqual([.02]));
+    expect(starts).toHaveLength(3);
+  });
+
+  it("cruza duas músicas sem pico, sem voltar ao menu e sem reiniciar a mesma faixa", async () => {
+    vi.useFakeTimers();
+    const tracks: Track[] = [];
+    class Track extends EventTarget {
+      volume = 1;
+      pause = vi.fn();
+      play = async () => {};
+      removeAttribute = vi.fn();
+      load = vi.fn();
+      constructor() { super(); tracks.push(this); }
+    }
+    vi.stubGlobal("Audio", Track);
+    const engine = new SoundEngine();
+    engine.startAmbientBgm();
+    engine.playSoundbite("a", true);
+    await vi.advanceTimersByTimeAsync(1100);
+    engine.waitForNextTheme();
+    await vi.advanceTimersByTimeAsync(850);
+    const [menu, first] = tracks;
+    expect(first.pause).not.toHaveBeenCalled();
+    expect(menu.volume).toBe(0);
+    engine.playSoundbite("b", true);
+    const second = tracks[2];
+    await vi.advanceTimersByTimeAsync(528);
+    expect(first.volume).toBeCloseTo(.35 * AMBIENT_LEVEL / 2, 3);
+    expect(second.volume).toBeCloseTo(first.volume, 2);
+    expect(menu.volume).toBe(0);
+    engine.setVolumes(.4, .2);
+    expect(first.volume + second.volume).toBeCloseTo(.2 * AMBIENT_LEVEL, 6);
+    await vi.advanceTimersByTimeAsync(580);
+    expect(first.pause).toHaveBeenCalledOnce();
+    engine.waitForNextTheme();
+    engine.playSoundbite("b", true);
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(tracks).toHaveLength(3);
+    expect(menu.volume).toBe(0);
+    engine.waitForNextTheme();
+    await vi.advanceTimersByTimeAsync(2300);
+    expect(menu.volume).toBeCloseTo(.2 * AMBIENT_LEVEL);
+    expect(second.pause).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancela a faixa pendente e silencia a mistura toda ao iniciar a partida", async () => {
+    vi.useFakeTimers();
+    const tracks: Track[] = [];
+    class Track extends EventTarget {
+      volume = 1;
+      pause = vi.fn();
+      play = async () => {};
+      removeAttribute = vi.fn();
+      load = vi.fn();
+      constructor() { super(); tracks.push(this); }
+    }
+    vi.stubGlobal("Audio", Track);
+    const engine = new SoundEngine();
+    engine.startAmbientBgm();
+    engine.playSoundbite("a", true);
+    await vi.advanceTimersByTimeAsync(1100);
+    engine.playSoundbite("b", true);
+    engine.cancelPendingTheme();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(tracks[1].pause).not.toHaveBeenCalled();
+    expect(tracks[2].pause).toHaveBeenCalledOnce();
+    engine.playSoundbite("c", true);
+    await vi.advanceTimersByTimeAsync(500);
+    engine.fadeOutAndRememberPosition();
+    await vi.advanceTimersByTimeAsync(800);
+    for (const track of tracks) expect(track.pause).toHaveBeenCalledOnce();
+    expect(tracks[0].volume).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("holds the quieter music level through ducking, handoff and mute", async () => {
+    vi.useFakeTimers();
+    const players: FakeAudio[] = [];
+    class FakeAudio extends EventTarget {
+      volume = 1;
+      currentTime = 12;
+      pause = vi.fn();
+      play = async () => {};
+      removeAttribute = vi.fn();
+      load = vi.fn();
+      constructor() { super(); players.push(this); }
+    }
+    vi.stubGlobal("Audio",FakeAudio);
+    const engine = new SoundEngine();
+    engine.setVolumes(.7,.35);
+    engine.startAmbientBgm();
+    expect(players[0].volume).toBeCloseTo(.35 * .24);
+    engine.playSoundbite("test.ogg");
+    expect(players[1].volume).toBeCloseTo(.7 * .8 * EFFECT_LEVEL);
+    expect(players[0].volume).toBeCloseTo(.35 * AMBIENT_LEVEL / 4);
+    engine.setVolumes(.4,.2);
+    expect(players[1].volume).toBeCloseTo(.4 * .8 * EFFECT_LEVEL);
+    expect(players[0].volume).toBeCloseTo(.2 * AMBIENT_LEVEL / 4);
+    players[1].dispatchEvent(new Event("ended"));
+    expect(players[0].volume).toBeCloseTo(.2 * AMBIENT_LEVEL);
+    engine.fadeOutAndRememberPosition();
+    vi.advanceTimersByTime(400);
+    engine.resumeExactPosition();
+    vi.advanceTimersByTime(450);
+    expect(players[0].volume).toBeCloseTo(.2 * AMBIENT_LEVEL);
+    engine.setVolumes(0,.35);
+    engine.playSoundbite("theme.mp3", true);
+    expect(players[2].volume).toBe(0);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(players[2].volume).toBeCloseTo(.35 * AMBIENT_LEVEL);
+    expect(players[0].volume).toBe(0);
+    players[2].dispatchEvent(new Event("ended"));
+    await vi.advanceTimersByTimeAsync(760);
+    expect(players[0].volume).toBeCloseTo(.35 * AMBIENT_LEVEL);
+    engine.playSoundbite("theme.mp3", true);
+    engine.setVolumes(0,0);
+    expect(players[3].pause).toHaveBeenCalled();
+    engine.playSoundbite("muted.ogg");
+    engine.startAmbientBgm();
+    expect(players).toHaveLength(4);
+    expect(players[0].pause).toHaveBeenCalled();
+  });
+});
