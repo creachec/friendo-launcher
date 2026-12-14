@@ -63,9 +63,13 @@ jobs:
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Building Friendo Launcher $version ($tag)"
 
-      - name: Run verification suite
+      - name: Run frontend checks
         shell: pwsh
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1
+        run: |
+          pnpm typecheck
+          if ($LASTEXITCODE -ne 0) { throw "pnpm typecheck failed" }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { throw "pnpm test failed" }
 
       - name: Build Windows NSIS installer
         id: build
@@ -196,16 +200,16 @@ jobs:
           if (Test-Path "release-assets/$exeName.sig") { $assets += "release-assets/$exeName.sig" }
           if (Test-Path "release-assets/latest.json") { $assets += "release-assets/latest.json" }
 
-          $exists = $true
-          try {
-            gh release view $tag --repo $repo | Out-Null
-          } catch {
-            $exists = $false
-          }
+          $exists = $false
+          gh release view $tag --repo $repo 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
 
           if ($exists) {
             gh release upload $tag @assets --repo $repo --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
             gh release edit $tag --repo $repo --title "Friendo Launcher $tag" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
           } else {
             gh release create $tag @assets --repo $repo --title "Friendo Launcher $tag" --notes-file $notesFile --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           }
