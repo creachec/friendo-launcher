@@ -403,6 +403,7 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "force_end_session",
   "end_game",
   "nvidia_replay",
+  "nvidia_replay_available",
   "game_volume",
   "start_game_stream",
   "save_settings",
@@ -1123,35 +1124,55 @@ export function setGameVolume(v: { level?: number; muted?: boolean }): Promise<S
   return safeInvoke("game_volume", { level: v.level ?? null, muted: v.muted ?? null }, () => null);
 }
 
+export type ReplayProvider = "nvidia" | "amd" | "gamebar" | "none";
+
 export interface NvidiaReplayResult {
-  /** The NVIDIA App is there (MCP server or overlay process). */
+  /** Active capture provider detected on Windows. */
+  provider?: ReplayProvider;
+  /** Human-readable provider name ("NVIDIA App", "AMD Adrenalin", "Xbox Game Bar"...). */
+  providerLabel?: string;
+  /** The detected capture provider is running/enabled. */
   running: boolean;
   instantReplayOn: boolean | null;
-  /** Whether NVIDIA Overlay's own capture notifications are enabled, when reported. */
+  recording?: boolean | null;
+  /** Whether the provider's own capture notifications are enabled, when reported. */
   notificationsEnabled?: boolean | null;
-  /** False when NVIDIA Overlay already shows its own capture notification. */
+  /** False when the provider already shows its own capture notification. */
   friendoShouldNotify?: boolean;
+  supportsToggle?: boolean;
+  supportsRecord?: boolean;
   /** The saved clip, copied into Friendo Screenshots. */
   item: MediaGalleryItem | null;
   message: string | null;
 }
 
 export interface NvidiaStatus {
+  provider?: ReplayProvider;
+  providerLabel?: string;
   running: boolean;
   /** The NVIDIA App's MCP server answered (127.0.0.1:13508). */
   mcp: boolean;
   instantReplayOn: boolean | null;
   recording: boolean | null;
   notificationsEnabled?: boolean | null;
+  supportsToggle?: boolean;
+  supportsRecord?: boolean;
+  saveShortcut?: string | null;
+  recordShortcut?: string | null;
 }
 
-/** NVIDIA Instant Replay through the NVIDIA App hotkeys: "save" (last minutes) or "toggle". */
-export function nvidiaReplay(action: "save" | "toggle", gameId?: string): Promise<NvidiaReplayResult> {
+/** Universal video replay & recording ("save", "toggle", or "record") across NVIDIA, AMD Adrenalin, and Xbox Game Bar. */
+export function nvidiaReplay(action: "save" | "toggle" | "record", gameId?: string): Promise<NvidiaReplayResult> {
   return safeInvoke("nvidia_replay", { action, gameId: gameId ?? null }, () => ({
+    provider: "none",
+    providerLabel: "Nenhum gravador",
     running: false,
     instantReplayOn: null,
+    recording: null,
     notificationsEnabled: null,
     friendoShouldNotify: true,
+    supportsToggle: false,
+    supportsRecord: false,
     item: null,
     message: null,
   }));
@@ -1159,11 +1180,17 @@ export function nvidiaReplay(action: "save" | "toggle", gameId?: string): Promis
 
 export function nvidiaStatus(): Promise<NvidiaStatus> {
   return safeInvoke("nvidia_replay_available", undefined, () => ({
+    provider: "none",
+    providerLabel: "Nenhum gravador",
     running: false,
     mcp: false,
     instantReplayOn: null,
     recording: null,
     notificationsEnabled: null,
+    supportsToggle: false,
+    supportsRecord: false,
+    saveShortcut: null,
+    recordShortcut: null,
   }));
 }
 

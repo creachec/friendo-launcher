@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
-import { AppWindow, Camera, ChevronLeft, CircleDot, CircleStop, Clapperboard, Gamepad2, HeadphoneOff, Headphones, Home, Lock, MessageCircle, Mic, MicOff, Pause, Play, PhoneOff, Power, Radio, SkipBack, SkipForward, Trophy, Users, Volume2, VolumeX, Monitor, PenLine } from "lucide-preact";
+import { AppWindow, Camera, ChevronLeft, CircleDot, CircleStop, Clapperboard, Gamepad2, HeadphoneOff, Headphones, Home, Lock, MessageCircle, Mic, MicOff, Pause, Play, PhoneOff, Power, Radio, SkipBack, SkipForward, Trophy, Users, Video, Volume2, VolumeX, Monitor, PenLine } from "lucide-preact";
 import type { AchievementRecord, ActiveGameSession, DashNotification, DirectMessage, FriendEntry, GuildChannel, GuildSummary, SocialProfile, VoiceCallState, VoiceMember } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import { Outlet, type ScreenRegistry } from "../../shell/Outlet";
@@ -54,12 +54,13 @@ async function syncShown(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
-  const [s, sess, social, vol, med] = await Promise.all([
+  const [s, sess, social, vol, med, rep] = await Promise.all([
     api.getSettings(),
     api.getActiveSession(),
     api.getSocialState(),
     api.getSystemVolume().catch(() => null),
     api.getSmtcState(),
+    api.nvidiaStatus().catch(() => null),
   ]);
   settings.value = s;
   session.value = sess;
@@ -68,6 +69,7 @@ async function refresh(): Promise<void> {
   profileHud.value = social.profile;
   volume.value = vol;
   smtc.value = med;
+  if (rep) nvidia.value = rep;
 }
 
 const pauseStatus = signal<"paused" | "failed" | null>(null);
@@ -198,25 +200,92 @@ async function shoot(sess: ActiveGameSession | null): Promise<void> {
   }, 120);
 }
 
-async function replay(action: "save" | "toggle", sess: ActiveGameSession | null): Promise<void> {
+/** Compact provider badge shown on HUD replay/record rows (NVIDIA, AMD, Game Bar). */
+export function replayProviderBadge(st: api.NvidiaStatus | null): string {
+  if (!st) return "Gravador";
+  switch (st.provider) {
+    case "nvidia":
+      return "NVIDIA";
+    case "amd":
+      return "AMD Adrenalin";
+    case "gamebar":
+      return "Game Bar";
+    case "none":
+      return "indisponível";
+    default:
+      return st.running || st.mcp ? "NVIDIA" : "indisponível";
+  }
+}
+
+/** Guidance caption shown below the capture buttons in the HUD Capturar tab. */
+export function replayTabNote(st: api.NvidiaStatus | null): string {
+  if (!st) {
+    return "Tudo vai para Imagens › Friendo Screenshots, numa pasta com o nome do jogo.";
+  }
+  if (!st.running && !st.mcp) {
+    return "Nenhum gravador ativo. Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar em Configurações › Jogos › Capturas.";
+  }
+  if (st.provider === "amd") {
+    const save = st.saveShortcut ?? "Ctrl+Shift+S";
+    const rec = st.recordShortcut ?? "Ctrl+Shift+R";
+    return `Usando AMD Adrenalin (${save} salva replay · ${rec} grava). Ative a Repetição Instantânea em Alt+R › Gravar e Transmitir.`;
+  }
+  if (st.provider === "gamebar") {
+    return st.instantReplayOn === false
+      ? "Usando Xbox Game Bar. Para salvar os últimos minutos, ative \"Gravar o que aconteceu\" em Configurações › Jogos › Capturas."
+      : "Usando Xbox Game Bar (Win+Alt+G salva replay · Win+Alt+R grava). Os clipes entram automaticamente na Galeria.";
+  }
+  return "Usando NVIDIA App. Tudo vai para Imagens › Friendo Screenshots, numa pasta com o nome do jogo.";
+}
+
+async function replay(action: "save" | "toggle" | "record", sess: ActiveGameSession | null): Promise<void> {
   if (replayBusy.value) return;
   replayBusy.value = true;
   try {
-    if (action === "save") await close();
+    if (action === "save" || action === "record") {
+      await close();
+      // Give Windows a brief moment to return foreground focus to the game window
+      // (essential for Xbox Game Bar Win+Alt+G/R and prevents Ctrl+Shift+R hitting WebView2).
+      await new Promise((resolve) => window.setTimeout(resolve, 160));
+    }
     const r = await api.nvidiaReplay(action, sess?.gameId);
     nvidia.value = {
       ...(nvidia.value ?? { mcp: false, recording: null }),
+      provider: r.provider ?? nvidia.value?.provider,
+      providerLabel: r.providerLabel ?? nvidia.value?.providerLabel,
       running: r.running,
       instantReplayOn: r.instantReplayOn,
+      recording: r.recording ?? nvidia.value?.recording ?? null,
       notificationsEnabled: r.notificationsEnabled ?? nvidia.value?.notificationsEnabled ?? null,
+      supportsToggle: r.supportsToggle ?? nvidia.value?.supportsToggle,
+      supportsRecord: r.supportsRecord ?? nvidia.value?.supportsRecord,
     };
-    if (action === "save") {
-      // Backend emits a single toast over the game (or stays silent when NVIDIA notifies).
+    const providerName = r.providerLabel || replayProviderBadge(nvidia.value);
+    if (action === "save" || action === "record") {
+      // Backend emits a single toast over the game (or stays silent when the provider notifies).
       if (!api.isTauriRuntime()) {
         if (!r.running) {
-          pushToast({ id: "capture-toast:clip", kind: "error", title: "NVIDIA App fechado", body: "Abra o NVIDIA App para usar a repetição instantânea." });
+          pushToast({
+            id: "capture-toast:clip",
+            kind: "error",
+            title: "Gravador indisponível",
+            body: r.message ?? "Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar.",
+          });
         } else if (r.message) {
-          pushToast({ id: "capture-toast:clip", kind: "error", title: "Repetição instantânea", body: r.message });
+          pushToast({
+            id: "capture-toast:clip",
+            kind: "error",
+            title: action === "record" ? "Gravação de vídeo" : "Repetição instantânea",
+            body: r.message,
+          });
+        } else if (action === "record" && r.friendoShouldNotify !== false) {
+          soundEngine.playConfirm();
+          pushToast({
+            id: "capture-toast:clip",
+            kind: "info",
+            title: r.recording === true ? "Gravação iniciada" : r.recording === false ? "Gravação parada" : "Gravação alternada",
+            body: providerName,
+          });
         } else if (r.item && r.friendoShouldNotify !== false) {
           soundEngine.playConfirm();
           pushToast({ id: "capture-toast:clip", kind: "info", title: "Clipe salvo", body: r.item.folderLabel });
@@ -225,15 +294,19 @@ async function replay(action: "save" | "toggle", sess: ActiveGameSession | null)
       return;
     }
     if (!r.running) {
-      pushToast({ kind: "error", title: "NVIDIA App fechado", body: "Abra o NVIDIA App para usar a repetição instantânea." });
+      pushToast({
+        kind: "error",
+        title: "Gravador indisponível",
+        body: r.message ?? "Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar.",
+      });
     } else if (r.message) {
       pushToast({ kind: "error", title: "Repetição instantânea", body: r.message });
     } else {
-      pushToast({ kind: "info", title: r.instantReplayOn === false ? "Repetição desligada" : "Repetição ligada", body: "NVIDIA App" });
+      pushToast({ kind: "info", title: r.instantReplayOn === false ? "Repetição desligada" : "Repetição ligada", body: providerName });
     }
   } catch (e) {
     if (action === "toggle" || !api.isTauriRuntime()) {
-      pushToast({ kind: "error", title: "Repetição falhou", body: String(e) });
+      pushToast({ kind: "error", title: action === "record" ? "Gravação falhou" : "Repetição falhou", body: String(e) });
     }
   } finally {
     replayBusy.value = false;
@@ -274,7 +347,14 @@ function TabInicio({ sess, elapsed }: { sess: ActiveGameSession | null; elapsed:
       </div>
       <GuideRow id="ov:back" icon={Gamepad2} label="Voltar ao jogo" autoFocus onConfirm={close} />
       <GuideRow id="ov:shot" icon={Camera} label="Capturar tela" disabled={!sess} onConfirm={() => shoot(sess)} />
-      <GuideRow id="ov:replay" icon={Clapperboard} label="Salvar últimos minutos" value="NVIDIA" disabled={!sess || replayBusy.value} onConfirm={() => void replay("save", sess)} />
+      <GuideRow
+        id="ov:replay"
+        icon={Clapperboard}
+        label="Salvar últimos minutos"
+        value={nvidia.value?.instantReplayOn === false ? "repetição desligada" : replayProviderBadge(nvidia.value)}
+        disabled={!sess || replayBusy.value || nvidia.value?.instantReplayOn === false || (nvidia.value !== null && !nvidia.value.running && !nvidia.value.mcp)}
+        onConfirm={() => void replay("save", sess)}
+      />
       {media.available && (
         <GuideRow
           id="ov:play"
@@ -484,6 +564,11 @@ function TabMensagens() {
 function TabCapturar({ sess }: { sess: ActiveGameSession | null }) {
   const nv = nvidia.value;
   const on = nv?.instantReplayOn;
+  const rec = nv?.recording;
+  const available = !nv || nv.running || nv.mcp;
+  const canToggle = nv ? nv.supportsToggle !== false : true;
+  const canRecord = nv ? nv.supportsRecord !== false && available : true;
+  const badge = replayProviderBadge(nv);
   return (
     <>
       <GuideRow id="ov:cap-shot" icon={Camera} label="Capturar tela" autoFocus disabled={!sess} onConfirm={() => shoot(sess)} />
@@ -491,23 +576,30 @@ function TabCapturar({ sess }: { sess: ActiveGameSession | null }) {
         id="ov:cap-save"
         icon={Clapperboard}
         label="Salvar últimos minutos"
-        value={on === false ? "repetição desligada" : "NVIDIA"}
-        disabled={replayBusy.value || on === false}
+        value={on === false ? "repetição desligada" : badge}
+        disabled={replayBusy.value || on === false || !available}
         onConfirm={() => void replay("save", sess)}
       />
       <GuideRow
-        id="ov:cap-toggle"
-        icon={CircleDot}
-        label={on === true ? "Desligar repetição instantânea" : on === false ? "Ligar repetição instantânea" : "Ligar ou desligar a repetição"}
-        value={on === true ? "Ligada" : on === false ? "Desligada" : undefined}
-        disabled={replayBusy.value}
-        onConfirm={() => void replay("toggle", sess)}
+        id="ov:cap-record"
+        icon={rec === true ? CircleStop : Video}
+        label={rec === true ? "Parar gravação" : rec === false ? "Gravar vídeo" : "Iniciar / parar gravação"}
+        value={rec === true ? "Gravando" : nv?.recordShortcut ?? badge}
+        disabled={replayBusy.value || !canRecord}
+        danger={rec === true}
+        onConfirm={() => void replay("record", sess)}
       />
-      <p class="t-caption guide-note">
-        {nv && !nv.running && !nv.mcp
-          ? "NVIDIA App fechado: a repetição instantânea precisa dele aberto."
-          : "Tudo vai para Imagens › Friendo Screenshots, numa pasta com o nome do jogo."}
-      </p>
+      {canToggle && (
+        <GuideRow
+          id="ov:cap-toggle"
+          icon={CircleDot}
+          label={on === true ? "Desligar repetição instantânea" : on === false ? "Ligar repetição instantânea" : "Ligar ou desligar a repetição"}
+          value={on === true ? "Ligada" : on === false ? "Desligada" : undefined}
+          disabled={replayBusy.value || !available}
+          onConfirm={() => void replay("toggle", sess)}
+        />
+      )}
+      <p class="t-caption guide-note">{replayTabNote(nv)}</p>
     </>
   );
 }
@@ -680,7 +772,7 @@ function OverlayMain(_: ScreenProps) {
       if (first?.dataset.focusId) focusById(first.dataset.focusId, { silent: true });
     });
     if (tab === "voz") void loadRooms();
-    if (tab === "capturar") void api.nvidiaStatus().then((st) => (nvidia.value = st));
+    if (tab === "capturar") void api.nvidiaStatus().then((st) => (nvidia.value = st)).catch(() => {});
     if (tab === "som") void api.getGameVolume().then((v) => (gameVolume.value = v)).catch(() => (gameVolume.value = null));
     if (tab === "transmitir") void api.getGameStream().then((s) => (stream.value = s));
   }, [tab, shown.value, vozGuild.value, dmOpen.value?.id]);

@@ -6,6 +6,7 @@ pub mod music;
 pub mod game_stream;
 pub mod nvidia;
 pub mod previews;
+pub mod replay;
 pub mod game_theme;
 
 pub use capture::{

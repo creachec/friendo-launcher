@@ -75,7 +75,7 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 
 - **Standby**: ao abrir um jogo, o launcher pausa animações e música e retoma no segundo exato em que parou.
 - **Modo Gamer** (opcional): libera RAM e processos e pode pausar o WSL.
-- **HUD sobre o jogo** pelo botão `Guide` ou `Alt+Shift+G`: relógio, volume do jogo e do sistema, conquistas, capturas e NVIDIA Instant Replay, além de pausa opcional para jogos offline.
+- **HUD sobre o jogo** pelo botão `Guide` ou `Alt+Shift+G`: relógio, volume do jogo e do sistema, conquistas, capturas, gravação e repetição instantânea (NVIDIA App, AMD Adrenalin e Xbox Game Bar), além de pausa opcional para jogos offline.
 - **Resumo da Sessão**: uma tela com o que rolou, assim que você fecha o jogo.
 
 ### 🏆 Conquistas, mídia e social

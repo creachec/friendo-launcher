@@ -451,7 +451,7 @@ function Bibliotecas() {
       </FormSection>
       <FormSection
         title="Capturas e replays"
-        desc="Capturas de tela, replays da NVIDIA e capturas da Steam e do Xbox são salvos aqui, numa pasta por jogo. A Galeria mostra só esta pasta."
+        desc="Capturas de tela, vídeos e replays (NVIDIA App, AMD Adrenalin, Xbox Game Bar e Steam) são salvos aqui, numa pasta por jogo. A Galeria mostra só esta pasta."
       >
         <ActionRow
           id="lib:captures"

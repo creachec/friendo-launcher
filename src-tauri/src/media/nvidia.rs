@@ -259,6 +259,7 @@ pub fn capture_args(action: ReplayAction, enable: Option<bool>) -> serde_json::V
     match action {
         ReplayAction::Save => serde_json::json!({"action": "save_instant_replay"}),
         ReplayAction::Toggle => serde_json::json!({"action": "toggle_instant_replay", "enable": enable.unwrap_or(true)}),
+        ReplayAction::Record => serde_json::json!({"action": "toggle_recording", "enable": enable.unwrap_or(true)}),
     }
 }
 
@@ -267,10 +268,12 @@ const NVIDIA_OVERLAY_EXES: &[&str] = &["nvidia overlay.exe", "nvidia app.exe", "
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayAction {
-    /// Alt+F10: save the last minutes.
+    /// Save the last minutes (NVIDIA Alt+F10, AMD Ctrl+Shift+S, Game Bar Win+Alt+G).
     Save,
-    /// Alt+Shift+F10: turn Instant Replay on or off.
+    /// Turn Instant Replay on or off (NVIDIA Alt+Shift+F10 / MCP).
     Toggle,
+    /// Start or stop manual video recording (NVIDIA Alt+F9 / MCP, AMD Ctrl+Shift+R, Game Bar Win+Alt+R).
+    Record,
 }
 
 impl ReplayAction {
@@ -278,15 +281,18 @@ impl ReplayAction {
         match s {
             "save" => Some(Self::Save),
             "toggle" => Some(Self::Toggle),
+            "record" => Some(Self::Record),
             _ => None,
         }
     }
     /// (alt, shift, virtual-key) of the NVIDIA App's default hotkey.
     pub fn hotkey(self) -> (bool, bool, u16) {
+        const VK_F9: u16 = 0x78;
         const VK_F10: u16 = 0x79;
         match self {
             Self::Save => (true, false, VK_F10),
             Self::Toggle => (true, true, VK_F10),
+            Self::Record => (true, false, VK_F9),
         }
     }
 }
@@ -301,10 +307,15 @@ pub fn nvidia_overlay_running() -> bool {
     })
 }
 
-/// Presses the action's hotkey.
+/// Presses the NVIDIA App action's default hotkey.
 pub fn send_hotkey(action: ReplayAction) -> anyhow::Result<()> {
     let (alt, shift, vk) = action.hotkey();
-    platform::press(alt, shift, vk)
+    send_combo(false, alt, shift, false, vk)
+}
+
+/// Presses an arbitrary global keyboard shortcut via Win32 `SendInput`.
+pub fn send_combo(ctrl: bool, alt: bool, shift: bool, win: bool, vk: u16) -> anyhow::Result<()> {
+    platform::press(ctrl, alt, shift, win, vk)
 }
 
 /// The newest video file written after `since` under `dirs` (depth 3), once its size
@@ -370,18 +381,26 @@ pub fn is_inside(path: &Path, root: &Path) -> bool {
 #[cfg(windows)]
 mod platform {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-        VK_LMENU, VK_LSHIFT,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+        VK_LWIN,
     };
 
-    fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    fn key(vk: VIRTUAL_KEY, up: bool, extended: bool) -> INPUT {
+        let mut flags = KEYBD_EVENT_FLAGS(0);
+        if extended {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            flags |= KEYEVENTF_KEYUP;
+        }
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: vk,
                     wScan: 0,
-                    dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                    dwFlags: flags,
                     time: 0,
                     dwExtraInfo: 0,
                 },
@@ -389,21 +408,33 @@ mod platform {
         }
     }
 
-    pub fn press(alt: bool, shift: bool, vk: u16) -> anyhow::Result<()> {
+    pub fn press(ctrl: bool, alt: bool, shift: bool, win: bool, vk: u16) -> anyhow::Result<()> {
         let mut seq: Vec<INPUT> = Vec::new();
-        if alt {
-            seq.push(key(VK_LMENU, false));
+        if win {
+            seq.push(key(VK_LWIN, false, true));
         }
-        if shift {
-            seq.push(key(VK_LSHIFT, false));
-        }
-        seq.push(key(VIRTUAL_KEY(vk), false));
-        seq.push(key(VIRTUAL_KEY(vk), true));
-        if shift {
-            seq.push(key(VK_LSHIFT, true));
+        if ctrl {
+            seq.push(key(VK_LCONTROL, false, false));
         }
         if alt {
-            seq.push(key(VK_LMENU, true));
+            seq.push(key(VK_LMENU, false, false));
+        }
+        if shift {
+            seq.push(key(VK_LSHIFT, false, false));
+        }
+        seq.push(key(VIRTUAL_KEY(vk), false, false));
+        seq.push(key(VIRTUAL_KEY(vk), true, false));
+        if shift {
+            seq.push(key(VK_LSHIFT, true, false));
+        }
+        if alt {
+            seq.push(key(VK_LMENU, true, false));
+        }
+        if ctrl {
+            seq.push(key(VK_LCONTROL, true, false));
+        }
+        if win {
+            seq.push(key(VK_LWIN, true, true));
         }
         let sent = unsafe { SendInput(&seq, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize != seq.len() {
@@ -415,7 +446,7 @@ mod platform {
 
 #[cfg(not(windows))]
 mod platform {
-    pub fn press(_alt: bool, _shift: bool, _vk: u16) -> anyhow::Result<()> {
+    pub fn press(_ctrl: bool, _alt: bool, _shift: bool, _win: bool, _vk: u16) -> anyhow::Result<()> {
         anyhow::bail!("só no Windows")
     }
 }
@@ -428,9 +459,11 @@ mod tests {
     fn replay_hotkeys_are_the_nvidia_app_defaults() {
         assert_eq!(ReplayAction::parse("save"), Some(ReplayAction::Save));
         assert_eq!(ReplayAction::parse("toggle"), Some(ReplayAction::Toggle));
+        assert_eq!(ReplayAction::parse("record"), Some(ReplayAction::Record));
         assert_eq!(ReplayAction::parse("x"), None);
         assert_eq!(ReplayAction::Save.hotkey(), (true, false, 0x79));
         assert_eq!(ReplayAction::Toggle.hotkey(), (true, true, 0x79));
+        assert_eq!(ReplayAction::Record.hotkey(), (true, false, 0x78));
     }
 
     #[test]
@@ -458,6 +491,10 @@ mod tests {
         assert_eq!(
             capture_args(ReplayAction::Toggle, Some(false)),
             serde_json::json!({"action": "toggle_instant_replay", "enable": false})
+        );
+        assert_eq!(
+            capture_args(ReplayAction::Record, Some(true)),
+            serde_json::json!({"action": "toggle_recording", "enable": true})
         );
     }
 

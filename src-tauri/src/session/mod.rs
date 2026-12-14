@@ -953,17 +953,27 @@ fn get_process_package_family_name(_pid: u32) -> Option<String> {
 }
 
 /// Captures other apps save while a game runs: Windows (`Imagens\Screenshots`,
-/// `Vídeos\Capturas`), the NVIDIA App (`Vídeos\<Jogo>`), Steam (`userdata\*\760\remote`)
+/// `Vídeos\Captures`), NVIDIA App (`NVSPCAPS` / `Vídeos\<Jogo>`), AMD Adrenalin
+/// (`Radeon ReLive` / registro AMD DVR), Steam (`userdata\*\760\remote`)
 /// and the launcher's own `Friendo Screenshots`.
 fn screenshot_watch_dirs() -> Vec<(PathBuf, usize)> {
     let mut dirs_to_check: Vec<(PathBuf, usize)> = Vec::new();
     if let Some(pics) = dirs::picture_dir() {
         dirs_to_check.push((pics.join("Screenshots"), 1));
         dirs_to_check.push((pics.join("Friendo Screenshots"), 2));
+        dirs_to_check.push((pics.join("Radeon ReLive"), 2));
     }
     if let Some(vids) = dirs::video_dir() {
         // Depth 2: Vídeos\Captures\x.mp4 and Vídeos\<Jogo>\clip.mp4 (NVIDIA App).
-        dirs_to_check.push((vids, 2));
+        dirs_to_check.push((vids.clone(), 2));
+        // Depth 3: Vídeos\Radeon ReLive\<Jogo>\clip.mp4 (AMD Adrenalin).
+        dirs_to_check.push((vids.join("Radeon ReLive"), 3));
+    }
+    if let Some(nv_dir) = crate::media::clip_watcher::nvidia_capture_dir() {
+        dirs_to_check.push((nv_dir, 3));
+    }
+    if let Some(amd_dir) = crate::media::replay::amd_custom_capture_dir() {
+        dirs_to_check.push((amd_dir, 3));
     }
     dirs_to_check.push((crate::app_data_dir().join("captures"), 1));
     for steam in crate::media::capture::steam_roots() {
@@ -1000,7 +1010,10 @@ fn scan_screenshot_files() -> HashSet<PathBuf> {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_lowercase();
-            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "mp4" | "mkv") {
+            if matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "avif" | "mp4" | "mkv" | "mov"
+            ) {
                 set.insert(p.to_path_buf());
             }
         }
