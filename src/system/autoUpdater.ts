@@ -17,7 +17,7 @@ export interface AppUpdateState {
 
 const INITIAL_STATE: AppUpdateState = {
   status: "idle",
-  currentVersion: "1.0.1",
+  currentVersion: "1.0.2",
   latestVersion: null,
   notes: null,
   progressPercent: null,
