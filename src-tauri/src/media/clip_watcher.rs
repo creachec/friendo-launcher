@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-const POLL: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_secs(1);
 const EXTS: &[&str] = &["mp4", "mkv", "mov", "webm", "m4v", "png", "jpg", "jpeg", "avif", "webp"];
 
 /// The NVIDIA App's capture folder (`Videos location` in its settings), else `Vídeos\NVIDIA`.

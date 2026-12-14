@@ -1304,6 +1304,61 @@ fn capture_game_title(state: &AppState, game_id: Option<&str>) -> Option<String>
     state.sessions.get_active_session().map(|s| s.game_title)
 }
 
+/// Guards against concurrent / rapid double-triggered captures (Guide combos + HUD).
+static SCREENSHOT_BUSY: AtomicBool = AtomicBool::new(false);
+static REPLAY_BUSY: AtomicBool = AtomicBool::new(false);
+
+struct AtomicFlagGuard(&'static AtomicBool);
+
+impl AtomicFlagGuard {
+    fn try_acquire(flag: &'static AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct ReplayInFlightGuard;
+
+impl ReplayInFlightGuard {
+    fn enter() -> Self {
+        system::toast_window::set_replay_in_flight(true);
+        Self
+    }
+}
+
+impl Drop for ReplayInFlightGuard {
+    fn drop(&mut self) {
+        system::toast_window::set_replay_in_flight(false);
+    }
+}
+
+fn try_debounce_guide_chord(is_replay: bool) -> bool {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+    const COOLDOWN: Duration = Duration::from_millis(1200);
+    static LAST: OnceLock<Mutex<(Option<Instant>, Option<Instant>)>> = OnceLock::new();
+    let mu = LAST.get_or_init(|| Mutex::new((None, None)));
+    let Ok(mut guard) = mu.lock() else {
+        return true;
+    };
+    let slot = if is_replay { &mut guard.1 } else { &mut guard.0 };
+    let now = Instant::now();
+    if let Some(prev) = *slot {
+        if now.saturating_duration_since(prev) < COOLDOWN {
+            return false;
+        }
+    }
+    *slot = Some(now);
+    true
+}
+
 /// Screenshot into `Friendo Screenshots\<Jogo>`.
 #[tauri::command]
 async fn capture_screenshot(
@@ -1311,13 +1366,42 @@ async fn capture_screenshot(
     state: State<'_, AppState>,
     game_id: Option<String>,
 ) -> Result<MediaGalleryItem, String> {
+    let Some(_busy) = AtomicFlagGuard::try_acquire(&SCREENSHOT_BUSY) else {
+        return Err("Captura já em andamento.".into());
+    };
     let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
     let _ = app.asset_protocol_scope().allow_directory(&root, true);
     let title = capture_game_title(&state, game_id.as_deref());
-    tokio::task::spawn_blocking(move || capture::capture_screenshot(&root, game_id.as_deref(), title.as_deref()))
-        .await
-        .map_err(err_str)?
-        .map_err(err_str)
+    let res = tokio::task::spawn_blocking(move || {
+        capture::capture_screenshot(&root, game_id.as_deref(), title.as_deref())
+    })
+    .await
+    .map_err(err_str)
+    .and_then(|inner| inner.map_err(err_str));
+    match &res {
+        Ok(item) => {
+            let _ = app.emit("capture-saved", item);
+            let _ = system::toast_window::emit_capture_toast(
+                &app,
+                system::toast_window::CaptureToastKind::Photo,
+                Some(&item.id),
+                false,
+                "Captura salva",
+                &item.folder_label,
+            );
+        }
+        Err(e) => {
+            let _ = system::toast_window::emit_capture_toast(
+                &app,
+                system::toast_window::CaptureToastKind::Photo,
+                None,
+                true,
+                "Captura não salva",
+                e,
+            );
+        }
+    }
+    res
 }
 
 #[derive(serde::Serialize)]
@@ -1327,17 +1411,83 @@ struct NvidiaReplayResult {
     running: bool,
     /// Instant Replay state after the action, when the NVIDIA App reports it.
     instant_replay_on: Option<bool>,
+    /// Whether NVIDIA Overlay's own notifications are enabled, when reported.
+    notifications_enabled: Option<bool>,
+    /// False when NVIDIA Overlay already shows its own capture notification.
+    friendo_should_notify: bool,
     /// The saved clip, copied into Friendo Screenshots (save only; None if it did not show up).
     item: Option<MediaGalleryItem>,
     /// Why nothing happened (Instant Replay off...).
     message: Option<String>,
 }
 
+/// Single notification path for Instant Replay saves (both Guide + Up and HUD button).
+/// When NVIDIA Overlay notifications are active, stays silent on success so only NVIDIA's
+/// native toast appears; always shows a single Friendo toast on errors or when NVIDIA
+/// notifications are turned off.
+fn notify_nvidia_replay_outcome(app: &AppHandle, res: &Result<NvidiaReplayResult, String>) {
+    use system::toast_window::{emit_capture_toast, CaptureToastKind};
+    match res {
+        Ok(r) if !r.running => {
+            let _ = emit_capture_toast(
+                app,
+                CaptureToastKind::Clip,
+                None,
+                true,
+                "NVIDIA App não encontrado",
+                "A repetição instantânea precisa do NVIDIA App aberto.",
+            );
+        }
+        Ok(r) => match (&r.message, &r.item) {
+            (Some(msg), _) => {
+                let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, "Repetição não salva", msg);
+            }
+            (None, Some(item)) if r.friendo_should_notify => {
+                let _ = emit_capture_toast(
+                    app,
+                    CaptureToastKind::Clip,
+                    Some(&item.id),
+                    false,
+                    "Clipe salvo",
+                    &item.folder_label,
+                );
+            }
+            (None, None) if r.friendo_should_notify => {
+                let _ = emit_capture_toast(
+                    app,
+                    CaptureToastKind::Clip,
+                    None,
+                    false,
+                    "Repetição pedida ao NVIDIA App",
+                    "O clipe vai para a Galeria quando o NVIDIA App terminar de salvar.",
+                );
+            }
+            (None, _) => {}
+        },
+        Err(e) => {
+            let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, "Repetição não salva", e);
+        }
+    }
+}
+
 /// HUD: NVIDIA Instant Replay. `action` = "save" (last minutes) or "toggle" (on/off).
 /// Through the NVIDIA App's MCP server, else its hotkeys.
 #[tauri::command]
 async fn nvidia_replay(app: AppHandle, action: String, game_id: Option<String>) -> Result<NvidiaReplayResult, String> {
-    run_nvidia_replay(&app, &action, game_id).await
+    let is_save = action == "save";
+    let _busy = if is_save {
+        match AtomicFlagGuard::try_acquire(&REPLAY_BUSY) {
+            Some(g) => Some(g),
+            None => return Err("Salvamento de repetição já em andamento.".into()),
+        }
+    } else {
+        None
+    };
+    let res = run_nvidia_replay(&app, &action, game_id).await;
+    if is_save {
+        notify_nvidia_replay_outcome(&app, &res);
+    }
+    res
 }
 
 /// The HUD buttons and the Guide + Up combo.
@@ -1351,8 +1501,22 @@ async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String
 
     let status = nvidia::status().await;
     if !status.running && !status.mcp {
-        return Ok(NvidiaReplayResult { running: false, instant_replay_on: None, item: None, message: None });
+        return Ok(NvidiaReplayResult {
+            running: false,
+            instant_replay_on: None,
+            notifications_enabled: None,
+            friendo_should_notify: true,
+            item: None,
+            message: None,
+        });
     }
+    let friendo_should_notify =
+        nvidia::should_friendo_notify_nvidia_capture(true, status.notifications_enabled);
+    let _in_flight = if act == nvidia::ReplayAction::Save {
+        Some(ReplayInFlightGuard::enter())
+    } else {
+        None
+    };
     let since = std::time::SystemTime::now();
     let mut replay_on = status.instant_replay_on;
     if status.mcp {
@@ -1360,6 +1524,8 @@ async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String
             return Ok(NvidiaReplayResult {
                 running: true,
                 instant_replay_on: Some(false),
+                notifications_enabled: status.notifications_enabled,
+                friendo_should_notify,
                 item: None,
                 message: Some("A repetição instantânea está desligada. Ligue na aba Capturar.".into()),
             });
@@ -1378,7 +1544,14 @@ async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String
             .map_err(err_str)?;
     }
     if act != nvidia::ReplayAction::Save {
-        return Ok(NvidiaReplayResult { running: true, instant_replay_on: replay_on, item: None, message: None });
+        return Ok(NvidiaReplayResult {
+            running: true,
+            instant_replay_on: replay_on,
+            notifications_enabled: status.notifications_enabled,
+            friendo_should_notify,
+            item: None,
+            message: None,
+        });
     }
     // The clip watcher copies the new clip into the captures folder (game subfolder);
     // wait for it so the HUD can say where it went.
@@ -1391,27 +1564,36 @@ async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
-    Ok(NvidiaReplayResult { running: true, instant_replay_on: replay_on, item, message: None })
+    Ok(NvidiaReplayResult {
+        running: true,
+        instant_replay_on: replay_on,
+        notifications_enabled: status.notifications_enabled,
+        friendo_should_notify,
+        item,
+        message: None,
+    })
 }
 
 /// Guide + Up (instant replay) and Guide + Down (screenshot), from the controller
-/// anywhere: over a game, in the launcher or on the desktop. Says how it went in a toast.
+/// anywhere: over a game, in the launcher or on the desktop.
 async fn run_guide_capture(app: AppHandle, what: String) {
-    use system::toast_window::quick_toast;
-    let game_id = app.state::<AppState>().sessions.get_active_session().map(|s| s.game_id);
-    if what == "replay" {
-        quick_toast(&app, "Salvando a repetição instantânea…", "");
-        match run_nvidia_replay(&app, "save", game_id).await {
-            Ok(r) if !r.running => quick_toast(&app, "NVIDIA App não encontrado", "A repetição instantânea precisa do NVIDIA App aberto."),
-            Ok(r) => match (r.message, r.item) {
-                (Some(msg), _) => quick_toast(&app, "Repetição não salva", &msg),
-                (None, Some(item)) => quick_toast(&app, "Repetição salva", &item.title),
-                (None, None) => quick_toast(&app, "Repetição pedida ao NVIDIA App", "O clipe vai para a Galeria quando o NVIDIA App terminar de salvar."),
-            },
-            Err(e) => quick_toast(&app, "Repetição não salva", &e),
-        }
+    use system::toast_window::{emit_capture_toast, CaptureToastKind};
+    let is_replay = what == "replay";
+    if !try_debounce_guide_chord(is_replay) {
         return;
     }
+    let game_id = app.state::<AppState>().sessions.get_active_session().map(|s| s.game_id);
+    if is_replay {
+        let Some(_busy) = AtomicFlagGuard::try_acquire(&REPLAY_BUSY) else {
+            return;
+        };
+        let res = run_nvidia_replay(&app, "save", game_id).await;
+        notify_nvidia_replay_outcome(&app, &res);
+        return;
+    }
+    let Some(_busy) = AtomicFlagGuard::try_acquire(&SCREENSHOT_BUSY) else {
+        return;
+    };
     let (root, title) = {
         let state = app.state::<AppState>();
         let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
@@ -1420,9 +1602,37 @@ async fn run_guide_capture(app: AppHandle, what: String) {
     let _ = app.asset_protocol_scope().allow_directory(&root, true);
     let res = tokio::task::spawn_blocking(move || capture::capture_screenshot(&root, game_id.as_deref(), title.as_deref())).await;
     match res {
-        Ok(Ok(item)) => quick_toast(&app, "Captura salva", &item.title),
-        Ok(Err(e)) => quick_toast(&app, "Captura não salva", &e.to_string()),
-        Err(e) => quick_toast(&app, "Captura não salva", &e.to_string()),
+        Ok(Ok(item)) => {
+            let _ = app.emit("capture-saved", &item);
+            let _ = emit_capture_toast(
+                &app,
+                CaptureToastKind::Photo,
+                Some(&item.id),
+                false,
+                "Captura salva",
+                &item.folder_label,
+            );
+        }
+        Ok(Err(e)) => {
+            let _ = emit_capture_toast(
+                &app,
+                CaptureToastKind::Photo,
+                None,
+                true,
+                "Captura não salva",
+                &e.to_string(),
+            );
+        }
+        Err(e) => {
+            let _ = emit_capture_toast(
+                &app,
+                CaptureToastKind::Photo,
+                None,
+                true,
+                "Captura não salva",
+                &e.to_string(),
+            );
+        }
     }
 }
 
@@ -1900,6 +2110,7 @@ async fn restore_backup_zip(
     // UI has shown the result.
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(1800));
+        system::single_instance::release();
         app.restart();
     });
     Ok(BackupRestorePayload {
@@ -1951,6 +2162,7 @@ fn app_power_action(app: AppHandle, action: String) -> Result<(), String> {
             }
         }
         "restart" => {
+            system::single_instance::release();
             app.restart();
         }
         "close" | "quit" => {
@@ -1992,6 +2204,9 @@ fn app_power_action(app: AppHandle, action: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if !system::single_instance::install() {
+        return;
+    }
     let data_dir = app_data_dir();
     let db = Arc::new(Database::open(&data_dir).expect("failed to open Friendo Launcher SQLite DB"));
     let vault = Arc::new(SecretVault::new(data_dir.clone()));
@@ -2051,25 +2266,29 @@ pub fn run() {
                     game_title: Box::new(move || sessions.get_active_session().map(|s| s.game_title)),
                     on_import: Box::new(move |item| {
                         let _ = h.emit("capture-saved", item);
-                        // The HUD says it itself; otherwise a notification (over the game too).
-                        let hud_open = h.get_webview_window("overlay").and_then(|o| o.is_visible().ok()).unwrap_or(false);
-                        if !hud_open {
-                            let clip = item.kind == "clip";
-                            let _ = h.emit(
-                                "dash-notification",
-                                models::DashNotification {
-                                    id: format!("capture:{}", item.id),
-                                    kind: "system".into(),
-                                    title: if clip { "Clipe salvo".into() } else { "Captura salva".into() },
-                                    body: format!("Capturas · {}", item.folder_label),
-                                    source_app: Some("Friendo Launcher".into()),
-                                    chirper_id: None,
-                                    icon_url: None,
-                                    timestamp: chrono::Utc::now().timestamp_millis(),
-                                    read: false,
-                                },
-                            );
+                        // Guide/HUD replay saves handle their own outcome; avoid competing alerts.
+                        if system::toast_window::is_replay_in_flight() {
+                            return;
                         }
+                        // NVIDIA Overlay notifications cannot be toggled safely via API; when active,
+                        // keep ONLY NVIDIA's notification visible so print/clip alerts never overlap.
+                        if media::nvidia::notifications_active_blocking() {
+                            return;
+                        }
+                        let kind = if item.kind == "clip" {
+                            system::toast_window::CaptureToastKind::Clip
+                        } else {
+                            system::toast_window::CaptureToastKind::Photo
+                        };
+                        let title = if item.kind == "clip" { "Clipe salvo" } else { "Captura salva" };
+                        let _ = system::toast_window::emit_capture_toast(
+                            &h,
+                            kind,
+                            Some(&item.id),
+                            false,
+                            title,
+                            &item.folder_label,
+                        );
                     }),
                 });
             }
@@ -2306,6 +2525,7 @@ pub fn run() {
             // Never leave a game paused by the HUD when the launcher closes.
             if let tauri::RunEvent::Exit = event {
                 system::hud_focus::release();
+                system::single_instance::release();
             }
         });
 }

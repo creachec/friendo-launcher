@@ -8,7 +8,12 @@ export const TOAST_MS = 5_000;
 
 /** Notifications waiting to be shown, one at a time (newest last, at most 4 kept). */
 export function enqueueToast(queue: DashNotification[], n: DashNotification): DashNotification[] {
-  if (queue.some((q) => q.id === n.id)) return queue;
+  const idx = queue.findIndex((q) => q.id === n.id);
+  if (idx >= 0) {
+    const next = [...queue];
+    next[idx] = n;
+    return next;
+  }
   return [...queue, n].slice(-4);
 }
 
@@ -62,11 +67,11 @@ export function ToastWindowApp() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [current?.id]);
+  }, [current?.id, current?.timestamp]);
 
   if (!current) return null;
   return (
-    <div class="toastwin" key={current.id} role="status">
+    <div class="toastwin" key={`${current.id}:${current.timestamp}`} role="status">
       {current.iconUrl ? (
         <img class="toastwin-icon" src={current.iconUrl} alt="" />
       ) : (

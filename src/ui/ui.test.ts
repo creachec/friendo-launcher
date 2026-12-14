@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { focusRadius, focusVisual } from "./HdrSurface";
 import { glyphFor } from "./glyphs";
 import { mergeHints } from "./hints";
+import { dismissToast, pushToast, toasts } from "./toast";
 
 describe("button glyphs", () => {
   it("labels face buttons by family", () => {
@@ -67,5 +68,20 @@ describe("contorno HDR", () => {
     art.className = className;
     button.append(art, "Legenda");
     expect(focusVisual(button)).toBe(art);
+  });
+});
+
+describe("toast deduplication", () => {
+  it("replaces capture toasts with the same id in place instead of stacking", () => {
+    toasts.value = [];
+    pushToast({ id: "capture-toast:photo", kind: "info", title: "Captura salva", body: "Jogo A" });
+    pushToast({ id: "capture-toast:photo", kind: "info", title: "Captura salva", body: "Jogo B" });
+    pushToast({ id: "capture-toast:clip", kind: "info", title: "Clipe salvo", body: "Jogo B" });
+    expect(toasts.value).toHaveLength(2);
+    expect(toasts.value.find((t) => t.id === "capture-toast:photo")?.body).toBe("Jogo B");
+    expect(toasts.value.find((t) => t.id === "capture-toast:clip")?.body).toBe("Jogo B");
+    dismissToast("capture-toast:photo");
+    dismissToast("capture-toast:clip");
+    expect(toasts.value).toHaveLength(0);
   });
 });

@@ -180,11 +180,22 @@ async function shoot(sess: ActiveGameSession | null): Promise<void> {
     api
       .captureScreenshot(sess?.gameId)
       .then((item) => {
-        soundEngine.playConfirm();
-        pushToast({ kind: "info", title: "Captura salva", body: `Friendo Screenshots · ${item.folderLabel}`.trim() });
+        if (!api.isTauriRuntime()) {
+          soundEngine.playConfirm();
+          pushToast({
+            id: "capture-toast:photo",
+            kind: "info",
+            title: "Captura salva",
+            body: item.folderLabel,
+          });
+        }
       })
-      .catch((e) => pushToast({ kind: "error", title: "Captura falhou", body: String(e) }));
-  }, 350);
+      .catch((e) => {
+        if (!api.isTauriRuntime()) {
+          pushToast({ id: "capture-toast:photo", kind: "error", title: "Captura falhou", body: String(e) });
+        }
+      });
+  }, 120);
 }
 
 async function replay(action: "save" | "toggle", sess: ActiveGameSession | null): Promise<void> {
@@ -193,21 +204,37 @@ async function replay(action: "save" | "toggle", sess: ActiveGameSession | null)
   try {
     if (action === "save") await close();
     const r = await api.nvidiaReplay(action, sess?.gameId);
-    nvidia.value = { ...(nvidia.value ?? { mcp: false, recording: null }), running: r.running, instantReplayOn: r.instantReplayOn };
+    nvidia.value = {
+      ...(nvidia.value ?? { mcp: false, recording: null }),
+      running: r.running,
+      instantReplayOn: r.instantReplayOn,
+      notificationsEnabled: r.notificationsEnabled ?? nvidia.value?.notificationsEnabled ?? null,
+    };
+    if (action === "save") {
+      // Backend emits a single toast over the game (or stays silent when NVIDIA notifies).
+      if (!api.isTauriRuntime()) {
+        if (!r.running) {
+          pushToast({ id: "capture-toast:clip", kind: "error", title: "NVIDIA App fechado", body: "Abra o NVIDIA App para usar a repetição instantânea." });
+        } else if (r.message) {
+          pushToast({ id: "capture-toast:clip", kind: "error", title: "Repetição instantânea", body: r.message });
+        } else if (r.item && r.friendoShouldNotify !== false) {
+          soundEngine.playConfirm();
+          pushToast({ id: "capture-toast:clip", kind: "info", title: "Clipe salvo", body: r.item.folderLabel });
+        }
+      }
+      return;
+    }
     if (!r.running) {
       pushToast({ kind: "error", title: "NVIDIA App fechado", body: "Abra o NVIDIA App para usar a repetição instantânea." });
     } else if (r.message) {
       pushToast({ kind: "error", title: "Repetição instantânea", body: r.message });
-    } else if (action === "toggle") {
-      pushToast({ kind: "info", title: r.instantReplayOn === false ? "Repetição desligada" : "Repetição ligada", body: "NVIDIA App" });
-    } else if (r.item) {
-      soundEngine.playConfirm();
-      pushToast({ kind: "info", title: "Clipe salvo", body: `Friendo Screenshots · ${r.item.folderLabel}`.trim() });
     } else {
-      pushToast({ kind: "error", title: "Clipe não apareceu", body: "Confira se a Repetição instantânea está ligada no NVIDIA App." });
+      pushToast({ kind: "info", title: r.instantReplayOn === false ? "Repetição desligada" : "Repetição ligada", body: "NVIDIA App" });
     }
   } catch (e) {
-    pushToast({ kind: "error", title: "Repetição falhou", body: String(e) });
+    if (action === "toggle" || !api.isTauriRuntime()) {
+      pushToast({ kind: "error", title: "Repetição falhou", body: String(e) });
+    }
   } finally {
     replayBusy.value = false;
   }
@@ -815,8 +842,14 @@ export function OverlayApp() {
       api.subscribeEvent<AchievementRecord>("achievement-unlocked", (a) => {
         pushToast({ kind: "achievement", title: a.title, body: a.gameTitle });
       }),
-      api.subscribeEvent<DashNotification>("dash-notification", (n) => pushToast({ kind: "info", title: n.title, body: n.body })),
-      api.subscribeEvent<DashNotification>("quick-toast", (n) => pushToast({ kind: "info", title: n.title, body: n.body || undefined })),
+      api.subscribeEvent<DashNotification>("dash-notification", (n) => {
+        if (!shown.peek()) return;
+        pushToast({ id: n.id, kind: "info", title: n.title, body: n.body });
+      }),
+      api.subscribeEvent<DashNotification>("quick-toast", (n) => {
+        if (!shown.peek()) return;
+        pushToast({ id: n.id, kind: "info", title: n.title, body: n.body || undefined });
+      }),
     ];
     // Shown or hidden by a path that sends no event: the window gains or loses focus.
     void syncShown();
