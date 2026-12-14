@@ -71,7 +71,7 @@ export function ToastWindowApp() {
 
   if (!current) return null;
   return (
-    <div class="toastwin" key={`${current.id}:${current.timestamp}`} role="status">
+    <div class="toastwin" data-error={current.isError ? "" : undefined} key={`${current.id}:${current.timestamp}`} role="status">
       {current.iconUrl ? (
         <img class="toastwin-icon" src={current.iconUrl} alt="" />
       ) : (

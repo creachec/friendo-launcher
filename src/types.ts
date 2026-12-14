@@ -361,6 +361,7 @@ export interface DashNotification {
     | "netplay_invite"
     | "windows_toast"
     | "system";
+  isError?: boolean;
   title: string;
   body: string;
   sourceApp?: string | null;

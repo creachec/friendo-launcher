@@ -1342,7 +1342,11 @@ impl Drop for ReplayInFlightGuard {
 fn try_debounce_guide_chord(is_replay: bool) -> bool {
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
-    const COOLDOWN: Duration = Duration::from_millis(1200);
+    let cooldown = if is_replay {
+        Duration::from_millis(1200)
+    } else {
+        Duration::from_millis(600)
+    };
     static LAST: OnceLock<Mutex<(Option<Instant>, Option<Instant>)>> = OnceLock::new();
     let mu = LAST.get_or_init(|| Mutex::new((None, None)));
     let Ok(mut guard) = mu.lock() else {
@@ -1351,7 +1355,7 @@ fn try_debounce_guide_chord(is_replay: bool) -> bool {
     let slot = if is_replay { &mut guard.1 } else { &mut guard.0 };
     let now = Instant::now();
     if let Some(prev) = *slot {
-        if now.saturating_duration_since(prev) < COOLDOWN {
+        if now.saturating_duration_since(prev) < cooldown {
             return false;
         }
     }
@@ -1359,49 +1363,196 @@ fn try_debounce_guide_chord(is_replay: bool) -> bool {
     true
 }
 
-/// Screenshot into `Friendo Screenshots\<Jogo>`.
-#[tauri::command]
-async fn capture_screenshot(
+fn screenshot_save_slots() -> &'static Arc<tokio::sync::Semaphore> {
+    use std::sync::OnceLock;
+    static SLOTS: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    // Bounded in-flight encode slots (acquired BEFORE grabbing pixels so bursts
+    // never retain unbounded 30-60 MB raw HDR frames in RAM).
+    SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4)))
+}
+
+fn hud_is_visible(app: &AppHandle) -> bool {
+    system::hud_focus::is_open()
+        || app
+            .get_webview_window("overlay")
+            .and_then(|w| w.is_visible().ok())
+            .unwrap_or(false)
+}
+
+/// Ensures the DWM has composited at least one frame after the HUD hid so the
+/// overlay never leaks into a HUD-triggered screenshot, without relying on a
+/// throttled JS `setTimeout` inside a hidden WebView2.
+async fn settle_after_hud_hide() {
+    const MIN_SETTLE: std::time::Duration = std::time::Duration::from_millis(55);
+    if let Some(elapsed) = system::hud_focus::elapsed_since_hidden() {
+        if let Some(rem) = MIN_SETTLE.checked_sub(elapsed) {
+            tokio::time::sleep(rem).await;
+        }
+    }
+    #[cfg(windows)]
+    let _ = tokio::task::spawn_blocking(|| unsafe {
+        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+    })
+    .await;
+}
+
+/// Two-phase screenshot pipeline:
+/// 1. Reserves a bounded background-save slot BEFORE touching screen memory, grabs
+///    raw pixels into RAM (~15-40 ms via native DXGI or GDI), and immediately shows
+///    one instant capture toast ("Tela capturada").
+/// 2. Encodes and writes HDR10 AVIF / fast PNG in background, emitting `capture-saved`
+///    on success or surfacing an error toast if the disk write fails.
+async fn start_fast_screenshot(
     app: AppHandle,
-    state: State<'_, AppState>,
     game_id: Option<String>,
-) -> Result<MediaGalleryItem, String> {
-    let Some(_busy) = AtomicFlagGuard::try_acquire(&SCREENSHOT_BUSY) else {
+    settle_hud: bool,
+) -> Result<tokio::task::JoinHandle<Result<MediaGalleryItem, String>>, String> {
+    use std::time::Instant;
+    use system::toast_window::{emit_capture_save_error, emit_capture_toast, CaptureToastKind};
+
+    let Some(busy) = AtomicFlagGuard::try_acquire(&SCREENSHOT_BUSY) else {
         return Err("Captura já em andamento.".into());
     };
-    let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
+    let Ok(save_permit) = Arc::clone(screenshot_save_slots()).try_acquire_owned() else {
+        let msg = "Aguarde as capturas anteriores terminarem de gravar.";
+        let _ = emit_capture_toast(
+            &app,
+            CaptureToastKind::Photo,
+            None,
+            true,
+            "Muitas capturas em andamento",
+            msg,
+        );
+        return Err(msg.into());
+    };
+
+    let hud_gen = if settle_hud {
+        let g = system::hud_focus::state_generation();
+        settle_after_hud_hide().await;
+        if hud_is_visible(&app) || system::hud_focus::state_generation() != g {
+            let msg = "Captura interrompida porque o HUD foi reaberto.";
+            let _ = emit_capture_toast(
+                &app,
+                CaptureToastKind::Photo,
+                None,
+                true,
+                "Captura cancelada",
+                msg,
+            );
+            return Err(msg.into());
+        }
+        Some(g)
+    } else {
+        None
+    };
+
+    let (root, title) = {
+        let state = app.state::<AppState>();
+        let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
+        (root, capture_game_title(&state, game_id.as_deref()))
+    };
     let _ = app.asset_protocol_scope().allow_directory(&root, true);
-    let title = capture_game_title(&state, game_id.as_deref());
-    let res = tokio::task::spawn_blocking(move || {
-        capture::capture_screenshot(&root, game_id.as_deref(), title.as_deref())
+
+    let t0 = Instant::now();
+    let grab_res = tokio::task::spawn_blocking(move || {
+        capture::grab_screenshot_frame(&root, game_id.as_deref(), title.as_deref())
     })
     .await
     .map_err(err_str)
     .and_then(|inner| inner.map_err(err_str));
-    match &res {
-        Ok(item) => {
-            let _ = app.emit("capture-saved", item);
-            let _ = system::toast_window::emit_capture_toast(
+
+    // If the HUD reopened while grabbing the screen, discard the frame instead of saving the HUD.
+    if let Some(g) = hud_gen {
+        if hud_is_visible(&app) || system::hud_focus::state_generation() != g {
+            let msg = "Captura interrompida porque o HUD foi reaberto.";
+            let _ = emit_capture_toast(
                 &app,
-                system::toast_window::CaptureToastKind::Photo,
-                Some(&item.id),
-                false,
-                "Captura salva",
-                &item.folder_label,
+                CaptureToastKind::Photo,
+                None,
+                true,
+                "Captura cancelada",
+                msg,
             );
+            return Err(msg.into());
         }
+    }
+
+    let prepared = match grab_res {
+        Ok(p) => p,
         Err(e) => {
-            let _ = system::toast_window::emit_capture_toast(
+            let _ = emit_capture_toast(
                 &app,
-                system::toast_window::CaptureToastKind::Photo,
+                CaptureToastKind::Photo,
                 None,
                 true,
                 "Captura não salva",
-                e,
+                &e,
             );
+            return Err(e);
         }
-    }
-    res
+    };
+
+    let shot_key = prepared.base_stem.clone();
+    let label = prepared.label.clone();
+    let kind_tag = if prepared.is_hdr() { "HDR" } else { "SDR" };
+    system::diag::log(format!(
+        "screenshot grab: {}ms ({kind_tag})",
+        t0.elapsed().as_millis()
+    ));
+
+    // Frame is safely in RAM and save slot is reserved: show one immediate toast
+    // without blocking on AVIF/PNG encoding or flashing a second progress toast.
+    let _ = emit_capture_toast(
+        &app,
+        CaptureToastKind::Photo,
+        Some(&shot_key),
+        false,
+        "Tela capturada",
+        &label,
+    );
+    drop(busy);
+
+    let save_handle = tokio::spawn(async move {
+        let _permit = save_permit;
+        let t_save = Instant::now();
+        let res = tokio::task::spawn_blocking(move || capture::save_prepared_screenshot(prepared))
+            .await
+            .map_err(err_str)
+            .and_then(|inner| inner.map_err(err_str));
+        match &res {
+            Ok(item) => {
+                system::diag::log(format!(
+                    "screenshot save: {}ms ({})",
+                    t_save.elapsed().as_millis(),
+                    item.file_path
+                ));
+                let _ = app.emit("capture-saved", item);
+            }
+            Err(e) => {
+                system::diag::log(format!("screenshot save falhou: {e}"));
+                let _ = emit_capture_save_error(
+                    &app,
+                    CaptureToastKind::Photo,
+                    &shot_key,
+                    "Captura não salva",
+                    e,
+                );
+            }
+        }
+        res
+    });
+
+    Ok(save_handle)
+}
+
+/// Screenshot into `Friendo Screenshots\<Jogo>`.
+#[tauri::command]
+async fn capture_screenshot(
+    app: AppHandle,
+    game_id: Option<String>,
+) -> Result<MediaGalleryItem, String> {
+    let save_handle = start_fast_screenshot(app, game_id, true).await?;
+    save_handle.await.map_err(err_str)?
 }
 
 #[derive(serde::Serialize)]
@@ -1612,7 +1763,6 @@ async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String
 /// Guide + Up (instant replay) and Guide + Down (screenshot), from the controller
 /// anywhere: over a game, in the launcher or on the desktop.
 async fn run_guide_capture(app: AppHandle, what: String) {
-    use system::toast_window::{emit_capture_toast, CaptureToastKind};
     let is_replay = what == "replay";
     if !try_debounce_guide_chord(is_replay) {
         return;
@@ -1626,49 +1776,7 @@ async fn run_guide_capture(app: AppHandle, what: String) {
         notify_replay_outcome(&app, "save", &res);
         return;
     }
-    let Some(_busy) = AtomicFlagGuard::try_acquire(&SCREENSHOT_BUSY) else {
-        return;
-    };
-    let (root, title) = {
-        let state = app.state::<AppState>();
-        let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
-        (root, capture_game_title(&state, game_id.as_deref()))
-    };
-    let _ = app.asset_protocol_scope().allow_directory(&root, true);
-    let res = tokio::task::spawn_blocking(move || capture::capture_screenshot(&root, game_id.as_deref(), title.as_deref())).await;
-    match res {
-        Ok(Ok(item)) => {
-            let _ = app.emit("capture-saved", &item);
-            let _ = emit_capture_toast(
-                &app,
-                CaptureToastKind::Photo,
-                Some(&item.id),
-                false,
-                "Captura salva",
-                &item.folder_label,
-            );
-        }
-        Ok(Err(e)) => {
-            let _ = emit_capture_toast(
-                &app,
-                CaptureToastKind::Photo,
-                None,
-                true,
-                "Captura não salva",
-                &e.to_string(),
-            );
-        }
-        Err(e) => {
-            let _ = emit_capture_toast(
-                &app,
-                CaptureToastKind::Photo,
-                None,
-                true,
-                "Captura não salva",
-                &e.to_string(),
-            );
-        }
-    }
+    let _ = start_fast_screenshot(app, game_id, false).await;
 }
 
 #[tauri::command]
@@ -2296,6 +2404,8 @@ pub fn run() {
             if let Err(e) = system::toast_window::create(app.handle()) {
                 eprintln!("toast window not created: {e}");
             }
+            // Pre-warm D3D11 on HDR displays so even the first screenshot grabs in ~20-40 ms.
+            std::thread::spawn(media::hdr::warm_up);
             let handle = app.handle().clone();
 
             // Captures (replay, recordings, screenshots) from NVIDIA App, AMD Adrenalin
