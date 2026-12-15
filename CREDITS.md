@@ -53,7 +53,7 @@ Criados para o Friendo Launcher e distribuídos sob a **Licença MIT** do projet
 
 | Item | Onde fica |
 |---|---|
-| Pacote de efeitos sonoros e trilhas ambientes | `public/sounds/friendo/` |
+| [Partituras, síntese de efeitos e oito trilhas de menu](scripts/audio/README.md) | `public/sounds/friendo/` |
 | Papéis de parede dos temas Órbita e Lúmen | `public/themes/orbita.webp` e `public/themes/lumen.webp` |
 | Ícone do Friendo Launcher | `src-tauri/icons/` |
 

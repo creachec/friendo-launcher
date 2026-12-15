@@ -1,7 +1,7 @@
 // ============================================================================
 // Friendo Launcher — console sound engine + audio handoff.
 // Every cue plays an original synthesized sample in `public/sounds/friendo/`.
-// Theme packs choose which samples play and their subtle pitch contour.
+// Each theme has bespoke surfaces and a matching menu score.
 // ============================================================================
 
 /** Navigation sound families chosen by the theme manifest (ADR-0005). */
@@ -30,14 +30,8 @@ export type Cue =
 
 const BASE = "/sounds/friendo/";
 
-/** Sample per cue, shared by every pack unless the pack overrides it. */
-const DEFAULT_SAMPLES: Record<Cue, string> = {
-  tick: "nav_cursor",
-  confirm: "nav_select",
-  back: "nav_back",
-  category: "nav_page_swipe",
-  open: "nav_open",
-  close: "nav_close",
+type Navigation = "tick" | "confirm" | "back" | "category" | "open" | "close";
+const SHARED_SAMPLES: Record<Exclude<Cue, Navigation>, string> = {
   launch: "launch_chime",
   trophy: "enter",
   trophyHardcore: "profile_tab",
@@ -52,24 +46,19 @@ const DEFAULT_SAMPLES: Record<Cue, string> = {
   peel: "peel_fast",
 };
 
-/** What each theme pack changes. */
-export const PACK_SAMPLES: Record<SoundPack, Partial<Record<Cue, string>>> = {
-  classic: { category: "switch_shortcut_xmb", open: "window_chat", close: "nav_close" },
-  orbit: { tick: "nav_cursor", confirm: "enter", category: "orbit_tab", back: "nav_back", open: "nav_open", close: "close" },
-  lumen: { tick: "nav_cursor2", confirm: "confirm", back: "nav_close", category: "nav_page_swipe", open: "vita_open", close: "shop_close" },
-  covers: { tick: "nav_cursor2", category: "switch_shortcut_xmb", confirm: "nav_select", back: "nav_cancel", close: "close" },
-  velvet: { confirm: "confirm", back: "nav_close", tick: "nav_cursor" },
-  bubble: { tick: "nav_cursor2", back: "nav_cancel", open: "vita_open", close: "vita_menu_close" },
+type Surface = Record<Navigation, string> & Partial<Record<Exclude<Cue, Navigation>, string>>;
+export const PACK_SAMPLES: Record<SoundPack, Surface> = {
+  classic: { tick: "nav_cursor", confirm: "nav_select", back: "nav_back", category: "switch_shortcut_xmb", open: "window_chat", close: "nav_close" },
+  orbit: { tick: "orbit_tick", confirm: "orbit_select", back: "orbit_back", category: "orbit_tab", open: "orbit_open", close: "close" },
+  lumen: { tick: "lumen_tick", confirm: "lumen_select", back: "lumen_back", category: "lumen_tab", open: "lumen_open", close: "shop_close" },
+  covers: { tick: "covers_tick", confirm: "covers_select", back: "covers_back", category: "covers_tab", open: "covers_open", close: "covers_close" },
+  velvet: { tick: "velvet_tick", confirm: "confirm", back: "velvet_back", category: "velvet_tab", open: "velvet_open", close: "velvet_close" },
+  bubble: { tick: "crystal_tick", confirm: "crystal_select", back: "crystal_back", category: "nav_page_swipe", open: "nav_open", close: "crystal_close" },
   vita: {
-    tick: "nav_cursor2",
-    back: "nav_cancel",
-    category: "vita_page_navigate",
-    open: "vita_open",
-    close: "vita_menu_close",
-    boot: "boot_vita",
-    launch: "bubble_launch",
+    tick: "nav_cursor2", confirm: "vita_select", back: "nav_cancel", category: "vita_page_navigate",
+    open: "vita_open", close: "vita_menu_close", boot: "boot_vita", launch: "bubble_launch",
   },
-  chiptune: { tick: "nav_cursor", confirm: "confirm", back: "nav_cancel", category: "nav_friend", open: "enter", close: "shop_close" },
+  chiptune: { tick: "pixel_tick", confirm: "pixel_select", back: "pixel_back", category: "pixel_tab", open: "pixel_open", close: "pixel_close" },
 };
 
 /** Per-cue loudness (the raw samples are mastered differently). */
@@ -95,17 +84,18 @@ const CHIRPER_CLIPS: Record<string, string[]> = {
 export const PACK_BGM: Record<SoundPack, string> = {
   classic: BASE + "bgm/classic.mp3",
   velvet: BASE + "bgm/default.mp3",
-  bubble: BASE + "bgm/default.mp3",
+  bubble: BASE + "bgm/bubble.mp3",
   vita: BASE + "bgm/usagi.mp3",
-  covers: BASE + "bgm/classic.mp3",
-  orbit: BASE + "bgm/default.mp3",
-  lumen: BASE + "bgm/classic.mp3",
-  chiptune: BASE + "bgm/classic.mp3",
+  covers: BASE + "bgm/covers.mp3",
+  orbit: BASE + "bgm/orbit.mp3",
+  lumen: BASE + "bgm/lumen.mp3",
+  chiptune: BASE + "bgm/chiptune.mp3",
 };
 
 /** The sample file a cue plays in a pack. */
 export function sampleFor(pack: SoundPack, cue: Cue): string {
-  return BASE + (PACK_SAMPLES[pack]?.[cue] ?? DEFAULT_SAMPLES[cue]) + ".ogg";
+  const samples = { ...SHARED_SAMPLES, ...(PACK_SAMPLES[pack] ?? PACK_SAMPLES.classic) };
+  return BASE + samples[cue] + ".ogg";
 }
 
 /** A chirper's clip (one of its variants, picked by `pick` in [0,1)). */
@@ -153,6 +143,7 @@ export class SoundEngine {
   private playing = new Map<Bus,ActiveSample>();
   private requests = new Map<Bus,number>();
   private lastNav = -Infinity;
+  private tickStep = 0;
   private serial = 0;
   private fadeTimer?: number;
   private bgmVolume = 0.35;
@@ -163,6 +154,9 @@ export class SoundEngine {
 
   // Custom audio elements (theme BGM / game soundbite / music handoff)
   private customBgmAudio: HTMLAudioElement | null = null;
+  private nextMenu: { url: string; audio: HTMLAudioElement } | null = null;
+  private menuTimer?: number;
+  private menuProgress = 0;
   private theme: { url: string; audio: HTMLAudioElement } | null = null;
   private pendingTheme: HTMLAudioElement | null = null;
   private outgoing: HTMLAudioElement | null = null;
@@ -226,7 +220,7 @@ export class SoundEngine {
     if (this.soundbiteAudio) this.soundbiteAudio.volume = this.previewGain();
     if (this.customBgmAudio && !this.isStandbyMuted && oldBgm !== this.bgmVolume) {
       this.clearFade();
-      this.customBgmAudio.volume = this.ambientGain();
+      this.applyMenuMix();
     }
     if (this.bgmVolume <= 0.01) {
       this.stopAmbientBgm();
@@ -313,13 +307,12 @@ export class SoundEngine {
 
   /** Plays a cue from the current pack. */
   public play(cue: Cue, opts: PlayOptions = {}): void {
-    const pitch: Record<SoundPack, number> = { velvet: .88, bubble: 1.07, classic: 1, vita: 1, chiptune: 1.22, orbit: .9, lumen: 1.03, covers: .96 };
     const navigation = ["tick", "confirm", "category", "back", "open", "close"].includes(cue);
     // An action can already have played a slider, section or launch sample.
     // Drop the generic confirm from the shell for the same user input.
     if (cue === "confirm" && performance.now() - this.lastNav < 45) return;
     this.playUrl(sampleFor(this.pack, cue), CUE_GAIN[cue] ?? .72, {
-      ...opts, rate: (opts.rate ?? 1) * (navigation ? pitch[this.pack] : 1),
+      ...opts,
       ignoreStandby: opts.ignoreStandby || cue === "launch",
     }, navigation || cue === "launch" || cue === "overlay" ? "navigation" : "alert");
   }
@@ -327,7 +320,12 @@ export class SoundEngine {
   /** Navigation tick; deeper levels play slightly lower. */
   public playTick(depth = 0): void {
     const d = Math.max(-3, Math.min(6, depth));
-    this.play("tick", { minGapMs: 70, rate: 1 - d * 0.015 });
+    // Subtle movement only during a run. A first step always has the original attack.
+    const now = performance.now();
+    if (now - this.lastNav < 70) return;
+    this.tickStep = now - this.lastNav > 340 ? 0 : (this.tickStep + 1) % 4;
+    const contour = [1, 1.037, .982, 1.019];
+    this.play("tick", { minGapMs: 70, rate: contour[this.tickStep] * (1 - d * .015) });
   }
 
   public playConfirm(): void {
@@ -339,7 +337,7 @@ export class SoundEngine {
   }
 
   public playCategory(): void {
-    this.play("category", { minGapMs: 80, rate: this.pack === "orbit" ? 1.12 : 1 });
+    this.play("category", { minGapMs: 80 });
   }
 
   public playOpen(): void {
@@ -392,33 +390,79 @@ export class SoundEngine {
   public startAmbientBgm(customUrl?: string | null): void {
     if (this.bgmVolume <= 0.01 || this.isStandbyMuted || typeof Audio === "undefined") return;
     const url = customUrl || PACK_BGM[this.pack];
+    if (this.nextMenu?.url === url) return;
+    this.cancelMenuChange();
     if (this.customBgmAudio && this.rememberedTrackUrl === url) {
       void this.customBgmAudio.play().catch(() => {});
       return;
     }
-    this.stopAmbientBgm();
     try {
       const audio = new Audio(url);
       audio.loop = true;
-      audio.volume = this.ambientGain();
-      this.customBgmAudio = audio;
-      this.rememberedTrackUrl = url;
-      void audio.play().catch(() => {});
       this.bgmEnabled = true;
+      if (!this.customBgmAudio) {
+        audio.volume = this.ambientGain();
+        this.customBgmAudio = audio;
+        this.rememberedTrackUrl = url;
+        void audio.play().catch(() => {});
+        return;
+      }
+      // Keep the outgoing arrangement audible until the new decoder is ready.
+      audio.volume = 0;
+      this.nextMenu = { audio, url };
+      const fail = () => {
+        if (this.nextMenu?.audio === audio) this.cancelMenuChange();
+      };
+      audio.addEventListener("error", fail, { once: true });
+      void audio.play().then(() => {
+        if (this.nextMenu?.audio !== audio) return;
+        // A return from standby can still be fading up. Take over at the
+        // actual output level so two timers never write to the same element.
+        const level = this.ambientGain();
+        const initial = level > 0 ? Math.min(1, (this.customBgmAudio?.volume ?? level) / level) : 1;
+        this.clearFade();
+        const start = performance.now();
+        this.menuTimer = window.setInterval(() => {
+          const t = Math.min(1, (performance.now() - start) / 680);
+          this.menuProgress = .5 - .5 * Math.cos(Math.PI * t);
+          this.applyMenuMix(initial + (1 - initial) * Math.min(1, t * 2));
+          if (t >= 1) {
+            const old = this.customBgmAudio;
+            this.customBgmAudio = audio;
+            this.rememberedTrackUrl = url;
+            this.nextMenu = null;
+            this.cancelMenuChange();
+            this.dispose(old);
+          }
+        }, 16);
+      }).catch(fail);
     } catch {
-      // No audio element (tests): stay silent.
+      this.cancelMenuChange();
     }
+  }
+
+  private applyMenuMix(ramp = 1): void {
+    const level = this.ambientGain() * ramp;
+    if (this.customBgmAudio) this.customBgmAudio.volume = level * (1 - this.menuProgress);
+    if (this.nextMenu) this.nextMenu.audio.volume = level * this.menuProgress;
+  }
+
+  private cancelMenuChange(): void {
+    window.clearInterval(this.menuTimer);
+    this.menuTimer = undefined;
+    this.menuProgress = 0;
+    const pending = this.nextMenu;
+    this.nextMenu = null;
+    this.dispose(pending?.audio ?? null);
+    if (pending) this.applyMenuMix();
   }
 
   public stopAmbientBgm(): void {
     this.clearFade();
     this.bgmEnabled = false;
-    if (this.customBgmAudio) {
-      this.customBgmAudio.pause();
-      this.customBgmAudio.removeAttribute("src");
-      this.customBgmAudio.load();
-      this.customBgmAudio = null;
-    }
+    this.dispose(this.customBgmAudio);
+    this.customBgmAudio = null;
+    this.cancelMenuChange();
   }
 
   private dispose(audio: HTMLAudioElement | null): void {
@@ -448,7 +492,7 @@ export class SoundEngine {
     const level = this.bgmVolume * AMBIENT_LEVEL;
     if (this.theme) this.theme.audio.volume = this.themeLevel * level;
     if (this.outgoing) this.outgoing.volume = this.tailLevel * level;
-    if (this.customBgmAudio && !this.isStandbyMuted) this.customBgmAudio.volume = this.ambientGain();
+    if (!this.isStandbyMuted) this.applyMenuMix();
   }
 
   private clearThemes(): void {
@@ -544,7 +588,7 @@ export class SoundEngine {
       const audio = new Audio(url);
       audio.volume = this.previewGain();
       this.soundbiteAudio = audio;
-      if (this.customBgmAudio) this.customBgmAudio.volume = this.ambientGain();
+      this.applyMenuMix();
       const finish = () => { if (this.soundbiteAudio === audio) this.stopSoundbite(); };
       audio.addEventListener("ended", finish);
       audio.addEventListener("error", finish);
@@ -562,7 +606,7 @@ export class SoundEngine {
     this.soundbiteAudio = null;
     this.dispose(clip);
     if ((clip || immediate) && !this.isStandbyMuted && this.customBgmAudio) {
-      this.customBgmAudio.volume = this.ambientGain();
+      this.applyMenuMix();
     }
   }
 
@@ -572,6 +616,7 @@ export class SoundEngine {
    */
   public fadeOutAndRememberPosition(externalAudioEl?: HTMLAudioElement | null): number {
     this.clearFade();
+    this.cancelMenuChange();
     this.isStandbyMuted = true;
     this.stopSoundbite(true);
 

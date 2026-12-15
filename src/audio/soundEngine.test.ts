@@ -254,3 +254,114 @@ describe("quiet mix across all windows", () => {
     expect(players[0].pause).toHaveBeenCalled();
   });
 });
+
+describe("identidade sonora do menu", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("reserva um som para cada gesto e separa confirmação de conquistas", () => {
+    expect(new Set(Object.values(PACK_BGM)).size).toBe(8);
+    for (const pack of PACKS) {
+      expect(new Set(CUES.map(cue => sampleFor(pack, cue))).size).toBe(CUES.length);
+    }
+    for (const cue of ["tick", "confirm", "back", "open", "close", "category"] as const) {
+      expect(new Set(PACKS.map(pack => sampleFor(pack, cue))).size).toBe(PACKS.length);
+    }
+  });
+
+  function menus() {
+    vi.useFakeTimers();
+    const tracks: Menu[] = [];
+    class Menu extends EventTarget {
+      volume = 1;
+      loop = false;
+      play = vi.fn(async () => {});
+      pause = vi.fn();
+      removeAttribute = vi.fn();
+      load = vi.fn();
+      url: string;
+      constructor(url: string) { super(); this.url = url; tracks.push(this); }
+    }
+    vi.stubGlobal("Audio", Menu);
+    const engine = new SoundEngine();
+    engine.startAmbientBgm();
+    const change = (pack: SoundPack) => {
+      engine.setSoundPack(pack, false);
+      engine.startAmbientBgm();
+    };
+    return { engine, tracks, change };
+  }
+
+  it("cruza dois arranjos com o mesmo controle de volume e preserva a nova faixa", async () => {
+    const { engine, tracks, change } = menus();
+    change("orbit");
+    change("orbit");
+    expect(tracks).toHaveLength(2);
+    const [a,b] = tracks;
+    expect(b.url).toBe(PACK_BGM.orbit);
+    expect(b.loop).toBe(true);
+    expect(b.volume).toBe(0);
+    await vi.advanceTimersByTimeAsync(336);
+    expect(a.volume).toBeCloseTo(b.volume, 2);
+    engine.setVolumes(.45,.17);
+    expect(a.volume+b.volume).toBeCloseTo(.17*AMBIENT_LEVEL, 6);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(a.pause).toHaveBeenCalledOnce();
+    expect(b.volume).toBeCloseTo(.17*AMBIENT_LEVEL, 6);
+    expect(vi.getTimerCount()).toBe(0);
+    change("orbit");
+    expect(tracks).toHaveLength(2);
+  });
+
+  it("cancela trocas pendentes, recupera o menu após erro e silencia ambas as faixas", async () => {
+    const { engine, tracks, change } = menus();
+    change("lumen");
+    change("orbit");
+    expect(tracks[1].pause).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(150);
+    tracks[2].dispatchEvent(new Event("error"));
+    expect(tracks[0].volume).toBeCloseTo(.35*AMBIENT_LEVEL, 6);
+    expect(tracks[2].pause).toHaveBeenCalledOnce();
+    change("vita");
+    await vi.advanceTimersByTimeAsync(240);
+    engine.setVolumes(0,0);
+    await vi.advanceTimersByTimeAsync(900);
+    for (const track of tracks) expect(track.pause).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps one smooth ramp when the menu changes during resume", async () => {
+    const { engine, tracks, change } = menus();
+    engine.fadeOutAndRememberPosition();
+    await vi.advanceTimersByTimeAsync(320);
+    engine.resumeExactPosition(undefined, 5);
+    await vi.advanceTimersByTimeAsync(80);
+    const level = .35 * AMBIENT_LEVEL;
+    expect(tracks[0].volume).toBeCloseTo(.2 * level, 5);
+    change("classic");
+    await vi.advanceTimersByTimeAsync(40);
+    expect(tracks[0].volume).toBeCloseTo(.3 * level, 5);
+    change("orbit");
+    await vi.advanceTimersByTimeAsync(20);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(tracks[0].volume + tracks[1].volume).toBeLessThan(.4 * level);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(tracks[1].volume).toBeCloseTo(level, 5);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("respeita a música do jogo e encerra a troca ao entrar em espera", async () => {
+    const { engine, tracks, change } = menus();
+    engine.playSoundbite("game.mp3", true);
+    await vi.advanceTimersByTimeAsync(1100);
+    change("bubble");
+    await vi.advanceTimersByTimeAsync(320);
+    expect(tracks[0].volume + tracks[2].volume).toBe(0);
+    engine.fadeOutAndRememberPosition();
+    await vi.advanceTimersByTimeAsync(800);
+    for (const track of tracks) expect(track.pause).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
