@@ -91,8 +91,20 @@ fn is_rom_tag_token(tok: &str) -> bool {
         return true;
     }
     if let Some(rest) = low.strip_prefix("rev") {
-        let r = rest.trim();
-        return !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+        // Match only ROM revision tags like "Rev 1", "Rev A", "Rev 1.1", "Rev1" — never words like "Revelations".
+        let has_sep = rest.starts_with(char::is_whitespace) || rest.starts_with('.');
+        let r = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '.').trim();
+        if r.is_empty() {
+            return false;
+        }
+        if !has_sep && !r.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let is_single_letter = r.len() == 1 && r.bytes().all(|b| b.is_ascii_alphabetic());
+        let is_numeric_rev = r.bytes().next().is_some_and(|b| b.is_ascii_digit())
+            && r.len() <= 8
+            && r.chars().all(|c| c.is_ascii_digit() || c == '.');
+        return is_single_letter || is_numeric_rev;
     }
     if let Some(rest) = low.strip_prefix("disc").or_else(|| low.strip_prefix("disk")).or_else(|| low.strip_prefix("cd")) {
         let r = rest.trim();
@@ -416,6 +428,8 @@ mod tests {
         assert_eq!(clean_search_title("Chrono Trigger (USA) [!].sfc"), "Chrono Trigger");
         assert_eq!(clean_search_title("Zelda (Europe) (En,Fr,De) (Rev 1).z64"), "Zelda");
         assert_eq!(clean_search_title("Control (Ultimate Edition)"), "Control (Ultimate Edition)");
+        assert_eq!(clean_search_title("Resident Evil (Revelations)"), "Resident Evil (Revelations)");
+        assert_eq!(clean_search_title("Super Mario World (USA) (Rev A).sfc"), "Super Mario World");
         assert_eq!(clean_search_title("Hollow Knight™"), "Hollow Knight");
         assert_eq!(
             escape_apicalypse_search("Halo\"; fields *; //"),

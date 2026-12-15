@@ -227,7 +227,8 @@ export async function resolveSteamGridGameId(
   if (!search.ok || !Array.isArray(search.data?.data)) {
     return { id: null, failed: hadFailure || search.failed };
   }
-  return { id: pickBestSteamGridGame(search.data.data, cleaned)?.id ?? null, failed: false };
+  const id = pickBestSteamGridGame(search.data.data, cleaned)?.id ?? null;
+  return { id, failed: id === null ? hadFailure : false };
 }
 
 function steamGridSlotUrl(gid: number, slot: ArtworkSlot, limit: number): string {

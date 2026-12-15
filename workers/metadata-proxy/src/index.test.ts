@@ -46,6 +46,8 @@ test("cleanTitle removes ROM tags and preserves edition names", () => {
   assert.equal(cleanTitle("Chrono Trigger (USA) [!].sfc"), "Chrono Trigger");
   assert.equal(cleanTitle("The_Legend_of_Zelda™ (Europe) (En,Fr,De) (Rev 1).z64"), "The Legend of Zelda");
   assert.equal(cleanTitle("Control (Ultimate Edition)"), "Control (Ultimate Edition)");
+  assert.equal(cleanTitle("Resident Evil (Revelations)"), "Resident Evil (Revelations)");
+  assert.equal(cleanTitle("Super Mario World (USA) (Rev A).sfc"), "Super Mario World");
   assert.equal(cleanTitle("Elden Ring (Shadow of the Erdtree Edition)"), "Elden Ring (Shadow of the Erdtree Edition)");
   assert.equal(cleanTitle("Final Fantasy VII (USA) (Disc 1).chd"), "Final Fantasy VII");
 });
@@ -148,6 +150,30 @@ test("pickBestIgdbGame prefers main game + exact platform match and rejects prot
     "constructor",
   );
   assert.equal(protoSafe?.id, 200);
+
+  // Exact title match (compatible type & platform) must beat a richly populated sequel.
+  const portalPicked = pickBestIgdbGame(
+    [
+      {
+        id: 1,
+        name: "Portal",
+        game_type: { type: "Main Game" },
+        platforms: [{ name: "PC (Microsoft Windows)", abbreviation: "PC" }],
+      },
+      {
+        id: 2,
+        name: "Portal 2",
+        game_type: { type: "Main Game" },
+        platforms: [{ name: "PC (Microsoft Windows)", abbreviation: "PC" }],
+        cover: { image_id: "co1rs4" },
+        summary: "Sequel to Portal.",
+        total_rating_count: 2500,
+      },
+    ],
+    "Portal",
+    "pc",
+  );
+  assert.equal(portalPicked?.id, 1);
 });
 
 test("pickBestSteamGridGame avoids soundtrack when searching main title", () => {
@@ -398,6 +424,52 @@ test("upstream 503 failures never poison edge cache and recover cleanly on retry
   const totalFailRes = await handler(new Request("https://proxy.test/v1/metadata?title=Hades"), env);
   assert.equal(totalFailRes.status, 503);
   assert.equal(cache.stored.size, 0);
+
+  // Exact SteamGridDB lookup fails (503) and autocomplete returns empty -> must preserve failure (503, uncached).
+  const steamFallbackFailHandler = createHandler({
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url.includes("/games/steam/400")) return new Response("down", { status: 503 });
+      if (url.includes("/search/autocomplete/")) return jsonRes({ data: [] });
+      return new Response("not found", { status: 404 });
+    },
+    cache: makeMemoryCache(),
+    igdbMinSpacingMs: 0,
+  });
+  const steamFailRes = await steamFallbackFailHandler(
+    new Request("https://proxy.test/v1/metadata?title=Portal&steam_appid=400&sources=sgdb"),
+    { STEAMGRIDDB_API_KEY: "k" },
+  );
+  assert.equal(steamFailRes.status, 503);
+
+  // Cache key isolates configured providers: adding IGDB secrets later must not hit an SGDB-only cached entry.
+  const provCache = makeMemoryCache();
+  let igdbCalledAfterConfig = 0;
+  const provHandler = createHandler({
+    fetcher: async (input) => {
+      const url = String(input);
+      if (url.includes("/search/autocomplete/")) return jsonRes({ data: [{ id: 77, name: "Limbo" }] });
+      if (url.includes("/grids/game/77?dimensions=600x900")) {
+        return jsonRes({ data: [{ id: 1, url: "https://cdn2.steamgriddb.com/grid/limbo.png", width: 600, height: 900, mime: "image/png" }] });
+      }
+      if (url.startsWith("https://www.steamgriddb.com/")) return jsonRes({ data: [] });
+      if (url.startsWith("https://id.twitch.tv/oauth2/token")) return jsonRes({ access_token: "tok", expires_in: 3600 });
+      if (url === "https://api.igdb.com/v4/games") {
+        igdbCalledAfterConfig++;
+        return jsonRes([{ id: 777, name: "Limbo", summary: "Dark puzzle platformer.", game_type: { type: "Main Game" } }]);
+      }
+      return new Response("not found", { status: 404 });
+    },
+    cache: provCache,
+    igdbMinSpacingMs: 0,
+  });
+  const reqLimbo = new Request("https://proxy.test/v1/metadata?title=Limbo&sources=all");
+  const rSgdbOnly = await provHandler(reqLimbo, { STEAMGRIDDB_API_KEY: "k" });
+  assert.equal(rSgdbOnly.status, 200);
+  const rBothConfigured = await provHandler(reqLimbo, { STEAMGRIDDB_API_KEY: "k", IGDB_CLIENT_ID: "id", IGDB_CLIENT_SECRET: "sec" });
+  assert.equal(rBothConfigured.status, 200);
+  assert.equal(rBothConfigured.headers.get("X-Friendo-Cache"), "MISS");
+  assert.equal(igdbCalledAfterConfig, 1);
 
   // Recovery: both providers healthy -> returns full merged payload and caches it.
   sgdbDown = false;

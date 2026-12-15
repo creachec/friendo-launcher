@@ -270,7 +270,13 @@ export function createHandler(deps?: {
         return jsonResponse({ error: "No valid sources requested" }, 400, { "Cache-Control": "no-store" });
       }
 
-      const sourceKey = `${useSgdb ? "s" : ""}${useIgdb ? "i" : ""}`;
+      const sgdbKey = env.STEAMGRIDDB_API_KEY?.trim() ?? "";
+      const igdbId = env.IGDB_CLIENT_ID?.trim() ?? "";
+      const igdbSecret = env.IGDB_CLIENT_SECRET?.trim() ?? "";
+      const effSgdb = useSgdb && Boolean(sgdbKey);
+      const effIgdb = useIgdb && Boolean(igdbId && igdbSecret && cleanedTitle);
+      const sourceKey = `${effSgdb ? "s" : ""}${effIgdb ? "i" : ""}` || "none";
+
       const cacheKeyUrl = new URL("/__cache/v1/metadata", url.origin);
       cacheKeyUrl.searchParams.set("q", normTitle);
       if (steamAppId) cacheKeyUrl.searchParams.set("appid", String(steamAppId));
@@ -288,10 +294,6 @@ export function createHandler(deps?: {
           return cloned;
         }
       }
-
-      const sgdbKey = env.STEAMGRIDDB_API_KEY?.trim() ?? "";
-      const igdbId = env.IGDB_CLIENT_ID?.trim() ?? "";
-      const igdbSecret = env.IGDB_CLIENT_SECRET?.trim() ?? "";
 
       const [sgdb, igdb] = await Promise.all([
         useSgdb && sgdbKey
@@ -359,12 +361,21 @@ export function createHandler(deps?: {
     }
     const limit = Math.max(1, Math.min(24, parsePositiveInt(url.searchParams.get("limit"), 12)));
 
+    const sgdbKey = env.STEAMGRIDDB_API_KEY?.trim() ?? "";
+    const igdbId = env.IGDB_CLIENT_ID?.trim() ?? "";
+    const igdbSecret = env.IGDB_CLIENT_SECRET?.trim() ?? "";
+    const wantsIgdb = slotParam === "cover" || slotParam === "hero" || slotParam === "banner";
+    const effArtSgdb = Boolean(sgdbKey);
+    const effArtIgdb = wantsIgdb && Boolean(igdbId && igdbSecret && cleanedTitle);
+    const artProvKey = `${effArtSgdb ? "s" : ""}${effArtIgdb ? "i" : ""}` || "none";
+
     const cacheKeyUrl = new URL("/__cache/v1/artwork", url.origin);
     cacheKeyUrl.searchParams.set("q", normTitle);
     cacheKeyUrl.searchParams.set("slot", slotParam);
     cacheKeyUrl.searchParams.set("limit", String(limit));
     if (steamAppId) cacheKeyUrl.searchParams.set("appid", String(steamAppId));
     if (rawPlatform) cacheKeyUrl.searchParams.set("p", rawPlatform.toLowerCase());
+    cacheKeyUrl.searchParams.set("prov", artProvKey);
     const cacheReq = new Request(cacheKeyUrl.toString(), { method: "GET" });
 
     if (edgeCache) {
@@ -376,11 +387,6 @@ export function createHandler(deps?: {
         return cloned;
       }
     }
-
-    const sgdbKey = env.STEAMGRIDDB_API_KEY?.trim() ?? "";
-    const igdbId = env.IGDB_CLIENT_ID?.trim() ?? "";
-    const igdbSecret = env.IGDB_CLIENT_SECRET?.trim() ?? "";
-    const wantsIgdb = slotParam === "cover" || slotParam === "hero" || slotParam === "banner";
 
     const [sgdbArt, igdbMeta] = await Promise.all([
       sgdbKey

@@ -639,10 +639,13 @@ function Contas() {
           desc="Usa o servidor oficial do Friendo Launcher (SteamGridDB + IGDB) quando não houver chave pessoal salva"
           value={s.sharedMetadataProxyEnabled}
           onChange={(v) => {
-            set({ sharedMetadataProxyEnabled: v });
-            if (v && api.isTauriRuntime() && games.value.length > 0) {
-              void fillMissingArt(true);
-            }
+            void updateSettingsPatch({ sharedMetadataProxyEnabled: v })
+              .then((saved) => {
+                if (v && saved.sharedMetadataProxyEnabled && api.isTauriRuntime() && games.value.length > 0) {
+                  void fillMissingArt(true);
+                }
+              })
+              .catch(() => {});
           }}
         />
         <SecretRow id="ac:sgdb" label="SteamGridDB (chave pessoal opcional)" secretKey="steamgriddb_key" keys={keys} onSaved={setKeys} />

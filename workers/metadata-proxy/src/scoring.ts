@@ -45,7 +45,7 @@ const ROM_FILE_EXT_RE =
   /\.(?:iso|chd|nsp|xci|rvz|wbfs|sfc|smc|nes|z64|n64|v64|gba|gbc|gb|nds|3ds|cia|bin|cue|pbp|cso|zip|7z|rar|rom|md|smd|gen|sms|gg|pce|gdi|cdi|wad)$/i;
 
 const ROM_TAG_TOKEN_RE =
-  /^(?:usa|us|eur|europe|jpn|japan|world|asia|aus|australia|bra|brazil|kor|korea|chn|china|twn|taiwan|uk|fra|france|ger|germany|spa|spain|ita|italy|ned|netherlands|swe|sweden|can|canada|en|pt|pt-br|fr|de|es|it|ja|jp|ko|zh|ru|pl|nl|sv|no|da|fi|rev\s*[a-z0-9.]+|v\d+(?:\.\d+)*[a-z]?|disc\s*\d+(?:\s*of\s*\d+)?|disk\s*\d+(?:\s*of\s*\d+)?|cd\s*\d+|beta(?:\s*\d+)?|proto(?:\s*\d+)?|demo|sample|unl|unlicensed|pirate|ntsc(?:-u|-j)?|pal|snes|nes|gba|gbc|gb|nds|psx|ps1|ps2|!|!p|[abfhopt]\d*|[uejw]|m\d+|t[+-][a-z0-9.]+)$/i;
+  /^(?:usa|us|eur|europe|jpn|japan|world|asia|aus|australia|bra|brazil|kor|korea|chn|china|twn|taiwan|uk|fra|france|ger|germany|spa|spain|ita|italy|ned|netherlands|swe|sweden|can|canada|en|pt|pt-br|fr|de|es|it|ja|jp|ko|zh|ru|pl|nl|sv|no|da|fi|rev(?:\s+[a-z](?![a-z])|[\s.]+\d+(?:\.\d+)*|\d+(?:\.\d+)*)|v\d+(?:\.\d+)*[a-z]?|disc\s*\d+(?:\s*of\s*\d+)?|disk\s*\d+(?:\s*of\s*\d+)?|cd\s*\d+|beta(?:\s*\d+)?|proto(?:\s*\d+)?|demo|sample|unl|unlicensed|pirate|ntsc(?:-u|-j)?|pal|snes|nes|gba|gbc|gb|nds|psx|ps1|ps2|!|!p|[abfhopt]\d*|[uejw]|m\d+|t[+-][a-z0-9.]+)$/i;
 
 const PLATFORM_ALIASES = new Map<string, readonly string[]>([
   ["pc", ["pc (microsoft windows)", "windows", "pc", "dos"]],
@@ -147,7 +147,7 @@ export function scoreTitleMatch(query: string, candidate: string): number {
   const q = normalizeTitle(query);
   const c = normalizeTitle(candidate);
   if (!q || !c) return 0;
-  if (q === c) return 120;
+  if (q === c) return 180;
 
   let score = 0;
   if (c.startsWith(q + " ") || c.startsWith(q)) {

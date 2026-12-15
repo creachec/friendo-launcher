@@ -36,11 +36,25 @@ fn http_client() -> Result<reqwest::Client> {
 /// 3. SteamGridDB v2 (using DPAPI `steamgriddb_key`)
 /// 4. iiDB (`iidb-api.iisu.network`)
 /// 5. IGDB v4 (using DPAPI `igdb_client_id` + `igdb_access_token` or `igdb_client_secret`)
+#[derive(Debug, Clone)]
+pub struct ScrapeOutcome {
+    pub game: GameRecord,
+    pub complete: bool,
+}
+
 pub async fn scrape_game_metadata(
     db: &Database,
     vault: &SecretVault,
     game_id: &str,
 ) -> Result<GameRecord> {
+    Ok(scrape_game_metadata_with_outcome(db, vault, game_id).await?.game)
+}
+
+pub async fn scrape_game_metadata_with_outcome(
+    db: &Database,
+    vault: &SecretVault,
+    game_id: &str,
+) -> Result<ScrapeOutcome> {
     let mut game = db
         .get_game(game_id)?
         .ok_or_else(|| anyhow!("Jogo não encontrado para scraping: {game_id}"))?;
@@ -177,7 +191,10 @@ pub async fn scrape_game_metadata(
     // network requests were in flight are never lost, and keep retry eligibility on transient proxy errors.
     let mark_scraped = !proxy_transient_error;
     let merged = db.merge_scraped_metadata(game_id, &game, mark_scraped)?;
-    Ok(merged)
+    Ok(ScrapeOutcome {
+        game: merged,
+        complete: mark_scraped,
+    })
 }
 
 /// Batch-scrapes games missing artwork or metadata up to `limit`.

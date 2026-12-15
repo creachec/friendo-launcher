@@ -306,7 +306,7 @@ impl Database {
         scraped: &GameRecord,
         mark_scraped: bool,
     ) -> Result<GameRecord> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let raw: Option<String> = conn
             .query_row("SELECT payload_json FROM games WHERE id = ?1", params![game_id], |r| r.get(0))
             .optional()?;

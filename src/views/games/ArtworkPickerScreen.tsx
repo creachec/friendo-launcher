@@ -1,8 +1,9 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Check, FolderOpen, RefreshCw, Search } from "lucide-preact";
 import type { ArtworkChoice, ArtworkSlot, GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
 import { closeScreen } from "../../nav/router";
 import { games, saveGameRecord } from "../../state/appStore";
@@ -45,12 +46,14 @@ function ArtCard(p: {
   slot: ArtworkSlot;
   active: boolean;
   autoFocus?: boolean;
+  disabled?: boolean;
   onConfirm: () => void;
 }) {
   const { ref, props } = useFocusable<HTMLButtonElement>({
     id: p.id,
     group: "art-grid",
     autoFocus: p.autoFocus,
+    disabled: p.disabled,
     onConfirm: p.onConfirm,
   });
   const sourceLabel = p.choice.source === "igdb" ? "IGDB" : "SteamGridDB";
@@ -60,6 +63,7 @@ function ArtCard(p: {
       ref={ref}
       {...props}
       type="button"
+      disabled={p.disabled}
       class={`art-card glass fx-ring ${p.active ? "art-card--active" : ""}`}
       data-hint-confirm="Aplicar arte"
     >
@@ -91,6 +95,8 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
   const [query, setQuery] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [items, setItems] = useState<ArtworkChoice[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -118,7 +124,8 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
     };
   }, [game?.id, apiSlot, query, reloadTick]);
 
-  useHints([{ action: "back", label: "Voltar" }]);
+  useScreenActions((a) => a === "back" && savingRef.current);
+  useHints([{ action: "back", label: saving ? "Salvando…" : "Voltar" }]);
 
   if (!game) {
     return (
@@ -129,6 +136,9 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
   }
 
   const applyUrl = async (url: string, sourceLabel: string) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
     try {
       const latest = games.value.find((g) => g.id === game.id) ?? game;
       await saveGameRecord({ ...latest, [slotKey]: url } as GameRecord);
@@ -136,10 +146,14 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
       closeScreen(entry.key);
     } catch (e) {
       pushToast({ kind: "error", title: "Não foi possível salvar", body: String(e) });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
   const pickLocal = async () => {
+    if (savingRef.current) return;
     const picked = await api.pickFile(IMAGE_FILTER);
     if (picked) {
       await applyUrl(picked, "Arquivo local");
@@ -163,9 +177,9 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
   return (
     <Page kicker="Galeria online · SteamGridDB e IGDB" title={`${label} · ${game.title}`}>
       <div class="art-tools" role="toolbar" aria-label="Ações da galeria">
-        <ToolButton id="ap:local" label="Escolher arquivo do PC" icon={FolderOpen} autoFocus={items.length === 0} onConfirm={() => void pickLocal()} />
-        <ToolButton id="ap:search" label={query ? `Busca: ${query}` : "Buscar outro título"} icon={Search} onConfirm={() => void refineSearch()} />
-        <ToolButton id="ap:refresh" label="Atualizar" icon={RefreshCw} disabled={loading} onConfirm={() => setReloadTick((n) => n + 1)} />
+        <ToolButton id="ap:local" label="Escolher arquivo do PC" icon={FolderOpen} autoFocus={items.length === 0} disabled={saving} onConfirm={() => void pickLocal()} />
+        <ToolButton id="ap:search" label={query ? `Busca: ${query}` : "Buscar outro título"} icon={Search} disabled={saving} onConfirm={() => void refineSearch()} />
+        <ToolButton id="ap:refresh" label="Atualizar" icon={RefreshCw} disabled={loading || saving} onConfirm={() => setReloadTick((n) => n + 1)} />
       </div>
 
       {loading && (
@@ -202,6 +216,7 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
               slot={apiSlot}
               active={currentVal === item.url}
               autoFocus={idx === 0}
+              disabled={saving}
               onConfirm={() => void applyUrl(item.url, item.source === "igdb" ? "IGDB" : "SteamGridDB")}
             />
           ))}

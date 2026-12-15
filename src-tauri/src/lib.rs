@@ -26,7 +26,7 @@ use crate::vault::SecretVault;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -50,7 +50,7 @@ pub struct AppState {
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub notif_hub: Arc<NotificationHub>,
     pub game_running_flag: Arc<AtomicBool>,
-    pub art_fill_gen: Arc<AtomicU64>,
+    pub art_fill_tried_lock: Arc<Mutex<u64>>,
     pub game_stream: Arc<media::game_stream::GameStreamManager>,
     pub gamepad_service: Mutex<Option<GamepadService>>,
     pub active_netplay_room: Mutex<Option<NetplayRoom>>,
@@ -302,12 +302,15 @@ async fn fill_missing_art(
 ) -> Result<usize, String> {
     const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
     let (db, vault) = (state.db.clone(), state.vault.clone());
-    let start_gen = state.art_fill_gen.load(Ordering::Acquire);
     let now = chrono::Utc::now().timestamp_millis();
-    let mut tried: HashMap<String, i64> = if force.unwrap_or(false) {
-        HashMap::new()
-    } else {
-        db.get_kv("art_fill_tried_v3").ok().flatten().unwrap_or_default()
+    let (start_gen, mut tried): (u64, HashMap<String, i64>) = {
+        let gen = state.art_fill_tried_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let map = if force.unwrap_or(false) {
+            HashMap::new()
+        } else {
+            db.get_kv("art_fill_tried_v3").ok().flatten().unwrap_or_default()
+        };
+        (*gen, map)
     };
     let settings = db.get_settings();
     let has_rich_source = scrapers::metadata_proxy::has_metadata_source(&vault, &settings);
@@ -330,8 +333,9 @@ async fn fill_missing_art(
         if !force.unwrap_or(false) && tried.get(&g.id).is_some_and(|t| now - t < WEEK_MS) {
             continue;
         }
-        if let Ok(updated) = scrapers::scrape_game_metadata(&db, &vault, &g.id).await {
-            if updated.scrape_state == "scraped" {
+        if let Ok(outcome) = scrapers::scrape_game_metadata_with_outcome(&db, &vault, &g.id).await {
+            let updated = outcome.game;
+            if outcome.complete {
                 tried.insert(g.id.clone(), now);
             }
             let gained = updated.box_art_path != g.box_art_path
@@ -340,6 +344,10 @@ async fn fill_missing_art(
                 || updated.banner_path != g.banner_path
                 || updated.icon_path != g.icon_path
                 || updated.description != g.description
+                || updated.genres != g.genres
+                || updated.developer != g.developer
+                || updated.release_year != g.release_year
+                || updated.screenshots != g.screenshots
                 || updated.igdb_rating != g.igdb_rating
                 || updated.trailer_url != g.trailer_url;
             if gained {
@@ -371,8 +379,11 @@ async fn fill_missing_art(
         }
     }
 
-    if state.art_fill_gen.load(Ordering::Acquire) == start_gen {
-        let _ = db.set_kv("art_fill_tried_v3", &tried);
+    {
+        let gen = state.art_fill_tried_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if *gen == start_gen {
+            let _ = db.set_kv("art_fill_tried_v3", &tried);
+        }
     }
     if filled > 0 || backdrop_count > 0 {
         let _ = app.emit("library-art-updated", filled + backdrop_count);
@@ -2143,7 +2154,8 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: ShellSett
     if (settings.shared_metadata_proxy_enabled && !before.shared_metadata_proxy_enabled)
         || (settings.shared_metadata_proxy_url != before.shared_metadata_proxy_url)
     {
-        state.art_fill_gen.fetch_add(1, Ordering::AcqRel);
+        let mut gen = state.art_fill_tried_lock.lock().unwrap_or_else(|e| e.into_inner());
+        *gen = gen.wrapping_add(1);
         let empty: HashMap<String, i64> = HashMap::new();
         let _ = state.db.set_kv("art_fill_tried_v3", &empty);
     }
@@ -2163,7 +2175,8 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
         "steamgriddb_key" | "igdb_client_id" | "igdb_client_secret" | "igdb_access_token"
     ) && !value.trim().is_empty()
     {
-        state.art_fill_gen.fetch_add(1, Ordering::AcqRel);
+        let mut gen = state.art_fill_tried_lock.lock().unwrap_or_else(|e| e.into_inner());
+        *gen = gen.wrapping_add(1);
         let empty: HashMap<String, i64> = HashMap::new();
         let _ = state.db.set_kv("art_fill_tried_v3", &empty);
     }
@@ -2418,7 +2431,7 @@ pub fn run() {
         discord_rpc,
         notif_hub: notif_hub.clone(),
         game_running_flag: game_running_flag.clone(),
-        art_fill_gen: Arc::new(AtomicU64::new(0)),
+        art_fill_tried_lock: Arc::new(Mutex::new(0)),
         game_stream: Arc::new(media::game_stream::GameStreamManager::default()),
         gamepad_service: Mutex::new(None),
         active_netplay_room: Mutex::new(None),

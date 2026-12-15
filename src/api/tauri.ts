@@ -427,6 +427,7 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "launch_netplay_game",
   "send_message",
   "set_secret",
+  "search_game_artwork",
   "app_power_action",
 ]);
 

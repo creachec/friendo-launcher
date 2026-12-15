@@ -59,7 +59,8 @@ export function GamePage({ entry }: ScreenProps) {
       api
         .scrapeGameMedia(game.id, "auto")
         .then((next) => {
-          if (alive && next) {
+          // Always sync global store when backend persists merged metadata (even if user left GamePage).
+          if (next) {
             games.value = games.value.map((g) => (g.id === next.id ? next : g));
           }
         })
