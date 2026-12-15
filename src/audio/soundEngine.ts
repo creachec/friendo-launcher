@@ -168,6 +168,7 @@ export class SoundEngine {
   private soundbiteAudio: HTMLAudioElement | null = null;
   private rememberedPositionSec: number | null = null;
   private rememberedTrackUrl: string | null = null;
+  private deferredMenuUrl: string | null = null;
   private isStandbyMuted = false;
 
   private ensureContext(): AudioContext | null {
@@ -389,6 +390,7 @@ export class SoundEngine {
   /** Menu music: the theme's own file, else the pack's ambient track. */
   public startAmbientBgm(customUrl?: string | null): void {
     if (this.bgmVolume <= 0.01 || this.isStandbyMuted || typeof Audio === "undefined") return;
+    this.deferredMenuUrl = null;
     const url = customUrl || PACK_BGM[this.pack];
     if (this.nextMenu?.url === url) return;
     this.cancelMenuChange();
@@ -460,6 +462,7 @@ export class SoundEngine {
   public stopAmbientBgm(): void {
     this.clearFade();
     this.bgmEnabled = false;
+    this.deferredMenuUrl = null;
     this.dispose(this.customBgmAudio);
     this.customBgmAudio = null;
     this.cancelMenuChange();
@@ -616,6 +619,7 @@ export class SoundEngine {
    */
   public fadeOutAndRememberPosition(externalAudioEl?: HTMLAudioElement | null): number {
     this.clearFade();
+    this.deferredMenuUrl = externalAudioEl ? null : (this.nextMenu?.url ?? this.deferredMenuUrl);
     this.cancelMenuChange();
     this.isStandbyMuted = true;
     this.stopSoundbite(true);
@@ -648,6 +652,8 @@ export class SoundEngine {
   public resumeExactPosition(externalAudioEl?: HTMLAudioElement | null, overrideSec?: number | null): void {
     this.clearFade();
     this.isStandbyMuted = false;
+    const pendingUrl = externalAudioEl ? null : this.deferredMenuUrl;
+    if (!externalAudioEl) this.deferredMenuUrl = null;
     const resumeSec = overrideSec ?? this.rememberedPositionSec;
     const targetAudio = externalAudioEl ?? this.customBgmAudio;
 
@@ -668,8 +674,11 @@ export class SoundEngine {
       } catch {
         // ignore seek errors
       }
+      if (pendingUrl && this.bgmEnabled && this.bgmVolume > 0.01) {
+        this.startAmbientBgm(pendingUrl);
+      }
     } else if (this.bgmVolume > 0.01 && this.bgmEnabled) {
-      this.startAmbientBgm(this.rememberedTrackUrl);
+      this.startAmbientBgm(pendingUrl ?? this.rememberedTrackUrl);
     }
   }
 }

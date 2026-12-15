@@ -364,4 +364,28 @@ describe("identidade sonora do menu", () => {
     for (const track of tracks) expect(track.pause).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("reaplica a faixa solicitada ao retomar após falha de lançamento durante a troca", async () => {
+    const { engine, tracks, change } = menus();
+    change("orbit");
+    await vi.advanceTimersByTimeAsync(120);
+    engine.fadeOutAndRememberPosition();
+    await vi.advanceTimersByTimeAsync(320);
+    engine.resumeExactPosition();
+    await vi.advanceTimersByTimeAsync(700);
+    expect(tracks).toHaveLength(3);
+    expect(tracks[2].url).toBe(PACK_BGM.orbit);
+    expect(tracks[2].volume).toBeCloseTo(.35 * AMBIENT_LEVEL, 5);
+    expect(tracks[0].pause).toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    change("orbit");
+    expect(tracks).toHaveLength(3);
+    engine.fadeOutAndRememberPosition();
+    await vi.advanceTimersByTimeAsync(320);
+    engine.resumeExactPosition();
+    await vi.advanceTimersByTimeAsync(440);
+    expect(tracks).toHaveLength(3);
+    expect(tracks[2].volume).toBeCloseTo(.35 * AMBIENT_LEVEL, 5);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
