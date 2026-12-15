@@ -101,6 +101,7 @@ pub struct GameRecord {
     pub genres: Vec<String>,
     pub developer: Option<String>,
     pub release_year: Option<String>,
+    pub igdb_rating: Option<u8>,
     pub art_align_x: f32,
     pub art_align_y: f32,
     pub art_zoom: f32,
@@ -164,6 +165,7 @@ impl Default for GameRecord {
             genres: Vec::new(),
             developer: None,
             release_year: None,
+            igdb_rating: None,
             art_align_x: 0.5,
             art_align_y: 0.5,
             art_zoom: 1.0,
@@ -369,6 +371,23 @@ pub struct GameInsights {
     pub wikipedia_summary: Option<String>,
     pub wikipedia_url: Option<String>,
     pub speedruns: Vec<SpeedrunEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtworkChoice {
+    pub id: String,
+    pub url: String,
+    pub thumb: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    pub source: String,
+    #[serde(default)]
+    pub style: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -641,6 +660,10 @@ pub struct ShellSettings {
     pub sfx_volume: f32,
     pub allow_music_during_standby: bool,
     pub auto_scrape_after_scan: bool,
+    /// Uses Friendo Launcher's shared Cloudflare Worker proxy for SteamGridDB + IGDB when no personal keys are set.
+    pub shared_metadata_proxy_enabled: bool,
+    /// Optional HTTPS override for a self-hosted metadata proxy (empty = official Worker).
+    pub shared_metadata_proxy_url: String,
     pub idle_trailers_enabled: bool,
     pub idle_trailer_delay_sec: u32,
     pub trailer_source_preference: String,
@@ -732,6 +755,8 @@ impl Default for ShellSettings {
             sfx_volume: 0.70,
             allow_music_during_standby: false,
             auto_scrape_after_scan: true,
+            shared_metadata_proxy_enabled: true,
+            shared_metadata_proxy_url: String::new(),
             idle_trailers_enabled: true,
             idle_trailer_delay_sec: 3,
             trailer_source_preference: "auto".into(),
@@ -807,6 +832,7 @@ mod schema_migration_tests {
         assert!((s.safe_area_percent - 5.0).abs() < f32::EPSILON);
         assert!(s.start_fullscreen);
         assert_eq!(s.glyph_style, "auto");
+        assert!(s.shared_metadata_proxy_enabled);
         assert!(s.button_remap.is_empty());
         assert!(s.guide_chord_remap.is_empty());
 

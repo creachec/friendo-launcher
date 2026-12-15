@@ -430,7 +430,14 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   </>
                 )}
               </FormSection>
-              <FormSection title="Artes e metadados (SteamGridDB e IGDB)" desc="Melhora capas, wallpapers, logos, ícones e sinopses automaticamente">
+              <FormSection title="Artes e metadados (SteamGridDB e IGDB)" desc="Já vem ativo pelo serviço compartilhado! Só preencha abaixo se preferir usar suas próprias chaves.">
+                <ToggleRow
+                  id="ob:proxy"
+                  label="Serviço compartilhado (SteamGridDB + IGDB)"
+                  desc="Baixa capas, wallpapers, logos, banners, notas e trailers automaticamente"
+                  value={s.sharedMetadataProxyEnabled}
+                  onChange={(v) => void updateSettingsPatch({ sharedMetadataProxyEnabled: v })}
+                />
                 <TextRow
                   id="ob:sgdb"
                   icon={KeyRound}

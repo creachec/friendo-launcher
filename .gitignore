@@ -17,3 +17,9 @@ public/themes/xora/
 src-tauri/binaries/
 src-tauri/sidecar/
 scripts/build-stream.ps1
+
+# Cloudflare Worker local secrets / state
+.dev.vars
+.wrangler/
+workers/metadata-proxy/.dev.vars
+workers/metadata-proxy/.wrangler/

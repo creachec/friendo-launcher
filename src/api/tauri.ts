@@ -16,6 +16,8 @@ import type {
   FriendEntry,
   GameAchievementsSummary,
   GameBarConflictStatus,
+  ArtworkChoice,
+  ArtworkSlot,
   GameInsights,
   GameRecord,
   GuildChannel,
@@ -242,6 +244,8 @@ export function createDefaultShellSettings(): ShellSettings {
     sfxVolume: 0.7,
     allowMusicDuringStandby: false,
     autoScrapeAfterScan: true,
+    sharedMetadataProxyEnabled: true,
+    sharedMetadataProxyUrl: "",
     idleTrailersEnabled: true,
     idleTrailerDelaySec: 3,
     trailerSourcePreference: "auto",
@@ -423,6 +427,7 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "launch_netplay_game",
   "send_message",
   "set_secret",
+  "search_game_artwork",
   "app_power_action",
 ]);
 
@@ -654,6 +659,15 @@ export function scrapeGameMedia(gameId: string, source = "auto"): Promise<GameRe
   return safeInvoke("scrape_game_media", { gameId, source }, () => {
     return memGames.find((g) => g.id === gameId) ?? null;
   });
+}
+
+export function searchGameArtwork(
+  gameId: string,
+  slot: ArtworkSlot,
+  query?: string,
+  limit = 16,
+): Promise<ArtworkChoice[]> {
+  return safeInvoke("search_game_artwork", { gameId, slot, query: query?.trim() || null, limit }, () => []);
 }
 
 export function fetchGameInsights(gameId: string): Promise<GameInsights> {
