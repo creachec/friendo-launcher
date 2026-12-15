@@ -26,7 +26,7 @@ use crate::vault::SecretVault;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -50,6 +50,7 @@ pub struct AppState {
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub notif_hub: Arc<NotificationHub>,
     pub game_running_flag: Arc<AtomicBool>,
+    pub art_fill_gen: Arc<AtomicU64>,
     pub game_stream: Arc<media::game_stream::GameStreamManager>,
     pub gamepad_service: Mutex<Option<GamepadService>>,
     pub active_netplay_room: Mutex<Option<NetplayRoom>>,
@@ -276,6 +277,21 @@ async fn scrape_game_media(
     Ok(Some(game))
 }
 
+#[tauri::command]
+async fn search_game_artwork(
+    state: State<'_, AppState>,
+    game_id: String,
+    slot: String,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<ArtworkChoice>, String> {
+    let db = state.db.clone();
+    let vault = state.vault.clone();
+    scrapers::search_game_artwork(&db, &vault, &game_id, &slot, query, limit)
+        .await
+        .map_err(err_str)
+}
+
 /// Covers, heroes, logos and HD widescreen backdrops for games missing artwork.
 /// Runs automatically after library sync and at boot; clears retry cache whenever API keys change.
 #[tauri::command]
@@ -286,14 +302,15 @@ async fn fill_missing_art(
 ) -> Result<usize, String> {
     const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
     let (db, vault) = (state.db.clone(), state.vault.clone());
+    let start_gen = state.art_fill_gen.load(Ordering::Acquire);
     let now = chrono::Utc::now().timestamp_millis();
     let mut tried: HashMap<String, i64> = if force.unwrap_or(false) {
         HashMap::new()
     } else {
-        db.get_kv("art_fill_tried_v2").ok().flatten().unwrap_or_default()
+        db.get_kv("art_fill_tried_v3").ok().flatten().unwrap_or_default()
     };
-    let has_api_keys = vault.get_secret("steamgriddb_key").ok().flatten().is_some()
-        || vault.get_secret("igdb_client_id").ok().flatten().is_some();
+    let settings = db.get_settings();
+    let has_rich_source = scrapers::metadata_proxy::has_metadata_source(&vault, &settings);
     let mut games = db.list_games().map_err(err_str)?;
     // Prioritize favorites and most recently played games so top titles populate first.
     games.sort_by(|a, b| {
@@ -305,20 +322,26 @@ async fn fill_missing_art(
 
     let mut filled = 0usize;
     for g in games.iter().filter(|g| !g.hidden && g.provider != GameProviderId::WindowsApp) {
-        let needs_cover = scrapers::has_no_cover(g) && (has_api_keys || scrapers::wants_public_art(&g.provider));
-        let needs_extras = has_api_keys && (g.hero_path.is_none() || g.logo_path.is_none() || g.icon_path.is_none());
+        let needs_cover = scrapers::has_no_cover(g) && (has_rich_source || scrapers::wants_public_art(&g.provider));
+        let needs_extras = has_rich_source && scrapers::needs_metadata_enrichment(g);
         if !needs_cover && !needs_extras {
             continue;
         }
         if !force.unwrap_or(false) && tried.get(&g.id).is_some_and(|t| now - t < WEEK_MS) {
             continue;
         }
-        tried.insert(g.id.clone(), now);
         if let Ok(updated) = scrapers::scrape_game_metadata(&db, &vault, &g.id).await {
+            if updated.scrape_state == "scraped" {
+                tried.insert(g.id.clone(), now);
+            }
             let gained = updated.box_art_path != g.box_art_path
                 || updated.hero_path != g.hero_path
                 || updated.logo_path != g.logo_path
-                || updated.icon_path != g.icon_path;
+                || updated.banner_path != g.banner_path
+                || updated.icon_path != g.icon_path
+                || updated.description != g.description
+                || updated.igdb_rating != g.igdb_rating
+                || updated.trailer_url != g.trailer_url;
             if gained {
                 filled += 1;
                 allow_game_assets(&app, std::slice::from_ref(&updated));
@@ -327,7 +350,8 @@ async fn fill_missing_art(
                 }
             }
         }
-        let delay_ms = if has_api_keys { 180 } else { 550 };
+        // Space requests >= 350ms to stay comfortably below IGDB 4 req/s even on cold cache.
+        let delay_ms = if has_rich_source { 350 } else { 550 };
         tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
     }
 
@@ -347,7 +371,9 @@ async fn fill_missing_art(
         }
     }
 
-    let _ = db.set_kv("art_fill_tried_v2", &tried);
+    if state.art_fill_gen.load(Ordering::Acquire) == start_gen {
+        let _ = db.set_kv("art_fill_tried_v3", &tried);
+    }
     if filled > 0 || backdrop_count > 0 {
         let _ = app.emit("library-art-updated", filled + backdrop_count);
     }
@@ -2114,6 +2140,13 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: ShellSett
         parse_overlay_shortcut(&settings.quick_overlay_shortcut)?;
     }
     state.db.save_settings(&settings).map_err(err_str)?;
+    if (settings.shared_metadata_proxy_enabled && !before.shared_metadata_proxy_enabled)
+        || (settings.shared_metadata_proxy_url != before.shared_metadata_proxy_url)
+    {
+        state.art_fill_gen.fetch_add(1, Ordering::AcqRel);
+        let empty: HashMap<String, i64> = HashMap::new();
+        let _ = state.db.set_kv("art_fill_tried_v3", &empty);
+    }
     apply_runtime_settings(&app, &settings);
     state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
     if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
@@ -2130,8 +2163,9 @@ fn set_secret(state: State<'_, AppState>, key: String, value: String) -> Result<
         "steamgriddb_key" | "igdb_client_id" | "igdb_client_secret" | "igdb_access_token"
     ) && !value.trim().is_empty()
     {
+        state.art_fill_gen.fetch_add(1, Ordering::AcqRel);
         let empty: HashMap<String, i64> = HashMap::new();
-        let _ = state.db.set_kv("art_fill_tried_v2", &empty);
+        let _ = state.db.set_kv("art_fill_tried_v3", &empty);
     }
     Ok(state.vault.list_keys())
 }
@@ -2384,6 +2418,7 @@ pub fn run() {
         discord_rpc,
         notif_hub: notif_hub.clone(),
         game_running_flag: game_running_flag.clone(),
+        art_fill_gen: Arc::new(AtomicU64::new(0)),
         game_stream: Arc::new(media::game_stream::GameStreamManager::default()),
         gamepad_service: Mutex::new(None),
         active_netplay_room: Mutex::new(None),
@@ -2587,6 +2622,7 @@ pub fn run() {
             stop_game_stream,
             report_voice_session,
             scrape_game_media,
+            search_game_artwork,
             fill_missing_art,
             prefetch_game_themes,
             game_backdrop,

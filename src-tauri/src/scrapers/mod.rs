@@ -1,5 +1,5 @@
 use crate::db::Database;
-use crate::models::{GameInsights, GameProviderId, GameRecord, SpeedrunEntry};
+use crate::models::{ArtworkChoice, GameInsights, GameProviderId, GameRecord, SpeedrunEntry};
 use crate::providers::{win_util, xbox};
 use crate::vault::SecretVault;
 use anyhow::{anyhow, Result};
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub mod backdrops;
+pub mod metadata_proxy;
 pub mod public_art;
 
 #[derive(Debug, Clone, Default)]
@@ -83,10 +84,65 @@ pub async fn scrape_game_metadata(
         }
     }
 
-    // Stage 3: SteamGridDB v2 (DPAPI `steamgriddb_key`) when any primary art slot is missing
+    let settings = db.get_settings();
+    let personal_sgdb = vault
+        .get_secret("steamgriddb_key")
+        .ok()
+        .flatten()
+        .filter(|k| !k.trim().is_empty());
+    let personal_igdb_id = vault
+        .get_secret("igdb_client_id")
+        .ok()
+        .flatten()
+        .filter(|k| !k.trim().is_empty());
+    let personal_igdb_secret = vault
+        .get_secret("igdb_client_secret")
+        .ok()
+        .flatten()
+        .filter(|k| !k.trim().is_empty());
+    let personal_igdb_token = vault
+        .get_secret("igdb_access_token")
+        .ok()
+        .flatten()
+        .filter(|k| !k.trim().is_empty());
+    let has_personal_igdb =
+        personal_igdb_id.is_some() && (personal_igdb_token.is_some() || personal_igdb_secret.is_some());
+
+    // Stage 3: SteamGridDB v2 with user's personal key (if configured)
     if needs_artwork(&game) {
-        if let Ok(Some(sgdb_key)) = vault.get_secret("steamgriddb_key") {
-            let _ = apply_steamgriddb(&mut game, &sgdb_key).await;
+        if let Some(ref sgdb_key) = personal_sgdb {
+            let _ = apply_steamgriddb(&mut game, sgdb_key).await;
+        }
+    }
+
+    // Stage 3a: Shared Cloudflare Worker metadata proxy (SteamGridDB + IGDB) for any provider
+    // without a personal key. Keys live exclusively as Cloudflare Secrets on the Worker.
+    let mut proxy_transient_error = false;
+    let want_proxy_sgdb = personal_sgdb.is_none() && needs_artwork(&game);
+    let want_proxy_igdb = !has_personal_igdb && needs_metadata_enrichment(&game);
+    if want_proxy_sgdb || want_proxy_igdb {
+        if let Some(proxy_url) = metadata_proxy::resolve_proxy_base_url(&settings) {
+            if let Ok(client) = http_client() {
+                match metadata_proxy::fetch_proxy_metadata(
+                    &client,
+                    &proxy_url,
+                    &game,
+                    want_proxy_sgdb,
+                    want_proxy_igdb,
+                )
+                .await
+                {
+                    Ok(proxy_meta) => {
+                        metadata_proxy::apply_proxy_metadata(&mut game, &proxy_meta);
+                        if proxy_meta.degraded {
+                            proxy_transient_error = true;
+                        }
+                    }
+                    Err(_) => {
+                        proxy_transient_error = true;
+                    }
+                }
+            }
         }
     }
 
@@ -101,18 +157,15 @@ pub async fn scrape_game_metadata(
         let _ = apply_iidb(&mut game).await;
     }
 
-    // Stage 5: IGDB v4 (DPAPI `igdb_client_id` + `igdb_access_token` / `igdb_client_secret`)
-    if needs_artwork(&game) || game.description.is_none() || game.genres.is_empty() {
-        if let Ok(Some(client_id)) = vault.get_secret("igdb_client_id") {
-            let token = match vault.get_secret("igdb_access_token").ok().flatten() {
+    // Stage 5: IGDB v4 with user's personal Twitch/IGDB credentials (if configured)
+    if has_personal_igdb && needs_metadata_enrichment(&game) {
+        if let Some(client_id) = personal_igdb_id {
+            let token = match personal_igdb_token {
                 Some(t) => Some(t),
-                None => {
-                    if let Ok(Some(secret)) = vault.get_secret("igdb_client_secret") {
-                        exchange_twitch_igdb_token(&client_id, &secret).await.ok()
-                    } else {
-                        None
-                    }
-                }
+                None => match personal_igdb_secret {
+                    Some(secret) => exchange_twitch_igdb_token(&client_id, &secret).await.ok(),
+                    None => None,
+                },
             };
             if let Some(tok) = token {
                 let _ = apply_igdb_v4(&mut game, &client_id, &tok).await;
@@ -120,9 +173,11 @@ pub async fn scrape_game_metadata(
         }
     }
 
-    game.scrape_state = "scraped".into();
-    db.save_game_exact(&game)?;
-    Ok(game)
+    // Merge atomically into the latest persisted DB record so user/session edits made while
+    // network requests were in flight are never lost, and keep retry eligibility on transient proxy errors.
+    let mark_scraped = !proxy_transient_error;
+    let merged = db.merge_scraped_metadata(game_id, &game, mark_scraped)?;
+    Ok(merged)
 }
 
 /// Batch-scrapes games missing artwork or metadata up to `limit`.
@@ -143,6 +198,7 @@ pub async fn scrape_library_batch(
         if scrape_game_metadata(db, vault, &g.id).await.is_ok() {
             updated += 1;
         }
+        tokio::time::sleep(Duration::from_millis(350)).await;
     }
     Ok(updated)
 }
@@ -158,7 +214,82 @@ pub fn has_no_cover(game: &GameRecord) -> bool {
 }
 
 fn needs_artwork(game: &GameRecord) -> bool {
-    game.box_art_path.is_none() || game.hero_path.is_none() || game.logo_path.is_none()
+    game.box_art_path.is_none()
+        || game.hero_path.is_none()
+        || game.logo_path.is_none()
+        || game.banner_path.is_none()
+        || game.icon_path.is_none()
+}
+
+pub fn needs_metadata_enrichment(game: &GameRecord) -> bool {
+    needs_artwork(game)
+        || game.description.is_none()
+        || game.genres.is_empty()
+        || game.developer.is_none()
+        || game.release_year.is_none()
+        || game.screenshots.is_empty()
+        || game.trailer_url.is_none()
+        || game.igdb_rating.is_none()
+}
+
+/// Searches selectable online artwork options for a game & slot (`cover`, `hero`, `logo`, `banner`, `icon`).
+/// Uses personal SteamGridDB key when present; otherwise queries the shared Cloudflare Worker proxy.
+pub async fn search_game_artwork(
+    db: &Database,
+    vault: &SecretVault,
+    game_id: &str,
+    slot: &str,
+    query_override: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<ArtworkChoice>> {
+    let slot_norm = slot.trim().to_ascii_lowercase();
+    if !matches!(slot_norm.as_str(), "cover" | "hero" | "logo" | "banner" | "icon") {
+        return Err(anyhow!("Slot de arte inválido: {slot}"));
+    }
+    let game = db
+        .get_game(game_id)?
+        .ok_or_else(|| anyhow!("Jogo não encontrado: {game_id}"))?;
+    let max_items = limit.unwrap_or(16).clamp(1, 24);
+    let client = http_client()?;
+
+    if let Ok(Some(sgdb_key)) = vault.get_secret("steamgriddb_key") {
+        if !sgdb_key.trim().is_empty() {
+            let title = query_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&game.title);
+            let steam_appid = if query_override.as_deref().map(str::trim).unwrap_or("").is_empty()
+                && game.provider == GameProviderId::Steam
+            {
+                game.provider_game_id.parse::<u32>().ok()
+            } else {
+                None
+            };
+            let direct =
+                search_steamgriddb_artwork_direct(&client, &sgdb_key, title, steam_appid, &slot_norm, max_items)
+                    .await
+                    .unwrap_or_default();
+            if !direct.is_empty() {
+                return Ok(direct);
+            }
+        }
+    }
+
+    let settings = db.get_settings();
+    if let Some(proxy_url) = metadata_proxy::resolve_proxy_base_url(&settings) {
+        return metadata_proxy::fetch_proxy_artwork(
+            &client,
+            &proxy_url,
+            &game,
+            &slot_norm,
+            query_override.as_deref(),
+            max_items,
+        )
+        .await;
+    }
+
+    Ok(Vec::new())
 }
 
 fn apply_skraper_gamelist(game: &mut GameRecord) {
@@ -380,83 +511,170 @@ pub fn apply_steam_appdetails_json(game: &mut GameRecord, appid: u32, json: &ser
     }
 }
 
-async fn apply_steamgriddb(game: &mut GameRecord, api_key: &str) -> Result<()> {
-    let client = http_client()?;
-    let auth = format!("Bearer {api_key}");
-
-    // 1. Resolve SteamGridDB game ID (exact Steam AppID lookup or title autocomplete)
-    let mut sgdb_id: Option<u64> = None;
-    if game.provider == GameProviderId::Steam {
-        if let Ok(appid) = game.provider_game_id.parse::<u32>() {
-            let url = format!("https://www.steamgriddb.com/api/v2/games/steam/{appid}");
-            if let Ok(resp) = client.get(&url).header("Authorization", &auth).send().await {
-                if resp.status().is_success() {
-                    if let Ok(j) = resp.json::<serde_json::Value>().await {
-                        sgdb_id = j.pointer("/data/id").and_then(|v| v.as_u64());
+async fn resolve_sgdb_id(
+    client: &reqwest::Client,
+    auth: &str,
+    title: &str,
+    steam_appid: Option<u32>,
+) -> Option<u64> {
+    if let Some(appid) = steam_appid {
+        let url = format!("https://www.steamgriddb.com/api/v2/games/steam/{appid}");
+        if let Ok(resp) = client.get(&url).header("Authorization", auth).send().await {
+            if resp.status().is_success() {
+                if let Ok(j) = resp.json::<serde_json::Value>().await {
+                    if let Some(id) = j.pointer("/data/id").and_then(|v| v.as_u64()) {
+                        return Some(id);
                     }
                 }
             }
         }
     }
-    if sgdb_id.is_none() {
-        let search_url = format!(
-            "https://www.steamgriddb.com/api/v2/search/autocomplete/{}",
-            win_util::url_encode_component(&game.title)
-        );
-        if let Ok(resp) = client
-            .get(&search_url)
-            .header("Authorization", &auth)
-            .send()
-            .await
+    let cleaned = metadata_proxy::clean_search_title(title);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let search_url = format!(
+        "https://www.steamgriddb.com/api/v2/search/autocomplete/{}",
+        win_util::url_encode_component(&cleaned)
+    );
+    let resp = client.get(&search_url).header("Authorization", auth).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let j: serde_json::Value = resp.json().await.ok()?;
+    let arr = j.get("data")?.as_array()?;
+    let target = public_art::normalize_title(&cleaned);
+    let mut best_id = None;
+    let mut best_score = i32::MIN;
+    for (idx, g) in arr.iter().enumerate() {
+        let Some(id) = g.get("id").and_then(|v| v.as_u64()) else { continue };
+        let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let cand = public_art::normalize_title(name);
+        let mut score = if cand == target {
+            120
+        } else if cand.starts_with(&target) {
+            80
+        } else if cand.contains(&target) {
+            55
+        } else {
+            10
+        };
+        if (cand.contains("soundtrack") || cand.contains("ost") || cand.contains("demo"))
+            && !target.contains("soundtrack")
+            && !target.contains("ost")
         {
-            if resp.status().is_success() {
-                if let Ok(j) = resp.json::<serde_json::Value>().await {
-                    sgdb_id = j
-                        .get("data")
-                        .and_then(|v| v.as_array())
-                        .and_then(|a| a.first())
-                        .and_then(|g| g.get("id"))
-                        .and_then(|v| v.as_u64());
-                }
-            }
+            score -= 50;
+        }
+        score -= (idx as i32) * 3;
+        if score > best_score {
+            best_score = score;
+            best_id = Some(id);
         }
     }
+    best_id
+}
 
-    let Some(gid) = sgdb_id else {
+fn sgdb_slot_url(gid: u64, slot: &str, limit: usize) -> String {
+    let lim = limit.clamp(1, 24);
+    match slot {
+        "cover" => format!("https://www.steamgriddb.com/api/v2/grids/game/{gid}?dimensions=600x900&nsfw=false&humor=false&limit={lim}"),
+        "banner" => format!("https://www.steamgriddb.com/api/v2/grids/game/{gid}?dimensions=460x215,920x430&nsfw=false&humor=false&limit={lim}"),
+        "hero" => format!("https://www.steamgriddb.com/api/v2/heroes/game/{gid}?nsfw=false&humor=false&limit={lim}"),
+        "logo" => format!("https://www.steamgriddb.com/api/v2/logos/game/{gid}?nsfw=false&humor=false&limit={lim}"),
+        "icon" => format!("https://www.steamgriddb.com/api/v2/icons/game/{gid}?nsfw=false&humor=false&limit={lim}"),
+        _ => format!("https://www.steamgriddb.com/api/v2/grids/game/{gid}?dimensions=600x900&nsfw=false&humor=false&limit={lim}"),
+    }
+}
+
+async fn search_steamgriddb_artwork_direct(
+    client: &reqwest::Client,
+    api_key: &str,
+    title: &str,
+    steam_appid: Option<u32>,
+    slot: &str,
+    limit: usize,
+) -> Result<Vec<ArtworkChoice>> {
+    let auth = format!("Bearer {api_key}");
+    let Some(gid) = resolve_sgdb_id(client, &auth, title, steam_appid).await else {
+        return Ok(Vec::new());
+    };
+    let resp = client
+        .get(sgdb_slot_url(gid, slot, limit))
+        .header("Authorization", &auth)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Ok(Vec::new());
+    }
+    let json: serde_json::Value = resp.json().await?;
+    let Some(arr) = json.get("data").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        if item.get("nsfw").and_then(|v| v.as_bool()).unwrap_or(false)
+            || item.get("humor").and_then(|v| v.as_bool()).unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(url) = item.get("url").and_then(|v| v.as_str()) else { continue };
+        if !metadata_proxy::is_allowed_media_url(url) {
+            continue;
+        }
+        let thumb = item
+            .get("thumb")
+            .and_then(|v| v.as_str())
+            .filter(|t| metadata_proxy::is_allowed_media_url(t))
+            .unwrap_or(url);
+        let id = item
+            .get("id")
+            .and_then(|v| v.as_u64())
+            .map(|n| format!("sgdb-{n}"))
+            .unwrap_or_else(|| format!("sgdb-{idx}"));
+        out.push(ArtworkChoice {
+            id,
+            url: url.to_string(),
+            thumb: thumb.to_string(),
+            width: item.get("width").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            height: item.get("height").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+            source: "steamgriddb".into(),
+            style: item.get("style").and_then(|v| v.as_str()).map(str::to_string),
+            author: item.pointer("/author/name").and_then(|v| v.as_str()).map(str::to_string),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+async fn apply_steamgriddb(game: &mut GameRecord, api_key: &str) -> Result<()> {
+    let client = http_client()?;
+    let auth = format!("Bearer {api_key}");
+    let steam_appid = if game.provider == GameProviderId::Steam {
+        game.provider_game_id.parse::<u32>().ok()
+    } else {
+        None
+    };
+
+    let Some(gid) = resolve_sgdb_id(&client, &auth, &game.title, steam_appid).await else {
         return Ok(());
     };
 
     if game.box_art_path.is_none() {
-        game.box_art_path = fetch_sgdb_first_url(
-            &client,
-            &auth,
-            &format!("https://www.steamgriddb.com/api/v2/grids/game/{gid}?dimensions=600x900"),
-        )
-        .await;
+        game.box_art_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "cover", 4)).await;
     }
     if game.hero_path.is_none() {
-        game.hero_path = fetch_sgdb_first_url(
-            &client,
-            &auth,
-            &format!("https://www.steamgriddb.com/api/v2/heroes/game/{gid}"),
-        )
-        .await;
+        game.hero_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "hero", 4)).await;
     }
     if game.logo_path.is_none() {
-        game.logo_path = fetch_sgdb_first_url(
-            &client,
-            &auth,
-            &format!("https://www.steamgriddb.com/api/v2/logos/game/{gid}"),
-        )
-        .await;
+        game.logo_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "logo", 4)).await;
+    }
+    if game.banner_path.is_none() {
+        game.banner_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "banner", 4)).await;
     }
     if game.icon_path.is_none() {
-        game.icon_path = fetch_sgdb_first_url(
-            &client,
-            &auth,
-            &format!("https://www.steamgriddb.com/api/v2/icons/game/{gid}"),
-        )
-        .await;
+        game.icon_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "icon", 4)).await;
     }
 
     Ok(())
@@ -560,15 +778,54 @@ async fn exchange_twitch_igdb_token(client_id: &str, client_secret: &str) -> Res
         .ok_or_else(|| anyhow!("Falha ao obter token IGDB"))
 }
 
+fn pick_best_igdb_candidate<'a>(arr: &'a [serde_json::Value], title: &str) -> Option<&'a serde_json::Value> {
+    let target = public_art::normalize_title(&metadata_proxy::clean_search_title(title));
+    arr.iter()
+        .enumerate()
+        .max_by_key(|(idx, g)| {
+            let name = g.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let cand = public_art::normalize_title(name);
+            let mut score: i32 = if cand == target {
+                120
+            } else if cand.starts_with(&target) {
+                80
+            } else if cand.contains(&target) {
+                55
+            } else {
+                10
+            };
+            if let Some(gt) = g.pointer("/game_type/type").and_then(|v| v.as_str()) {
+                match gt.to_ascii_lowercase().as_str() {
+                    "main game" => score += 30,
+                    "remake" | "remaster" | "expanded game" => score += 20,
+                    "dlc" | "expansion" | "bundle" | "mod" | "pack" | "episode" => score -= 35,
+                    _ => {}
+                }
+            }
+            if g.pointer("/cover/image_id").and_then(|v| v.as_str()).is_some() {
+                score += 8;
+            }
+            if g.get("summary").and_then(|v| v.as_str()).is_some() {
+                score += 6;
+            }
+            score -= *idx as i32;
+            score
+        })
+        .map(|(_, g)| g)
+}
+
 async fn apply_igdb_v4(
     game: &mut GameRecord,
     client_id: &str,
     access_token: &str,
 ) -> Result<()> {
     let client = http_client()?;
-    let escaped_title = game.title.replace('"', "");
+    let escaped_title = metadata_proxy::escape_apicalypse_search(&game.title);
+    if escaped_title.is_empty() {
+        return Ok(());
+    }
     let body = format!(
-        "search \"{escaped_title}\"; fields name,summary,cover.image_id,artworks.image_id,screenshots.image_id,genres.name,involved_companies.company.name,first_release_date; limit 3;"
+        "search \"{escaped_title}\"; fields name,summary,storyline,game_type.type,total_rating,total_rating_count,aggregated_rating,rating,cover.image_id,artworks.image_id,screenshots.image_id,genres.name,involved_companies.developer,involved_companies.company.name,first_release_date,videos.name,videos.video_id; limit 8;"
     );
     let resp = client
         .post("https://api.igdb.com/v4/games")
@@ -581,15 +838,18 @@ async fn apply_igdb_v4(
         return Ok(());
     }
     let arr: Vec<serde_json::Value> = resp.json().await.unwrap_or_default();
-    let Some(best) = arr.first() else {
+    let Some(best) = pick_best_igdb_candidate(&arr, &game.title) else {
         return Ok(());
     };
 
     if game.description.is_none() {
         game.description = best
             .get("summary")
+            .or_else(|| best.get("storyline"))
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
     }
     if game.box_art_path.is_none() {
         if let Some(img_id) = best.pointer("/cover/image_id").and_then(|v| v.as_str()) {
@@ -613,10 +873,10 @@ async fn apply_igdb_v4(
     }
     if game.screenshots.is_empty() {
         if let Some(shots) = best.get("screenshots").and_then(|v| v.as_array()) {
-            for s in shots.iter().take(6) {
+            for s in shots.iter().take(8) {
                 if let Some(img_id) = s.get("image_id").and_then(|v| v.as_str()) {
                     game.screenshots.push(format!(
-                        "https://images.igdb.com/igdb/image/upload/t_screenshot_big/{img_id}.jpg"
+                        "https://images.igdb.com/igdb/image/upload/t_1080p/{img_id}.jpg"
                     ));
                 }
             }
@@ -632,18 +892,52 @@ async fn apply_igdb_v4(
         }
     }
     if game.developer.is_none() {
-        game.developer = best
-            .get("involved_companies")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first())
-            .and_then(|ic| ic.pointer("/company/name"))
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+        if let Some(companies) = best.get("involved_companies").and_then(|v| v.as_array()) {
+            let dev = companies
+                .iter()
+                .find(|ic| ic.get("developer").and_then(|v| v.as_bool()).unwrap_or(false))
+                .or_else(|| companies.first());
+            game.developer = dev
+                .and_then(|ic| ic.pointer("/company/name"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+        }
     }
     if game.release_year.is_none() {
         if let Some(ts) = best.get("first_release_date").and_then(|v| v.as_i64()) {
             if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
                 game.release_year = Some(dt.format("%Y").to_string());
+            }
+        }
+    }
+    if game.igdb_rating.is_none() {
+        let raw_rating = best
+            .get("total_rating")
+            .or_else(|| best.get("aggregated_rating"))
+            .or_else(|| best.get("rating"))
+            .and_then(|v| v.as_f64());
+        if let Some(r) = raw_rating {
+            let rounded = r.round() as i64;
+            if (1..=100).contains(&rounded) {
+                game.igdb_rating = Some(rounded as u8);
+            }
+        }
+    }
+    if game.trailer_url.is_none() {
+        if let Some(videos) = best.get("videos").and_then(|v| v.as_array()) {
+            let picked = videos.iter().max_by_key(|v| {
+                let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_ascii_lowercase();
+                if name.contains("launch trailer") { 40 }
+                else if name.contains("official trailer") { 35 }
+                else if name.contains("gameplay trailer") { 30 }
+                else if name.contains("trailer") { 20 }
+                else { 5 }
+            });
+            if let Some(vid) = picked.and_then(|v| v.get("video_id")).and_then(|v| v.as_str()) {
+                let url = format!("https://www.youtube.com/watch?v={vid}");
+                if metadata_proxy::is_allowed_trailer_url(&url) {
+                    game.trailer_url = Some(url);
+                }
             }
         }
     }
@@ -882,7 +1176,7 @@ fn extract_year_4digits(text: &str) -> Option<String> {
         if w.iter().all(|b| b.is_ascii_digit()) {
             let s = std::str::from_utf8(w).ok()?;
             if let Ok(y) = s.parse::<u32>() {
-                if (1970..=2035).contains(&y) {
+                if (1950..=2100).contains(&y) {
                     return Some(s.to_string());
                 }
             }

@@ -1,0 +1,12 @@
+name = "friendo-metadata-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+workers_dev = true
+# Preserva variaveis/kill-switch (ex.: PROXY_DISABLED="true") editadas no painel Cloudflare durante incidentes.
+keep_vars = true
+
+[vars]
+CACHE_TTL_METADATA_SECONDS = "604800"
+CACHE_TTL_ARTWORK_SECONDS = "259200"
+CACHE_TTL_EMPTY_SECONDS = "21600"
+RATE_LIMIT_PER_MIN = "60"

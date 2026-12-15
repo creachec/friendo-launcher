@@ -201,6 +201,24 @@ impl Database {
                 if old.description.is_some() && merged.description.is_none() {
                     merged.description = old.description;
                 }
+                if old.developer.is_some() && merged.developer.is_none() {
+                    merged.developer = old.developer;
+                }
+                if old.release_year.is_some() && merged.release_year.is_none() {
+                    merged.release_year = old.release_year;
+                }
+                if old.igdb_rating.is_some() && merged.igdb_rating.is_none() {
+                    merged.igdb_rating = old.igdb_rating;
+                }
+                if merged.genres.is_empty() && !old.genres.is_empty() {
+                    merged.genres = old.genres;
+                }
+                if merged.screenshots.is_empty() && !old.screenshots.is_empty() {
+                    merged.screenshots = old.screenshots;
+                }
+                if old.scrape_state == "scraped" && merged.scrape_state != "scraped" {
+                    merged.scrape_state = old.scrape_state;
+                }
                 if old.ra_game_id.is_some() && merged.ra_game_id.is_none() {
                     merged.ra_game_id = old.ra_game_id;
                 }
@@ -277,6 +295,88 @@ impl Database {
             ],
         )?;
         Ok(())
+    }
+
+    /// Atomically merges newly scraped metadata/artwork into the latest persisted record,
+    /// preserving any concurrent user or play-session edits (favorite, hidden, playtime,
+    /// custom title, launch options, manual artwork picks, etc.).
+    pub fn merge_scraped_metadata(
+        &self,
+        game_id: &str,
+        scraped: &GameRecord,
+        mark_scraped: bool,
+    ) -> Result<GameRecord> {
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row("SELECT payload_json FROM games WHERE id = ?1", params![game_id], |r| r.get(0))
+            .optional()?;
+        let mut current: GameRecord = match raw {
+            Some(s) => serde_json::from_str(&s)?,
+            None => scraped.clone(),
+        };
+        if current.box_art_path.is_none() {
+            current.box_art_path = scraped.box_art_path.clone();
+        }
+        if current.hero_path.is_none() {
+            current.hero_path = scraped.hero_path.clone();
+        }
+        if current.logo_path.is_none() {
+            current.logo_path = scraped.logo_path.clone();
+        }
+        if current.icon_path.is_none() {
+            current.icon_path = scraped.icon_path.clone();
+        }
+        if current.bubble_path.is_none() {
+            current.bubble_path = scraped.bubble_path.clone();
+        }
+        if current.banner_path.is_none() {
+            current.banner_path = scraped.banner_path.clone();
+        }
+        if current.trailer_url.is_none() {
+            current.trailer_url = scraped.trailer_url.clone();
+        }
+        if current.screenshots.is_empty() && !scraped.screenshots.is_empty() {
+            current.screenshots = scraped.screenshots.clone();
+        }
+        if current.description.is_none() {
+            current.description = scraped.description.clone();
+        }
+        if current.genres.is_empty() && !scraped.genres.is_empty() {
+            current.genres = scraped.genres.clone();
+        }
+        if current.developer.is_none() {
+            current.developer = scraped.developer.clone();
+        }
+        if current.release_year.is_none() {
+            current.release_year = scraped.release_year.clone();
+        }
+        if current.igdb_rating.is_none() {
+            current.igdb_rating = scraped.igdb_rating;
+        }
+        if mark_scraped {
+            current.scrape_state = "scraped".into();
+        }
+        let payload = serde_json::to_string(&current)?;
+        conn.execute(
+            "INSERT INTO games (id, provider, provider_game_id, platform_id, title, sort_key, play_time_ms, last_played_at, favorite, hidden, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+               payload_json = excluded.payload_json",
+            params![
+                current.id,
+                current.provider.as_str(),
+                current.provider_game_id,
+                current.platform_id,
+                current.title,
+                current.sort_key,
+                current.play_time_ms as i64,
+                current.last_played_at,
+                current.favorite as i32,
+                current.hidden as i32,
+                payload,
+            ],
+        )?;
+        Ok(current)
     }
 
     pub fn list_games(&self) -> Result<Vec<GameRecord>> {
@@ -558,6 +658,88 @@ mod tests {
         let loaded = db.get_game("steam:730").unwrap().unwrap();
         assert_eq!(loaded.play_time_ms, 60_000);
         assert!(loaded.favorite);
+
+        // Rescan must also preserve scraped IGDB/SteamGridDB metadata.
+        let mut enriched = loaded.clone();
+        enriched.developer = Some("Valve".into());
+        enriched.release_year = Some("2023".into());
+        enriched.igdb_rating = Some(84);
+        enriched.genres = vec!["Shooter".into()];
+        enriched.screenshots = vec!["https://images.igdb.com/igdb/image/upload/t_1080p/sc1.jpg".into()];
+        enriched.scrape_state = "scraped".into();
+        db.save_game_exact(&enriched).unwrap();
+        let mut rescanned = g.clone();
+        rescanned.developer = None;
+        rescanned.release_year = None;
+        rescanned.igdb_rating = None;
+        rescanned.genres = vec![];
+        rescanned.screenshots = vec![];
+        rescanned.scrape_state = "local".into();
+        db.upsert_game(&rescanned).unwrap();
+        let after = db.get_game("steam:730").unwrap().unwrap();
+        assert_eq!(after.developer.as_deref(), Some("Valve"));
+        assert_eq!(after.release_year.as_deref(), Some("2023"));
+        assert_eq!(after.igdb_rating, Some(84));
+        assert_eq!(after.genres, vec!["Shooter"]);
+        assert_eq!(after.screenshots.len(), 1);
+        assert_eq!(after.scrape_state, "scraped");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn merge_scraped_metadata_preserves_concurrent_user_and_session_edits() {
+        let tmp = std::env::temp_dir().join(format!("friendo_db_merge_test_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let initial = GameRecord {
+            id: "emu:ct".into(),
+            provider: GameProviderId::Emulator,
+            provider_game_id: "snes:ct".into(),
+            platform_id: "snes".into(),
+            platform_label: "SNES".into(),
+            title: "Chrono Trigger".into(),
+            sort_key: "chrono trigger".into(),
+            favorite: false,
+            play_count: 1,
+            play_time_ms: 10_000,
+            scrape_state: "local".into(),
+            added_at: now,
+            last_seen_at: now,
+            ..Default::default()
+        };
+        db.save_game_exact(&initial).unwrap();
+
+        // Simulate user favoriting, playing a session, and choosing a local cover while scrape was in flight.
+        let mut edited = initial.clone();
+        edited.favorite = true;
+        edited.play_count = 2;
+        edited.play_time_ms = 90_000;
+        edited.box_art_path = Some("C:\\custom\\cover.png".into());
+        db.save_game_exact(&edited).unwrap();
+
+        // Scraper finishes using stale snapshot taken before user edits.
+        let mut scraped = initial.clone();
+        scraped.box_art_path = Some("https://cdn2.steamgriddb.com/grid/remote.png".into());
+        scraped.hero_path = Some("https://cdn2.steamgriddb.com/hero/remote.jpg".into());
+        scraped.description = Some("Classic time-travel RPG.".into());
+        scraped.igdb_rating = Some(95);
+        scraped.trailer_url = Some("https://www.youtube.com/watch?v=UAO2urG23S4".into());
+
+        // Transient proxy failure (mark_scraped = false) keeps scrape_state retryable while saving useful fields.
+        let merged = db.merge_scraped_metadata("emu:ct", &scraped, false).unwrap();
+        assert!(merged.favorite);
+        assert_eq!(merged.play_count, 2);
+        assert_eq!(merged.play_time_ms, 90_000);
+        assert_eq!(merged.box_art_path.as_deref(), Some("C:\\custom\\cover.png"));
+        assert_eq!(merged.hero_path.as_deref(), Some("https://cdn2.steamgriddb.com/hero/remote.jpg"));
+        assert_eq!(merged.description.as_deref(), Some("Classic time-travel RPG."));
+        assert_eq!(merged.igdb_rating, Some(95));
+        assert_eq!(merged.scrape_state, "local");
+
+        // Clean completion marks scraped without reverting user edits.
+        let final_rec = db.merge_scraped_metadata("emu:ct", &scraped, true).unwrap();
+        assert!(final_rec.favorite);
+        assert_eq!(final_rec.scrape_state, "scraped");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

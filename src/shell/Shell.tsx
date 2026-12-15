@@ -44,6 +44,7 @@ import { GameOptionsSheet } from "../views/games/GameOptionsSheet";
 import { HomeScreen, homeSection } from "../views/games/HomeScreen";
 import { StandbyScreen } from "../views/games/StandbyScreen";
 import { AchievementsScreen } from "../views/games/Achievements";
+import { ArtworkPickerScreen } from "../views/games/ArtworkPickerScreen";
 import { EditMediaScreen } from "../views/games/EditMediaScreen";
 import { GamePage } from "../views/games/GamePage";
 import { ImageViewer } from "../views/games/ImageViewer";
@@ -76,6 +77,7 @@ const SCREENS: ScreenRegistry = {
   organizer: Organizer,
   game: GamePage,
   "edit-media": EditMediaScreen,
+  "artwork-picker": ArtworkPickerScreen,
   achievements: AchievementsScreen,
   search: SearchScreen,
   viewer: ImageViewer,

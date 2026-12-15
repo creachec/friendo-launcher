@@ -1,10 +1,11 @@
 import { useEffect, useState } from "preact/hooks";
 import { Music, Download, Image as ImageIcon, RotateCcw, Type, Video } from "lucide-preact";
-import type { GameRecord } from "../../types";
+import type { ArtworkSlot, GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusedId } from "../../nav/focus";
+import { pushScreen } from "../../nav/router";
 import { games, resolveGameArtwork, saveGameRecord } from "../../state/appStore";
 import { ActionRow, FormSection, SliderRow, TextRow } from "../../ui/form";
 import { useHints } from "../../ui/hints";
@@ -13,12 +14,12 @@ import { pushToast } from "../../ui/toast";
 
 type Slot = "boxArtPath" | "heroPath" | "logoPath" | "bannerPath" | "iconPath";
 
-const SLOTS: Array<{ key: Slot; label: string; desc: string }> = [
-  { key: "boxArtPath", label: "Capa", desc: "A arte das grades e fileiras" },
-  { key: "heroPath", label: "Arte de fundo", desc: "Tela cheia atrás do jogo" },
-  { key: "logoPath", label: "Logo", desc: "PNG transparente no lugar do título" },
-  { key: "bannerPath", label: "Banner", desc: "Formato paisagem" },
-  { key: "iconPath", label: "Ícone", desc: "Quadrado pequeno" },
+const SLOTS: Array<{ key: Slot; apiSlot: ArtworkSlot; label: string; desc: string }> = [
+  { key: "boxArtPath", apiSlot: "cover", label: "Capa", desc: "A arte das grades e fileiras" },
+  { key: "heroPath", apiSlot: "hero", label: "Arte de fundo", desc: "Tela cheia atrás do jogo" },
+  { key: "logoPath", apiSlot: "logo", label: "Logo", desc: "PNG transparente no lugar do título" },
+  { key: "bannerPath", apiSlot: "banner", label: "Banner", desc: "Formato paisagem" },
+  { key: "iconPath", apiSlot: "icon", label: "Ícone", desc: "Quadrado pequeno" },
 ];
 
 const IMAGE_FILTER = [{ name: "Imagens", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }];
@@ -46,8 +47,9 @@ export function EditMediaScreen({ entry }: ScreenProps) {
   const save = async (patch: Partial<GameRecord>, msg?: string) => {
     if (!game) return;
     try {
-      await saveGameRecord({ ...game, ...patch });
-      if (msg) pushToast({ kind: "success", title: msg, body: game.title });
+      const latest = games.value.find((g) => g.id === game.id) ?? game;
+      await saveGameRecord({ ...latest, ...patch });
+      if (msg) pushToast({ kind: "success", title: msg, body: latest.title });
     } catch (e) {
       pushToast({ kind: "error", title: "Não foi possível salvar", body: String(e) });
     }
@@ -55,17 +57,26 @@ export function EditMediaScreen({ entry }: ScreenProps) {
 
   // X on an art row clears it.
   useScreenActions((a) => {
-    if (a !== "options" || !game) return false;
-    if (focusedId.value === "em:music" && game.soundbitePath) {
-      void save({soundbitePath:null}, "Seleção automática restaurada");
+    if (!game) return false;
+    const slot = SLOTS.find((s) => focusedId.value === `em:${s.key}`);
+    if (a === "select" && slot) {
+      void pick(slot.key, slot.label);
       return true;
     }
-    const slot = SLOTS.find((s) => focusedId.value === `em:${s.key}`);
+    if (a !== "options") return false;
+    if (focusedId.value === "em:music" && game.soundbitePath) {
+      void save({ soundbitePath: null }, "Seleção automática restaurada");
+      return true;
+    }
     if (!slot || !game[slot.key]) return false;
     void save({ [slot.key]: null } as Partial<GameRecord>, `${slot.label} removida`);
     return true;
   });
-  useHints([{ action: "options", label: focusedId.value === "em:music" ? "Restaurar automática" : "Remover arte" }]);
+  const onArtRow = SLOTS.some((s) => focusedId.value === `em:${s.key}`);
+  useHints([
+    { action: "options", label: focusedId.value === "em:music" ? "Restaurar automática" : "Remover arte" },
+    ...(onArtRow ? [{ action: "select" as const, label: "Arquivo do PC" }] : []),
+  ]);
 
   if (!game) {
     return (
@@ -120,12 +131,12 @@ export function EditMediaScreen({ entry }: ScreenProps) {
     <Page kicker="Editar mídia" title={game.title}>
       <div class="editor">
         <div class="editor-form">
-          <FormSection title="Artes" desc="A escolhe um arquivo. X remove.">
+          <FormSection title="Artes" desc="A abre a galeria online (SteamGridDB e IGDB) ou arquivo local. X remove.">
             <ActionRow
               id="em:scrape"
               icon={Download}
               label={busy ? "Procurando…" : "Baixar mídia automaticamente"}
-              desc="SteamGridDB, IGDB e Steam"
+              desc="SteamGridDB, IGDB e Steam (funciona sem precisar configurar chaves)"
               disabled={busy}
               autoFocus
               hint="Baixar"
@@ -139,8 +150,15 @@ export function EditMediaScreen({ entry }: ScreenProps) {
                 label={s.label}
                 desc={s.desc}
                 value={fileName(game[s.key]) || "Nenhuma"}
-                hint="Escolher arquivo"
-                onConfirm={() => void pick(s.key, s.label)}
+                hint="Galeria online"
+                onConfirm={() =>
+                  pushScreen("artwork-picker", {
+                    gameId: game.id,
+                    slotKey: s.key,
+                    apiSlot: s.apiSlot,
+                    label: s.label,
+                  })
+                }
               />
             ))}
           </FormSection>

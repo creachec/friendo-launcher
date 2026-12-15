@@ -629,11 +629,26 @@ function Contas() {
         <SecretRow id="ac:steam:key" label="Chave da Web API" secretKey="steam_api_key" keys={keys} onSaved={setKeys} />
         <SecretRow id="ac:steam:id" label="SteamID64" secretKey="steam_id64" keys={keys} onSaved={setKeys} />
       </FormSection>
-      <FormSection title="Artes" desc="Melhora capas, wallpapers, logos e sinopses">
-        <SecretRow id="ac:sgdb" label="SteamGridDB" secretKey="steamgriddb_key" keys={keys} onSaved={setKeys} />
+      <FormSection
+        title="Artes e metadados (SteamGridDB e IGDB)"
+        desc="O serviço compartilhado já baixa capas, wallpapers, logos, banners, sinopses, notas e trailers sem precisar criar conta. Chaves próprias abaixo são opcionais e têm prioridade."
+      >
+        <ToggleRow
+          id="ac:proxy"
+          label="Serviço compartilhado de artes e metadados"
+          desc="Usa o servidor oficial do Friendo Launcher (SteamGridDB + IGDB) quando não houver chave pessoal salva"
+          value={s.sharedMetadataProxyEnabled}
+          onChange={(v) => {
+            set({ sharedMetadataProxyEnabled: v });
+            if (v && api.isTauriRuntime() && games.value.length > 0) {
+              void fillMissingArt(true);
+            }
+          }}
+        />
+        <SecretRow id="ac:sgdb" label="SteamGridDB (chave pessoal opcional)" secretKey="steamgriddb_key" keys={keys} onSaved={setKeys} />
         <ActionRow id="ac:sgdb:help" icon={HelpCircle} label="Como pegar a chave do SteamGridDB?" hint="Ver guia" onConfirm={showSteamGridDbGuide} />
-        <SecretRow id="ac:igdb:id" label="IGDB Client ID" secretKey="igdb_client_id" keys={keys} onSaved={setKeys} />
-        <SecretRow id="ac:igdb:secret" label="IGDB Client Secret" secretKey="igdb_client_secret" keys={keys} onSaved={setKeys} />
+        <SecretRow id="ac:igdb:id" label="IGDB Client ID (opcional)" secretKey="igdb_client_id" keys={keys} onSaved={setKeys} />
+        <SecretRow id="ac:igdb:secret" label="IGDB Client Secret (opcional)" secretKey="igdb_client_secret" keys={keys} onSaved={setKeys} />
         <ActionRow id="ac:igdb:help" icon={HelpCircle} label="Como pegar as chaves da IGDB?" hint="Ver guia" onConfirm={showIgdbGuide} />
       </FormSection>
     </>

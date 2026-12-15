@@ -1,8 +1,10 @@
+import { ArtworkPickerScreen } from "./games/ArtworkPickerScreen";
+import { GamePage } from "./games/GamePage";
 // ============================================================================
 // Friendo Launcher — Unit & Render Tests for Views, Catalogs & Tauri IPC
 // ============================================================================
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
 import {
   CHIRPER_MASCOTS,
@@ -374,5 +376,136 @@ describe("v1.0.1 QA regressions", () => {
     render(null, mount);
     mount.remove();
     store.settings.value = prevSettings;
+  });
+});
+
+describe("SteamGridDB & IGDB deep integration UI", () => {
+  it("GamePage displays IGDB rating and Trailer button when metadata is present", async () => {
+    const store = await import("../state/appStore");
+    const prevGames = store.games.value;
+    store.games.value = [
+      {
+        id: "steam:367520",
+        provider: "steam",
+        providerGameId: "367520",
+        platformId: "steam",
+        platformLabel: "Steam",
+        title: "Hollow Knight",
+        sortKey: "hollow knight",
+        playCount: 3,
+        playTimeMs: 7_200_000,
+        favorite: true,
+        hidden: false,
+        linkedGameIds: [],
+        discPaths: [],
+        screenshots: [],
+        genres: ["Adventure", "Indie"],
+        developer: "Team Cherry",
+        releaseYear: "2017",
+        igdbRating: 92,
+        trailerUrl: "https://www.youtube.com/watch?v=Y2amTl5lBYM",
+        artAlignX: 50,
+        artAlignY: 50,
+        artZoom: 1,
+        achievementsUnlocked: 0,
+        achievementsTotal: 0,
+        masteredHardcore: false,
+        scrapeState: "scraped",
+        addedAt: Date.now(),
+        lastSeenAt: Date.now(),
+      },
+    ];
+
+    const apiMod = await import("../api/tauri");
+    const openSpy = vi.spyOn(apiMod, "openExternalUrl").mockResolvedValue(undefined);
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    try {
+      render(
+        h(GamePage, { entry: { key: "gp-test", id: "game", overlay: false, params: { gameId: "steam:367520" } } }),
+        mount,
+      );
+      await vi.waitFor(() => {
+        expect(mount.textContent ?? "").toContain("92/100");
+      });
+      const text = mount.textContent ?? "";
+      expect(text).toContain("IGDB");
+      const trailerBtn = Array.from(mount.querySelectorAll("button")).find(
+        (btn) => btn.textContent?.trim() === "Trailer",
+      );
+      expect(trailerBtn).toBeTruthy();
+      trailerBtn!.click();
+      expect(openSpy).toHaveBeenCalledWith("https://www.youtube.com/watch?v=Y2amTl5lBYM");
+    } finally {
+      openSpy.mockRestore();
+      render(null, mount);
+      mount.remove();
+      store.games.value = prevGames;
+    }
+  });
+
+  it("ArtworkPickerScreen renders toolbar and empty guidance when no items returned", async () => {
+    const store = await import("../state/appStore");
+    const apiMod = await import("../api/tauri");
+    const prevGames = store.games.value;
+    const searchSpy = vi.spyOn(apiMod, "searchGameArtwork").mockResolvedValue([]);
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    try {
+      store.games.value = [
+        {
+          id: "emu:ct",
+          provider: "emulator",
+          providerGameId: "snes:ct",
+          platformId: "snes",
+          platformLabel: "SNES",
+          title: "Chrono Trigger",
+          sortKey: "chrono trigger",
+          playCount: 0,
+          playTimeMs: 0,
+          favorite: false,
+          hidden: false,
+          linkedGameIds: [],
+          discPaths: [],
+          screenshots: [],
+          genres: [],
+          artAlignX: 50,
+          artAlignY: 50,
+          artZoom: 1,
+          achievementsUnlocked: 0,
+          achievementsTotal: 0,
+          masteredHardcore: false,
+          scrapeState: "local",
+          addedAt: Date.now(),
+          lastSeenAt: Date.now(),
+        },
+      ];
+
+      render(
+        h(ArtworkPickerScreen, {
+          entry: {
+            key: "ap-test",
+            overlay: false,
+            id: "artwork-picker",
+            params: { gameId: "emu:ct", slotKey: "boxArtPath", apiSlot: "cover", label: "Capa" },
+          },
+        }),
+        mount,
+      );
+      await vi.waitFor(() => {
+        expect(mount.textContent ?? "").toContain("Nenhuma arte encontrada para");
+      });
+      const text = mount.textContent ?? "";
+      expect(searchSpy).toHaveBeenCalledWith("emu:ct", "cover", undefined, 16);
+      expect(text).toContain("Capa · Chrono Trigger");
+      expect(text).toContain("Escolher arquivo do PC");
+      expect(text).toContain("Buscar outro título");
+      expect(text).not.toContain("Não foi possível carregar artes online");
+    } finally {
+      searchSpy.mockRestore();
+      render(null, mount);
+      mount.remove();
+      store.games.value = prevGames;
+    }
   });
 });

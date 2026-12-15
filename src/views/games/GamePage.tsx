@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { Clock3, Heart, HeartOff, Image as ImageIcon, MoreHorizontal, Play, Trophy, Users } from "lucide-preact";
+import { Clock3, Heart, HeartOff, Image as ImageIcon, MoreHorizontal, Play, Star, Trophy, Users, Video } from "lucide-preact";
 import type { GameInsights, GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
@@ -55,6 +55,16 @@ export function GamePage({ entry }: ScreenProps) {
       .fetchGameInsights(game.id)
       .then((r) => alive && setInsights(r))
       .catch(() => {});
+    if (api.isTauriRuntime() && game.provider !== "windows_app" && game.scrapeState !== "scraped") {
+      api
+        .scrapeGameMedia(game.id, "auto")
+        .then((next) => {
+          if (alive && next) {
+            games.value = games.value.map((g) => (g.id === next.id ? next : g));
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       alive = false;
     };
@@ -106,6 +116,12 @@ export function GamePage({ entry }: ScreenProps) {
             {settings.value.playLater.includes(game.id) && <span>Jogar depois</span>}
             {settings.value.completedGames.includes(game.id) && <span>Zerado</span>}
             {!!settings.value.gameRatings[game.id] && <span>Minha nota · {"★".repeat(Math.min(5, settings.value.gameRatings[game.id]))}</span>}
+            {typeof game.igdbRating === "number" && game.igdbRating > 0 && (
+              <span>
+                <Star class="inline-icon" /> {game.igdbRating}/100
+                <small class="t-dim"> · IGDB</small>
+              </span>
+            )}
             {pct !== null && (
               <span>
                 <Trophy class="inline-icon" /> {ach?.earned}/{ach?.total} ({pct}%)
@@ -134,6 +150,15 @@ export function GamePage({ entry }: ScreenProps) {
               onConfirm={() => void toggleFavoriteGame(game.id)}
               {...common}
             />
+            {game.trailerUrl && /^https:\/\//i.test(game.trailerUrl) && (
+              <GameButton
+                id="gp:trailer"
+                label="Trailer"
+                icon={Video}
+                onConfirm={() => void api.openExternalUrl(game.trailerUrl!)}
+                {...common}
+              />
+            )}
             <GameButton id="gp:media" label="Mídia" icon={ImageIcon} onConfirm={() => openEditMedia(game)} {...common} />
             <GameButton id="gp:more" label="Mais" icon={MoreHorizontal} onConfirm={() => openGameOptions(game)} {...common} />
           </div>

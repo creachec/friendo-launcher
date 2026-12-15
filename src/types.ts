@@ -76,6 +76,7 @@ export interface GameRecord {
   genres: string[];
   developer?: string | null;
   releaseYear?: string | null;
+  igdbRating?: number | null;
   artAlignX: number;
   artAlignY: number;
   artZoom: number;
@@ -218,6 +219,19 @@ export interface GameInsights {
   wikipediaSummary?: string | null;
   wikipediaUrl?: string | null;
   speedruns: SpeedrunEntry[];
+}
+
+export type ArtworkSlot = "cover" | "hero" | "logo" | "banner" | "icon";
+
+export interface ArtworkChoice {
+  id: string;
+  url: string;
+  thumb: string;
+  width: number;
+  height: number;
+  source: string;
+  style?: string | null;
+  author?: string | null;
 }
 
 export interface ThemePreset {
@@ -489,6 +503,8 @@ export interface ShellSettings {
   sfxVolume: number;
   allowMusicDuringStandby: boolean;
   autoScrapeAfterScan: boolean;
+  sharedMetadataProxyEnabled: boolean;
+  sharedMetadataProxyUrl: string;
   idleTrailersEnabled: boolean;
   idleTrailerDelaySec: number;
   trailerSourcePreference: "auto" | "steam" | "youtube" | "igdb";
