@@ -220,7 +220,7 @@ function Tela() {
     <>
       <FormSection title="Imagem">
         <ToggleRow id="tl:interface-hdr" label="HDR na interface" value={s.interfaceHdrEnabled}
-          desc={hdrStatus.value === "extended" ? "Saída de 16 bits ativa para fundos e destaque da seleção."
+          desc={hdrStatus.value === "extended" ? "HDR unificado ativo em toda a interface (Display-P3 e realces calibrados, sem piscar)."
             : hdrStatus.value === "unavailable" ? "O renderizador não oferece HDR aqui. A interface usa SDR."
             : s.interfaceHdrEnabled ? "Automático. Aguarda uma tela com HDR ativo." : "Interface em SDR. As mídias mantêm a cor original."}
           onChange={(v) => set({ interfaceHdrEnabled: v })} />

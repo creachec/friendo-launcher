@@ -8,6 +8,7 @@ export interface BackgroundStageProps {
   crtDimEnabled: boolean;
   performanceMode: PerformanceMode;
   standbyActive: boolean;
+  wideGamut?: boolean;
   heroUrl?: string | null;
   wallpaperUrl?: string | null;
   dimHero?: boolean;
@@ -177,6 +178,7 @@ export function BackgroundStage(props: BackgroundStageProps) {
     crtDimEnabled,
     performanceMode,
     standbyActive,
+    wideGamut = false,
     heroUrl,
     wallpaperUrl,
     dimHero = true,
@@ -186,14 +188,30 @@ export function BackgroundStage(props: BackgroundStageProps) {
   const [webglFailed, setWebglFailed] = useState(false);
 
   // Keep latest reactive props in refs for smooth uniform interpolation without re-creating WebGL context
+  const glRef = useRef<WebGL2RenderingContext | null>(null);
   const configRef = useRef({
     theme,
     particlesEnabled,
     crtDimEnabled,
     performanceMode,
     standbyActive,
+    wideGamut,
   });
-  configRef.current = { theme, particlesEnabled, crtDimEnabled, performanceMode, standbyActive };
+  configRef.current = { theme, particlesEnabled, crtDimEnabled, performanceMode, standbyActive, wideGamut };
+
+  // Switch WebGL2 drawing buffer color space smoothly without recreating the context.
+  useEffect(() => {
+    const gl = glRef.current;
+    if (!gl) return;
+    try {
+      if ("drawingBufferColorSpace" in gl) {
+        (gl as WebGL2RenderingContext & { drawingBufferColorSpace: string }).drawingBufferColorSpace =
+          wideGamut ? "display-p3" : "srgb";
+      }
+    } catch {
+      // Fall back to sRGB on drivers without Display-P3 WebGL2 output.
+    }
+  }, [wideGamut]);
 
   // Smooth color interpolation state
   const colorLerpRef = useRef({
@@ -235,6 +253,15 @@ export function BackgroundStage(props: BackgroundStageProps) {
       return;
     }
     setWebglFailed(false);
+    glRef.current = gl;
+    try {
+      if ("drawingBufferColorSpace" in gl) {
+        (gl as WebGL2RenderingContext & { drawingBufferColorSpace: string }).drawingBufferColorSpace =
+          configRef.current.wideGamut ? "display-p3" : "srgb";
+      }
+    } catch {
+      // Fall back to sRGB on drivers without Display-P3 WebGL2 output.
+    }
 
     const prog = createProgram(gl);
     if (!prog) {
@@ -352,6 +379,7 @@ export function BackgroundStage(props: BackgroundStageProps) {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
       if (gl) {
+        glRef.current = null;
         gl.deleteVertexArray(vao);
         gl.deleteProgram(prog);
         canvas.width = canvas.height = 1;

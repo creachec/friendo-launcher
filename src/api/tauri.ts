@@ -1633,6 +1633,10 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 }
 
+export function focusMainWindow(force = false): Promise<void> {
+  return safeInvoke("focus_main_window", { force }, () => undefined);
+}
+
 export function appPowerAction(action: AppPowerActionKind): Promise<void> {
   return safeInvoke("app_power_action", { action }, () => undefined);
 }

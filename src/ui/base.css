@@ -142,6 +142,7 @@ html[data-theme="palco"] .t-label {
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
+  isolation: isolate;
 }
 
 /* Cristal: diagonal light streaks + slow glass bubbles (CSS only, GPU transforms). */
@@ -313,6 +314,8 @@ html[data-focus-style="glow"] .fx-ring[data-focused] {
 
 /* ---------- Buttons ---------- */
 .btn {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 0.75rem;
@@ -356,6 +359,8 @@ html[data-focus-style="glow"] .btn[data-focused] {
 
 /* ---------- Chips (filters) ---------- */
 .chip {
+  position: relative;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
@@ -708,6 +713,8 @@ html[data-theme="cristal"] .dock {
   transition: transform var(--dur) var(--ease-spring);
 }
 .dock-bubble {
+  position: relative;
+  overflow: hidden;
   display: grid;
   place-items: center;
   width: 4.25rem;
@@ -925,6 +932,8 @@ html[data-theme="palco"] .hero .t-hero {
   padding: 0 1rem 1rem;
 }
 .menu-row {
+  position: relative;
+  overflow: hidden;
   flex: none;
   display: flex;
   align-items: center;

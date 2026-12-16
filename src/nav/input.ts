@@ -55,11 +55,11 @@ export interface InputOptions {
    */
   subscribeSuppressed?: (cb: (on: boolean) => void) => Promise<() => void>;
   /**
-   * The HUD over a game: XInput pads (Xbox and compatibles) come from the Rust
-   * reader even while this window has focus, and the WebView's copy of them is
-   * ignored. Since the HUD takes the foreground for real (ADR-0015), it relied on
-   * the WebView's Gamepad API, which does not reliably see the pad in that window:
-   * the HUD stopped answering the controller ("o HUD trava").
+   * Main launcher and in-game HUD: XInput pads (Xbox and compatibles) come from
+   * the Rust reader even while this window has focus, and the WebView's W3C copy
+   * of XInput pads is ignored (`isXInputPad(pad.id)`). This lets XInput work
+   * immediately on launch/restore before any mouse click and keeps the HUD
+   * responsive over games without double-firing.
    */
   rustXInput?: boolean;
 }

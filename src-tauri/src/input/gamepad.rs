@@ -196,12 +196,41 @@ pub fn toggle_overlay_or_focus_main(
         }
     }
 
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.show();
-        let _ = main_win.unminimize();
-        let _ = main_win.set_focus();
-    }
+    crate::restore_main_window(app);
     overlay_visible.store(false, Ordering::Relaxed);
+    false
+}
+
+/// Pure predicate deciding whether the Rust XInput polling loop should emit
+/// navigation actions (`up`/`down`/`confirm`/`cancel`/...) right now.
+///
+/// XInput emits while the in-game HUD overlay is open, OR while no game is
+/// running and the main launcher window is visible and foreground — so
+/// controller input works immediately on launch and tray restore without
+/// requiring an initial mouse click inside WebView2.
+pub fn should_emit_xinput(
+    overlay_visible: bool,
+    game_running: bool,
+    main_active: bool,
+    suppressed: bool,
+) -> bool {
+    !suppressed && (overlay_visible || (!game_running && main_active))
+}
+
+fn is_main_window_active(app: &tauri::AppHandle) -> bool {
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    if !main.is_visible().unwrap_or(false) || main.is_minimized().unwrap_or(false) {
+        return false;
+    }
+    if main.is_focused().unwrap_or(false) {
+        return true;
+    }
+    #[cfg(windows)]
+    if let Ok(raw) = main.hwnd() {
+        return crate::system::hud_focus::is_window_or_descendant_foreground(raw.0 as isize);
+    }
     false
 }
 
@@ -476,6 +505,11 @@ fn run_gamepad_loop(
         if in_game && !overlay_open && action != "guide" {
             return;
         }
+        // When idle, never steal controller presses while another app owns foreground
+        // or the launcher is hidden in the system tray (Guide still brings it back).
+        if !in_game && !overlay_open && action != "guide" && !is_main_window_active(&app) {
+            return;
+        }
 
         if action == "guide" {
             let _ = toggle_overlay_or_focus_main(&app, &game_running, &overlay_visible);
@@ -586,9 +620,13 @@ fn run_gamepad_loop(
                 let _ = app.emit("pad-suppressed", suppressed);
             }
 
-            // State is always tracked, so a button held when the overlay opens
-            // does not fire; actions only go out while the overlay is shown.
-            let live = overlay_visible.load(Ordering::Relaxed) && !suppressed;
+            // State is always tracked, so a button held when focus returns or
+            // the overlay opens does not fire spuriously; actions go out while
+            // the HUD is open or while the main launcher window is foreground.
+            let overlay_open = overlay_visible.load(Ordering::Relaxed);
+            let in_game = game_running.load(Ordering::Relaxed);
+            let main_active = !overlay_open && !in_game && is_main_window_active(&app);
+            let live = should_emit_xinput(overlay_open, in_game, main_active, suppressed);
             let held = xinput_held_actions(pad.w_buttons, pad.b_left_trigger, pad.b_right_trigger);
             for action in &held {
                 if live && !xinput_held.contains(action) {
@@ -762,6 +800,22 @@ mod tests {
         assert_eq!(xinput_stick_dir(0, 32767), Some("up"));
         assert_eq!(xinput_stick_dir(-32768, 0), Some("left"));
         assert_eq!(xinput_stick_dir(8000, -6000), None);
+    }
+
+    #[test]
+    fn xinput_emits_for_hud_and_active_main_window_only() {
+        // HUD open (in-game or desktop): active unless suppressed by Guide chord / mouse mode.
+        assert!(should_emit_xinput(true, true, false, false));
+        assert!(should_emit_xinput(true, false, false, false));
+        assert!(!should_emit_xinput(true, true, false, true));
+        // Main launcher foreground with no game running: active immediately without mouse click.
+        assert!(should_emit_xinput(false, false, true, false));
+        assert!(!should_emit_xinput(false, false, true, true));
+        // Main launcher hidden in tray or behind another app: never steals input.
+        assert!(!should_emit_xinput(false, false, false, false));
+        // Game running with HUD closed: controller belongs strictly to the game.
+        assert!(!should_emit_xinput(false, true, true, false));
+        assert!(!should_emit_xinput(false, true, false, false));
     }
 
     #[test]

@@ -524,13 +524,27 @@ export function saveCollectionsList(next: GameCollection[]): void {
   saveLocalJson("fl_collections_v1", next);
 }
 
-/** Hydrates the entire frontend store from Rust/Tauri IPC (safe fallback in browser preview) */
+/**
+ * Hydrates local theme, library and system state immediately from Rust/Tauri IPC
+ * so the boot splash never stalls on remote network calls, then syncs social state
+ * asynchronously in the background.
+ */
 export async function hydrateStoreFromBackend(): Promise<void> {
+  const socialPromise = api
+    .getSocialState()
+    .then((loadedSocial) => {
+      profile.value = loadedSocial.profile;
+      friends.value = loadedSocial.friends;
+      voiceCall.value = loadedSocial.voiceCall;
+    })
+    .catch(() => {
+      // Offline / unreachable social server must never block launcher startup.
+    });
+
   const [
     loadedSettings,
     loadedGames,
     loadedThemes,
-    loadedSocial,
     loadedNotifs,
     loadedEmus,
     loadedSession,
@@ -540,7 +554,6 @@ export async function hydrateStoreFromBackend(): Promise<void> {
     api.getSettings(),
     api.listGames(),
     api.listCustomThemes(),
-    api.getSocialState(),
     api.listNotifications(),
     api.detectEmulators(),
     api.getActiveSession(),
@@ -554,9 +567,6 @@ export async function hydrateStoreFromBackend(): Promise<void> {
   if (loadedGames.length > 0 && !selectedGameId.value) {
     selectedGameId.value = loadedGames[0].id;
   }
-  profile.value = loadedSocial.profile;
-  friends.value = loadedSocial.friends;
-  voiceCall.value = loadedSocial.voiceCall;
   notifications.value = loadedNotifs;
   emulators.value = loadedEmus;
   activeSession.value = loadedSession;
@@ -566,6 +576,8 @@ export async function hydrateStoreFromBackend(): Promise<void> {
   if (!loadedSettings.bootAnimationEnabled) {
     bootDone.value = true;
   }
+
+  void socialPromise;
 }
 
 // ----------------------------------------------------------------------------

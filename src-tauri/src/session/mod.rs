@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
 
 const STARTUP_WAIT_SECS: u64 = 45;
 const EXIT_GRACE_SECS: u64 = 3;
@@ -871,11 +871,7 @@ fn finalize_taken_session(
 
     // Restore main window & emit Tauri events
     if let Some(app) = app_handle {
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
-        }
+        crate::restore_main_window(app);
         let _ = app.emit("standby-changed", Option::<ActiveGameSession>::None);
         let _ = app.emit("session-recap", &recap);
     }

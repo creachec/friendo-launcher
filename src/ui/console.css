@@ -98,7 +98,7 @@
 .ps-cards .pad-action:first-child svg { color:#ffce79; }
 .ps-cards .pad-action[data-focused] { transform:translateY(-.7vw); background:#1f2731eb; }
 .wallpaper,.wallpaper > img,.wallpaper > canvas,.wallpaper::after { position:absolute; inset:0; width:100%; height:100%; }
-.wallpaper { overflow:hidden; background:var(--bg-deep); }
+.wallpaper { overflow:hidden; isolation:isolate; background:var(--bg-deep); }
 .wallpaper > :is(img,canvas) { object-fit:cover; object-position:center 19%; }
 .wallpaper.live > :is(img,canvas) { animation:drift 24s ease-in-out infinite alternate; }
 @keyframes drift { from {transform:scale(1.002)} to {transform:scale(1.06) translate(-1%,.6%)} }
@@ -177,6 +177,206 @@ html[data-performance="performance"] .glass { backdrop-filter:none; background-c
   .tv :is(.hints, .viewer-bar, .vplayer, .dock-row, .topbar) { dynamic-range-limit:standard; }
 }
 
+/* ============================================================================
+   Whole-app Unified HDR (ADR-0043): Skia DirectComposition + cICP PQ + P3
+   Zero WebGPU swapchains — eliminates Windows 11/NVIDIA MPO blackouts while
+   extending wide color gamut and calibrated HDR highlights to every screen
+   and all 8 themes (including Cristal).
+   ============================================================================ */
+.hdr-anchor {
+  position:fixed;
+  left:0;
+  top:0;
+  width:1px;
+  height:1px;
+  opacity:0.01;
+  pointer-events:none;
+  z-index:-1;
+  dynamic-range-limit:constrained;
+}
+
+.hdr-art-boost {
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  background-image:var(--hdr-specular);
+  background-size:100% 100%;
+  mix-blend-mode:soft-light;
+  opacity:0.24;
+  -webkit-mask-image:radial-gradient(88% 78% at 62% 28%, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.38) 58%, transparent 100%);
+  mask-image:radial-gradient(88% 78% at 62% 28%, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.38) 58%, transparent 100%);
+  dynamic-range-limit:constrained;
+}
+html[data-mode="light"] .hdr-art-boost {
+  opacity:0.12;
+}
+html[data-theme="capas"] .hdr-art-boost {
+  opacity:0.14;
+}
+
+html[data-hdr="on"] .tv {
+  dynamic-range-limit:standard;
+}
+
+@supports (color: color(display-p3 1 0 0)) {
+  html[data-hdr="on"] .tv {
+    --accent: var(--accent-hdr);
+    --focus: var(--focus-hdr);
+    --glow: color-mix(in oklab, var(--accent-hdr) 58%, transparent);
+    --accent-soft: color-mix(in oklab, var(--accent-hdr) 20%, transparent);
+  }
+  html[data-hdr="on"][data-mode="light"] .tv {
+    --glow: color-mix(in oklab, var(--accent-hdr) 38%, transparent);
+    --accent-soft: color-mix(in oklab, var(--accent-hdr) 14%, transparent);
+  }
+  /* Preserve >= 6:1 white-label contrast on Cristal's primary CTA in Display-P3. */
+  html[data-hdr="on"][data-theme="cristal"] .btn-primary {
+    background: color(display-p3 0.04 0.34 0.62);
+    color: #ffffff;
+  }
+}
+
+/* Calibrated HDR specular headroom for interactive highlights & active indicators. */
+html[data-hdr="on"] :is(
+  .tile[data-focused] .tile-art,
+  .btn[data-focused],
+  .btn-primary,
+  .chip[data-focused],
+  .chip[aria-pressed="true"],
+  .dock-item[data-focused] .dock-bubble,
+  .dock-item[aria-current="page"] .dock-bubble,
+  .bubble-item[data-focused] .bubble-disc,
+  .menu-row[data-focused],
+  .media-card[data-focused] .media-card-art,
+  .topbar-item[data-focused],
+  .pad-action[data-focused],
+  .badge-count,
+  .capture-hdr
+) {
+  dynamic-range-limit:constrained;
+}
+
+@supports (dynamic-range-limit: dynamic-range-limit-mix(standard 35%, no-limit 65%)) {
+  html[data-hdr="on"] :is(
+    .tile[data-focused] .tile-art,
+    .btn[data-focused],
+    .btn-primary,
+    .chip[data-focused],
+    .chip[aria-pressed="true"],
+    .dock-item[data-focused] .dock-bubble,
+    .dock-item[aria-current="page"] .dock-bubble,
+    .bubble-item[data-focused] .bubble-disc,
+    .menu-row[data-focused],
+    .media-card[data-focused] .media-card-art,
+    .topbar-item[data-focused],
+    .pad-action[data-focused],
+    .badge-count,
+    .capture-hdr
+  ) {
+    dynamic-range-limit:dynamic-range-limit-mix(standard 35%, no-limit 65%);
+  }
+
+  html[data-hdr="on"][data-mode="light"] :is(
+    .tile[data-focused] .tile-art,
+    .btn[data-focused],
+    .btn-primary,
+    .chip[data-focused],
+    .chip[aria-pressed="true"],
+    .dock-item[data-focused] .dock-bubble,
+    .dock-item[aria-current="page"] .dock-bubble,
+    .bubble-item[data-focused] .bubble-disc,
+    .menu-row[data-focused],
+    .media-card[data-focused] .media-card-art,
+    .topbar-item[data-focused],
+    .pad-action[data-focused],
+    .badge-count,
+    .capture-hdr
+  ) {
+    dynamic-range-limit:dynamic-range-limit-mix(standard 62%, no-limit 38%);
+  }
+}
+
+/* Instant, zero-lag HDR PQ specular top-rim reflection across focused tiles & controls. */
+html[data-hdr="on"] :is(
+  .tile[data-focused] .tile-art,
+  .media-card[data-focused] .media-card-art,
+  .btn-primary,
+  .btn[data-focused],
+  .chip[aria-pressed="true"],
+  .dock-item[data-focused] .dock-bubble,
+  .dock-item[aria-current="page"] .dock-bubble,
+  .bubble-item[data-focused] .bubble-disc,
+  .menu-row[data-focused]
+) {
+  isolation:isolate;
+}
+
+html[data-hdr="on"] :is(
+  .tile[data-focused] .tile-art,
+  .media-card[data-focused] .media-card-art
+)::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+  pointer-events:none;
+  background-image:var(--hdr-focus-tex, var(--hdr-sheen));
+  background-size:100% 100%;
+  mix-blend-mode:screen;
+  opacity:0.26;
+  -webkit-mask-image:linear-gradient(155deg, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.32) 18%, transparent 48%), linear-gradient(0deg, transparent 84%, rgba(0,0,0,0.45) 100%);
+  mask-image:linear-gradient(155deg, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.32) 18%, transparent 48%), linear-gradient(0deg, transparent 84%, rgba(0,0,0,0.45) 100%);
+}
+
+html[data-hdr="on"] :is(
+  .btn-primary,
+  .btn[data-focused],
+  .chip[aria-pressed="true"],
+  .dock-item[data-focused] .dock-bubble,
+  .dock-item[aria-current="page"] .dock-bubble,
+  .bubble-item[data-focused] .bubble-disc,
+  .menu-row[data-focused]
+)::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  border-radius:inherit;
+  pointer-events:none;
+  background-image:var(--hdr-sheen);
+  background-size:100% 100%;
+  mix-blend-mode:screen;
+  opacity:0.2;
+  -webkit-mask-image:linear-gradient(180deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.18) 38%, transparent 65%);
+  mask-image:linear-gradient(180deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.18) 38%, transparent 65%);
+}
+
+html[data-hdr="on"][data-mode="light"] :is(
+  .tile[data-focused] .tile-art,
+  .media-card[data-focused] .media-card-art,
+  .btn-primary,
+  .btn[data-focused],
+  .chip[aria-pressed="true"],
+  .dock-item[data-focused] .dock-bubble,
+  .dock-item[aria-current="page"] .dock-bubble,
+  .bubble-item[data-focused] .bubble-disc,
+  .menu-row[data-focused]
+)::after {
+  mix-blend-mode:soft-light;
+  opacity:0.32;
+}
+
+@media (forced-colors: active) {
+  .hdr-anchor,
+  .hdr-art-boost,
+  html[data-hdr="on"] :is(.tile-art, .media-card-art, .btn, .chip, .dock-bubble, .bubble-disc, .menu-row)::after {
+    display:none;
+  }
+  .tv [data-focused] {
+    outline:2px solid Highlight !important;
+    outline-offset:2px;
+  }
+}
+
 /* Reserve the controller legend area even on short displays. */
 .split-page .split { margin-bottom:calc(var(--pad-y) + var(--hints-band) + .8rem); }
 .split-page :is(.split-body,.split-nav) { padding-bottom:1.5rem; }
@@ -192,9 +392,6 @@ html[data-performance="performance"] .glass { backdrop-filter:none; background-c
 @keyframes dust-rise { from { opacity:.16; } to { opacity:.68; transform: translate(1vw,-6vh); } }
 @media (prefers-reduced-motion:reduce) { .wallpaper-dust { display:none; } }
 
-.hdr-art,.hdr-focus { position:absolute; inset:0; pointer-events:none; visibility:hidden; dynamic-range-limit:no-limit; }
-.hdr-art { width:100%; height:100%; object-fit:cover; object-position:center 33%; }
-.hdr-focus { position:fixed; z-index:11; inset:auto; }
 .ps-strip .pad-rail { transition:transform .2s ease; width:max-content; }
 .ps-caption { pointer-events:none; }
 html[data-motion="none"] :is(.pad-slot,.ps-strip .pad-rail) { transition:none; }

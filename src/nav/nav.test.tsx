@@ -332,6 +332,45 @@ describe("input: exactly one gamepad source", () => {
     rafSpy.mockRestore();
   });
 
+  it("in the main launcher with rustXInput, XInput works immediately even before the first mouse click and never double-fires with W3C when focused", async () => {
+    const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
+    const pad = { id: "Xbox 360 Controller (XInput STANDARD GAMEPAD)", index: 0, connected: true, axes: [0, 0, 0, 0], buttons };
+    Object.defineProperty(navigator, "getGamepads", { value: () => [pad], configurable: true });
+    let frame: FrameRequestCallback | null = null;
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      frame = cb;
+      return 1;
+    });
+    let focused = false;
+    let emitRust: ((ev: RustGamepadEvent) => void) | null = null;
+    const actions: Action[] = [];
+    const teardown = installInput({
+      isTauri: true,
+      rustXInput: true,
+      onAction: (a) => actions.push(a),
+      subscribeGamepad: async (cb) => {
+        emitRust = cb;
+        return () => {};
+      },
+      swapConfirmBack: () => false,
+      windowFocused: () => focused,
+    });
+    await Promise.resolve();
+    // Before any click (document.hasFocus() === false): Rust XInput drives navigation right away.
+    emitRust!({ action: "right", deviceKind: "xbox", gamepadName: "XInput" });
+    emitRust!({ action: "confirm", deviceKind: "xbox", gamepadName: "XInput" });
+    // After focus arrives: W3C sees the same XInput pad pressing down + confirm, yet only Rust fires once.
+    focused = true;
+    buttons[13] = { pressed: true, value: 1 };
+    frame!(performance.now());
+    buttons[13] = { pressed: false, value: 0 };
+    frame!(performance.now());
+    emitRust!({ action: "down", deviceKind: "xbox", gamepadName: "XInput" });
+    expect(actions).toEqual(["right", "confirm", "down"]);
+    teardown();
+    rafSpy.mockRestore();
+  });
+
   it("ignores the controller while Guide is held for a combo or mouse mode is on", async () => {
     const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
     const pad = { id: "Xbox 360 Controller (XInput STANDARD GAMEPAD)", index: 0, connected: true, axes: [0, 0, 0, 0], buttons };

@@ -97,16 +97,30 @@ fn acquire_named(_name: &str) -> Option<SingleInstanceGuard> {
 #[cfg(windows)]
 fn focus_existing_window() {
     use windows::core::PCWSTR;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        BringWindowToTop, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
     };
 
     let title: Vec<u16> = "Friendo Launcher".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         if let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) {
             if !hwnd.0.is_null() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                // Only use SW_RESTORE when minimized; SW_SHOW preserves borderless fullscreen
+                // when restoring a window that was hidden in the system tray.
+                let cmd = if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW };
+                let _ = ShowWindow(hwnd, cmd);
+                let fg = GetForegroundWindow();
+                let fg_tid = GetWindowThreadProcessId(fg, None);
+                let me = GetCurrentThreadId();
+                let attached =
+                    fg_tid != 0 && fg_tid != me && AttachThreadInput(me, fg_tid, true).as_bool();
+                let _ = BringWindowToTop(hwnd);
                 let _ = SetForegroundWindow(hwnd);
+                if attached {
+                    let _ = AttachThreadInput(me, fg_tid, false);
+                }
             }
         }
     }

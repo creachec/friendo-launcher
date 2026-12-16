@@ -57,6 +57,23 @@ pub fn install(window: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 pub fn install(_window: &tauri::WebviewWindow) {}
 
+/// Moves Win32 keyboard and DOM focus directly into the WebView2 document so
+/// controller/keyboard input works immediately on startup and tray restore
+/// without requiring an initial mouse click inside the app.
+#[cfg(windows)]
+pub fn focus_webview(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+
+    let _ = window.with_webview(|webview| unsafe {
+        let _ = webview
+            .controller()
+            .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+    });
+}
+
+#[cfg(not(windows))]
+pub fn focus_webview(_window: &tauri::WebviewWindow) {}
+
 #[cfg(test)]
 mod tests {
     use super::is_launcher_page;

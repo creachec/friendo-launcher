@@ -1,9 +1,13 @@
-import { useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { soundEngine } from "../audio/soundEngine";
 
 export interface BootSplashProps {
+  /** False while settings & library are still hydrating from SQLite. */
+  hydrated?: boolean;
   displayName?: string;
   welcomeVoiceCueEnabled?: boolean;
+  /** Incremented by the shell when the user presses a controller button to skip. */
+  skipTick?: number;
   onComplete: () => void;
 }
 
@@ -14,29 +18,50 @@ const PROTOCOL_LINES = [
 ];
 
 export function BootSplash({
+  hydrated = true,
   displayName = "Jogador",
   welcomeVoiceCueEnabled = true,
+  skipTick = 0,
   onComplete,
 }: BootSplashProps) {
   const [stepIdx, setStepIdx] = useState(0);
   const [fadingOut, setFadingOut] = useState(false);
+  const completedRef = useRef(false);
+  const fadingRef = useRef(false);
+  const welcomePlayedRef = useRef(false);
+  const initialSkipTickRef = useRef(skipTick);
+
+  const finishOnce = useCallback(() => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    onComplete();
+  }, [onComplete]);
+
+  const triggerSkip = useCallback((playTick: boolean) => {
+    if (!hydrated || fadingRef.current || completedRef.current) return;
+    fadingRef.current = true;
+    if (playTick) soundEngine.playTick(1);
+    setFadingOut(true);
+    window.setTimeout(finishOnce, 150);
+  }, [hydrated, finishOnce]);
 
   useEffect(() => {
-    if (welcomeVoiceCueEnabled) {
+    if (!hydrated) return;
+    if (welcomeVoiceCueEnabled && !welcomePlayedRef.current) {
+      welcomePlayedRef.current = true;
       soundEngine.playWelcomeCue();
     }
 
-    const t1 = window.setTimeout(() => setStepIdx(1), 650);
-    const t2 = window.setTimeout(() => setStepIdx(2), 1450);
-    const t3 = window.setTimeout(() => setFadingOut(true), 2250);
-    const t4 = window.setTimeout(() => onComplete(), 2620);
-
-    const skip = () => {
+    const t1 = window.setTimeout(() => setStepIdx(1), 520);
+    const t2 = window.setTimeout(() => setStepIdx(2), 1280);
+    const t3 = window.setTimeout(() => {
+      if (fadingRef.current || completedRef.current) return;
+      fadingRef.current = true;
       setFadingOut(true);
-      window.setTimeout(() => onComplete(), 160);
-    };
+    }, 2050);
+    const t4 = window.setTimeout(finishOnce, 2400);
 
-    const onKey = () => skip();
+    const onKey = () => triggerSkip(false);
     window.addEventListener("keydown", onKey, { once: true });
 
     return () => {
@@ -46,17 +71,20 @@ export function BootSplash({
       window.clearTimeout(t4);
       window.removeEventListener("keydown", onKey);
     };
-  }, [onComplete, welcomeVoiceCueEnabled]);
+  }, [hydrated, welcomeVoiceCueEnabled, finishOnce, triggerSkip]);
 
-  const handleSkip = () => {
-    if (fadingOut) return;
-    soundEngine.playTick(1);
-    setFadingOut(true);
-    window.setTimeout(() => onComplete(), 150);
-  };
+  useEffect(() => {
+    if (skipTick !== initialSkipTickRef.current) {
+      triggerSkip(true);
+    }
+  }, [skipTick, triggerSkip]);
+
+  const handleSkip = () => triggerSkip(true);
 
   return (
     <div
+      data-boot-splash=""
+      data-hydrated={hydrated ? "true" : "false"}
       role="status"
       aria-live="polite"
       onClick={handleSkip}
@@ -71,7 +99,7 @@ export function BootSplash({
         background: "#0a0b0e",
         color: "#f1f1f3",
         overflow: "hidden",
-        cursor: "pointer",
+        cursor: hydrated ? "pointer" : "default",
         opacity: fadingOut ? 0 : 1,
         transition: "opacity 320ms cubic-bezier(0.2, 0.8, 0.2, 1)",
       }}
@@ -182,7 +210,7 @@ export function BootSplash({
             {PROTOCOL_LINES[stepIdx]}
           </div>
 
-          {stepIdx >= 1 && (
+          {hydrated && stepIdx >= 1 && (
             <div style={{ fontSize: "13px", color: "#a6a9b1" }}>
               Perfil ativo: <strong style={{ color: "#f3e6d1" }}>{displayName}</strong>
             </div>
@@ -202,7 +230,7 @@ export function BootSplash({
           <div
             style={{
               height: "100%",
-              width: stepIdx === 0 ? "32%" : stepIdx === 1 ? "70%" : "100%",
+              width: !hydrated ? "22%" : stepIdx === 0 ? "36%" : stepIdx === 1 ? "72%" : "100%",
               background: "linear-gradient(90deg, #a0142c 0%, #d8304b 60%, #f3e6d1 100%)",
               borderRadius: "999px",
               transition: "width 520ms cubic-bezier(0.2, 0.8, 0.2, 1)",
@@ -211,26 +239,28 @@ export function BootSplash({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          handleSkip();
-        }}
-        style={{
-          position: "absolute",
-          bottom: "38px",
-          background: "transparent",
-          border: "1px solid rgba(243, 230, 209, 0.22)",
-          color: "#a6a9b1",
-          borderRadius: "999px",
-          padding: "6px 16px",
-          fontSize: "12px",
-          cursor: "pointer",
-        }}
-      >
-        Pressione qualquer tecla ou clique para pular
-      </button>
+      {hydrated && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleSkip();
+          }}
+          style={{
+            position: "absolute",
+            bottom: "38px",
+            background: "transparent",
+            border: "1px solid rgba(243, 230, 209, 0.22)",
+            color: "#a6a9b1",
+            borderRadius: "999px",
+            padding: "6px 16px",
+            fontSize: "12px",
+            cursor: "pointer",
+          }}
+        >
+          Pressione qualquer tecla, botão ou clique para pular
+        </button>
+      )}
     </div>
   );
 }
