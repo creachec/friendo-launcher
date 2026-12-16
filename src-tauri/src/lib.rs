@@ -2016,15 +2016,20 @@ async fn launch_netplay_game(app: AppHandle, state: State<'_, AppState>) -> Resu
         Some(quoted.join(" "))
     };
     let settings = state.db.get_settings();
-    state.game_running_flag.store(true, Ordering::Relaxed);
-    state
-        .friendo_voice
-        .update_presence(&settings.presence_mode, Some(&game.title), 0);
-    state
+    let presence_mode = settings.presence_mode.clone();
+    let title = game.title.clone();
+    // Only mark a game as running after the emulator actually launches so a failed
+    // netplay launch never leaves game_running_flag stuck true and blocks XInput.
+    let session = state
         .sessions
         .launch_game_with_args(Some(app), state.db.clone(), state.vault.clone(), game, settings, None, args_for_this_run, true)
         .await
-        .map_err(err_str)
+        .map_err(err_str)?;
+    state.game_running_flag.store(true, Ordering::Relaxed);
+    state
+        .friendo_voice
+        .update_presence(&presence_mode, Some(&title), 0);
+    Ok(session)
 }
 
 #[tauri::command]

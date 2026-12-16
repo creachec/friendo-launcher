@@ -1,5 +1,5 @@
 import { signal } from "@preact/signals";
-import { useEffect } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { primaryHdrActive, isTauriRuntime } from "../api/tauri";
 import { topScreen } from "../nav/router";
 
@@ -274,6 +274,10 @@ export function HdrInterface({
   // so Windows never flips the fullscreen WebView2 window SDR <-> HDR mid-navigation.
   const active = enabled && screen !== "idle";
 
+  const paletteRef = useRef({ lightMode, accentColor, focusColor });
+  paletteRef.current = { lightMode, accentColor, focusColor };
+
+  // 1. Probe display HDR capability only on lifecycle/display events (never on palette changes).
   useEffect(() => {
     const root = document.documentElement;
     const mq = window.matchMedia?.("(dynamic-range: high)");
@@ -296,7 +300,8 @@ export function HdrInterface({
         disable();
         return;
       }
-      applyHdrVars(root, lightMode, accentColor, focusColor);
+      const p = paletteRef.current;
+      applyHdrVars(root, p.lightMode, p.accentColor, p.focusColor);
       hdrStatus.value = "extended";
     };
 
@@ -310,6 +315,12 @@ export function HdrInterface({
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
+  }, [active]);
+
+  // 2. Apply theme/palette color changes synchronously without re-probing native HDR.
+  useEffect(() => {
+    if (!active || hdrStatus.peek() !== "extended") return;
+    applyHdrVars(document.documentElement, lightMode, accentColor, focusColor);
   }, [active, lightMode, accentColor, focusColor]);
 
   // Clear HDR variables only when unmounting the component (theme/accent changes

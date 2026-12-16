@@ -4,6 +4,7 @@ import * as api from "../api/tauri";
 import { HdrInterface } from "../ui/HdrSurface";
 import { GameThemePlayer } from "../audio/GameThemePlayer";
 import { soundEngine } from "../audio/soundEngine";
+import { isDirection } from "../nav/actions";
 import { dispatchAction, useGlobalActions } from "../nav/dispatch";
 import { ensureFocus, focusById, onFocusMoved, setFocusReduceMotion, setPointerModeProbe } from "../nav/focus";
 import { inputSource, installInput, lastInputAt } from "../nav/input";
@@ -157,7 +158,7 @@ export function Shell() {
       onAction: (action) => {
         if (!hydrated.value) return;
         if (!bootDone.value) {
-          if (action === "confirm" || action === "back" || action === "start") {
+          if (action !== "guide" && !isDirection(action)) {
             bootSkipTick.value += 1;
           }
           return;

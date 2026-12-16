@@ -149,7 +149,10 @@ describe("HDR unificado em toda a interface (ADR-0043)", () => {
       expect(host.querySelector("div.hdr-art-boost")).not.toBeNull();
       expect(host.querySelectorAll("canvas")).toHaveLength(0);
 
-      // Switching theme palette/lightMode must NOT dip hdrStatus back to "sdr" or unmount img.hdr-anchor.
+      // Switching theme palette/lightMode must NOT dip hdrStatus back to "sdr",
+      // must keep the exact same img.hdr-anchor node mounted, and must update P3 CSS tokens.
+      const anchor = host.querySelector("img.hdr-anchor");
+      expect(anchor).not.toBeNull();
       const seenStatuses: string[] = [];
       const unsubStatus = hdrStatus.subscribe((v) => seenStatuses.push(v));
       seenStatuses.length = 0;
@@ -168,7 +171,9 @@ describe("HDR unificado em toda a interface (ADR-0043)", () => {
       unsubStatus();
       expect(seenStatuses).not.toContain("sdr");
       expect(hdrStatus.value).toBe("extended");
-      expect(host.querySelector("img.hdr-anchor")).not.toBeNull();
+      expect(host.querySelector("img.hdr-anchor")).toBe(anchor);
+      expect(document.documentElement.style.getPropertyValue("--accent-hdr")).toBe(toWideGamutP3("#d8304b", 0.44));
+      expect(document.documentElement.style.getPropertyValue("--focus-hdr")).toBe(toWideGamutP3("#ff5c7c", 0.44));
 
       await act(async () => {
         render(h(HdrInterface, { enabled: false, lightMode: true, accentColor: "#0a7cc9", focusColor: "#0a7cc9" }), host);

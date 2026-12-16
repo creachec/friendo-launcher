@@ -147,4 +147,40 @@ describe("Shell: não renderiza menu genérico antes de hidratar tema e bibliote
       vi.resetModules();
     }
   });
+
+  it("não trava a hidratação local quando getSocialState demora ou está offline", async () => {
+    vi.resetModules();
+    let resolveSocial!: (v: unknown) => void;
+    const slowSocial = new Promise((resolve) => {
+      resolveSocial = resolve;
+    });
+
+    vi.doMock("../api/tauri", async () => {
+      const actual = await vi.importActual<typeof import("../api/tauri")>("../api/tauri");
+      return {
+        ...actual,
+        getSocialState: vi.fn(() => slowSocial as ReturnType<typeof actual.getSocialState>),
+      };
+    });
+
+    try {
+      const store = await import("../state/appStore");
+      await store.hydrateStoreFromBackend();
+      // Local hydration finishes right away even though getSocialState is still hanging.
+      expect(store.settings.value).toBeDefined();
+
+      // When social eventually responds, signals update seamlessly in the background.
+      resolveSocial({
+        profile: { ...store.profile.value, displayName: "OfflineSyncOK" },
+        friends: [],
+        voiceCall: store.voiceCall.value,
+      });
+      await slowSocial;
+      await Promise.resolve();
+      expect(store.profile.value.displayName).toBe("OfflineSyncOK");
+    } finally {
+      vi.doUnmock("../api/tauri");
+      vi.resetModules();
+    }
+  });
 });
