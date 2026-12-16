@@ -1,313 +1,337 @@
-/// <reference types="@webgpu/types" />
 import { signal } from "@preact/signals";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect } from "preact/hooks";
 import { primaryHdrActive, isTauriRuntime } from "../api/tauri";
-import { activeScreenRoot, focusedId } from "../nav/focus";
 import { topScreen } from "../nav/router";
 
+/**
+ * Unified whole-app HDR controller (ADR-0043).
+ *
+ * Replaces multi-canvas WebGPU `rgba16float` swapchains (which caused DWM/MPO
+ * black screens on Windows 11 + NVIDIA in fullscreen WebView2) with Chromium's
+ * single Skia DirectComposition HDR compositor:
+ *  1. 91-byte 16-bit PNGs tagged with `cICP` (BT.2020 + SMPTE ST 2084 PQ) for
+ *     a persistent 1px compositor anchor and calibrated specular UI highlights;
+ *  2. Display-P3 wide-gamut accent/focus tokens across the entire app;
+ *  3. CSS `dynamic-range-limit` hierarchy (standard reading text, calibrated
+ *     HDR focus/buttons/badges/backdrop lift, no-limit media viewer).
+ */
 export const hdrStatus = signal<"sdr" | "extended" | "unavailable">("sdr");
-const gpu = signal<GPUDevice | null>(null);
-const format = "rgba16float";
 
-// One draw per new background, never a fullscreen frame loop. Preserve neutral
-// midtones and expand the brightest highlights of SDR artwork for an HDR output.
-const vertex = `
-@vertex fn vs(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
-  let p = array(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
-  return vec4f(p[i],0,1);
-}`;
-const art = `
-@group(0) @binding(0) var original: texture_2d<f32>;
-@fragment fn fs(@builtin(position) p:vec4f) -> @location(0) vec4f {
-  let rgb = textureLoad(original,vec2i(p.xy),0).rgb;
-  let high = max(rgb.r,max(rgb.g,rgb.b));
-  let gain = 1.0 + 0.32 * smoothstep(0.73,1.0,high);
-  return vec4f(rgb * gain,1.0);
-}`;
-const contour = `
-struct Style { size:vec2f, radius:f32, width:f32, color:vec4f }
-@group(0) @binding(0) var<uniform> s:Style;
-@fragment fn fs(@builtin(position) p:vec4f) -> @location(0) vec4f {
-  let halfSize=s.size*0.5;
-  let q=abs(p.xy-halfSize)-halfSize+vec2f(s.radius+s.width);
-  let d=length(max(q,vec2f(0)))+min(max(q.x,q.y),0.0)-s.radius;
-  let a=1.0-smoothstep(s.width*0.52,s.width*0.52+1.0,abs(d));
-  return vec4f(s.color.rgb*1.28*a,a);
-}`;
+// --- Pure JS 16-bit cICP BT.2020/PQ PNG encoder (zero dependencies) ---------
 
-function configure(canvas: HTMLCanvasElement, device: GPUDevice, alpha=false) {
-  const ctx = canvas.getContext("webgpu");
-  if (!ctx) throw new Error("WebGPU");
-  ctx.configure({ device, format, colorSpace:"srgb", alphaMode:alpha?"premultiplied":"opaque", toneMapping:{mode:"extended"} });
-  if (ctx.getConfiguration?.()?.toneMapping?.mode !== "extended") {
-    ctx.unconfigure();
-    throw new Error("SDR");
+const CRC_TABLE = new Uint32Array(256);
+for (let n = 0; n < 256; n++) {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  CRC_TABLE[n] = c >>> 0;
+}
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function adler32(bytes: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    a = (a + bytes[i]) % 65521;
+    b = (b + a) % 65521;
   }
-  return ctx;
+  return ((b << 16) | a) >>> 0;
 }
 
-const pipelines = new WeakMap<GPUDevice, Map<string, GPURenderPipeline>>();
-function draw(device: GPUDevice, ctx: GPUCanvasContext, program: string, resource: GPUBindingResource) {
-  const cache = pipelines.get(device) ?? new Map<string, GPURenderPipeline>();
-  pipelines.set(device, cache);
-  let pipeline = cache.get(program);
-  if (!pipeline) {
-    const module = device.createShaderModule({ code:vertex + program });
-    pipeline = device.createRenderPipeline({layout:"auto", vertex:{module, entryPoint:"vs"},
-      fragment:{module, entryPoint:"fs", targets:[{format}]}});
-    cache.set(program, pipeline);
+function u32be(n: number): [number, number, number, number] {
+  return [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff];
+}
+
+function pngChunk(type: string, data: number[]): number[] {
+  const body = new Uint8Array(4 + data.length);
+  for (let i = 0; i < 4; i++) body[i] = type.charCodeAt(i);
+  for (let i = 0; i < data.length; i++) body[4 + i] = data[i];
+  const out: number[] = [...u32be(data.length)];
+  for (let i = 0; i < body.length; i++) out.push(body[i]);
+  out.push(...u32be(crc32(body)));
+  return out;
+}
+
+/** SMPTE ST 2084 PQ OETF: absolute luminance in nits [0..10000] -> 16-bit code. */
+export function nitsToPq16(nits: number): number {
+  const y = Math.max(0, Math.min(1, nits / 10000));
+  const m1 = 2610 / 16384;
+  const m2 = (2523 / 4096) * 128;
+  const c1 = 3424 / 4096;
+  const c2 = (2413 / 4096) * 32;
+  const c3 = (2392 / 4096) * 32;
+  const ym1 = Math.pow(y, m1);
+  const e = Math.pow((c1 + c2 * ym1) / (1 + c3 * ym1), m2);
+  return Math.max(0, Math.min(65535, Math.round(e * 65535)));
+}
+
+/** Builds a valid 91-byte 1x1 16-bit RGB PNG tagged with BT.2020 + ST 2084 PQ (`cICP`). */
+export function makeHdrPqPngBytes(rNits: number, gNits = rNits, bNits = rNits): Uint8Array {
+  const r = nitsToPq16(rNits);
+  const g = nitsToPq16(gNits);
+  const b = nitsToPq16(bNits);
+  const ihdr = [...u32be(1), ...u32be(1), 16, 2, 0, 0, 0];
+  // cICP: primaries=9 (BT.2020), transfer=16 (SMPTE ST 2084 PQ), matrix=0 (RGB), fullRange=1
+  const cicp = [9, 16, 0, 1];
+  const raw = new Uint8Array([
+    0,
+    (r >>> 8) & 0xff, r & 0xff,
+    (g >>> 8) & 0xff, g & 0xff,
+    (b >>> 8) & 0xff, b & 0xff,
+  ]);
+  const len = raw.length;
+  const nlen = (~len) & 0xffff;
+  const zlib = [
+    0x78, 0x01,
+    0x01,
+    len & 0xff, (len >>> 8) & 0xff,
+    nlen & 0xff, (nlen >>> 8) & 0xff,
+    ...raw,
+    ...u32be(adler32(raw)),
+  ];
+  return new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ...pngChunk("IHDR", ihdr),
+    ...pngChunk("cICP", cicp),
+    ...pngChunk("IDAT", zlib),
+    ...pngChunk("IEND", []),
+  ]);
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+const pqUriCache = new Map<string, string>();
+
+/** Cached `data:image/png;base64,...` URI for a 1x1 16-bit BT.2020 PQ pixel. */
+export function makeHdrPqPngDataUri(rNits: number, gNits = rNits, bNits = rNits): string {
+  const key = `${Math.round(rNits)}:${Math.round(gNits)}:${Math.round(bNits)}`;
+  const cached = pqUriCache.get(key);
+  if (cached) return cached;
+  const uri = `data:image/png;base64,${bytesToBase64(makeHdrPqPngBytes(rNits, gNits, bNits))}`;
+  if (pqUriCache.size >= 64) {
+    const first = pqUriCache.keys().next().value;
+    if (first) pqUriCache.delete(first);
   }
-  const encoder = device.createCommandEncoder();
-  const pass = encoder.beginRenderPass({colorAttachments:[{
-    view:ctx.getCurrentTexture().createView(), loadOp:"clear", storeOp:"store", clearValue:[0,0,0,0],
-  }]});
-  pass.setPipeline(pipeline);
-  pass.setBindGroup(0,device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource}]}));
-  pass.draw(3);
-  pass.end();
-  device.queue.submit([encoder.finish()]);
+  pqUriCache.set(key, uri);
+  return uri;
 }
 
-export function HdrArt({ src }: { src:string }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const device = gpu.value;
-  const [sizeRevision, setSizeRevision] = useState(0);
-  useEffect(() => {
-    if (!device) return;
-    let timer = 0;
-    const resize = () => {
-      if (ref.current) ref.current.style.visibility = "hidden";
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => setSizeRevision(v => v + 1), 180);
-    };
-    window.addEventListener("resize",resize);
-    return () => { window.clearTimeout(timer); window.removeEventListener("resize",resize); };
-  }, [device]);
-  useEffect(() => {
-    const canvas = ref.current;
-    if (!canvas || !device || !src) return;
-    let alive = true;
-    let ctx: GPUCanvasContext | undefined;
-    const image = new Image();
-    image.crossOrigin = "anonymous";
-    image.src = src;
-    void (async () => {
-      await image.decode();
-      if (!alive) return;
-      const ratio = Math.min(1,1920/image.naturalWidth,1080/image.naturalHeight);
-      const width = Math.max(1, Math.round(image.naturalWidth*ratio));
-      const height = Math.max(1, Math.round(image.naturalHeight*ratio));
-      const bitmap = await createImageBitmap(image,{resizeWidth:width,resizeHeight:height});
-      if (!alive) { bitmap.close(); return; }
-      canvas.width=width; canvas.height=height;
-      let texture: GPUTexture | undefined;
-      try {
-        ctx = configure(canvas,device,true);
-        texture = device.createTexture({size:[width,height],format:"rgba8unorm",
-          usage:GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT});
-        device.queue.copyExternalImageToTexture({source:bitmap},{texture},[width,height]);
-        draw(device,ctx,art,texture.createView());
-        canvas.style.visibility = "visible";
-      } finally {
-        texture?.destroy();
-        bitmap.close();
-        image.removeAttribute("src");
-      }
-    })().catch(() => { canvas.style.visibility = "hidden"; });
-    return () => { alive=false; ctx?.unconfigure(); canvas.style.visibility="hidden"; };
-  },[device,src,sizeRevision]);
-  return device ? <canvas ref={ref} aria-hidden="true" class="hdr-art" /> : null;
+// --- Color space helpers (sRGB -> Display-P3 & BT.2020) ---------------------
+
+function srgbToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-/** Keep the HDR highlight on the artwork itself, excluding its caption. */
+function linearToSrgb(c: number): number {
+  const v = Math.max(0, Math.min(1, c));
+  return v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+}
+
+export function parseHexRgb(css: string | undefined): [number, number, number] | null {
+  if (!css) return null;
+  const raw = css.trim();
+  if (!raw.startsWith("#")) return null;
+  const hex = raw.slice(1);
+  if (hex.length === 3 || hex.length === 4) {
+    const r = parseInt(hex[0] + hex[0], 16);
+    const g = parseInt(hex[1] + hex[1], 16);
+    const b = parseInt(hex[2] + hex[2], 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+    return [r / 255, g / 255, b / 255];
+  }
+  if (hex.length === 6 || hex.length === 8) {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return null;
+    return [r / 255, g / 255, b / 255];
+  }
+  return null;
+}
+
+/** ITU-R BT.2087 linear sRGB -> linear BT.2020 conversion. */
+export function srgbToBt2020Linear(r: number, g: number, b: number): [number, number, number] {
+  const rl = srgbToLinear(r);
+  const gl = srgbToLinear(g);
+  const bl = srgbToLinear(b);
+  return [
+    0.6274039 * rl + 0.3292830 * gl + 0.0433131 * bl,
+    0.0690973 * rl + 0.9195404 * gl + 0.0113623 * bl,
+    0.0163914 * rl + 0.0880133 * gl + 0.8955953 * bl,
+  ];
+}
+
+/**
+ * Promotes a theme hex colour into a Display-P3 CSS colour with a restrained
+ * wide-gamut chroma expansion (`boost`). Neutrals (`r === g === b`) remain
+ * 100% neutral so white/cream focus rings never pick up a tint.
+ */
+export function toWideGamutP3(cssColor: string | undefined, boost = 0.42): string | null {
+  const rgb = parseHexRgb(cssColor);
+  if (!rgb) return null;
+  const [r, g, b] = rgb;
+  const rl = srgbToLinear(r);
+  const gl = srgbToLinear(g);
+  const bl = srgbToLinear(b);
+  // Exact linear sRGB -> linear Display-P3 matrix.
+  const p3r = 0.822462 * rl + 0.177538 * gl;
+  const p3g = 0.033194 * rl + 0.966806 * gl;
+  const p3b = 0.017083 * rl + 0.072397 * gl + 0.910520 * bl;
+  const k = Math.max(0, Math.min(0.65, boost));
+  const outR = linearToSrgb(p3r + (rl - p3r) * k);
+  const outG = linearToSrgb(p3g + (gl - p3g) * k);
+  const outB = linearToSrgb(p3b + (bl - p3b) * k);
+  return `color(display-p3 ${outR.toFixed(4)} ${outG.toFixed(4)} ${outB.toFixed(4)})`;
+}
+
+/** Generates a theme-tinted 16-bit BT.2020 PQ specular highlight data URI. */
+export function makeTintedHdrPqUri(cssColor: string | undefined, peakNits: number): string {
+  const rgb = parseHexRgb(cssColor);
+  if (!rgb) return makeHdrPqPngDataUri(peakNits);
+  const [r2020, g2020, b2020] = srgbToBt2020Linear(rgb[0], rgb[1], rgb[2]);
+  const peak = Math.max(r2020, g2020, b2020, 0.01);
+  // Mix 52% theme hue with 48% specular white so highlights feel luminous, never muddy.
+  const mix = (v: number) => (0.48 + 0.52 * (v / peak)) * peakNits;
+  return makeHdrPqPngDataUri(mix(r2020), mix(g2020), mix(b2020));
+}
+
+// Persistent 203-nit PQ anchor pixel keeps Skia's unified HDR compositor warm
+// across screens without allocating any WebGPU swapchain.
+const HDR_ANCHOR_URI = makeHdrPqPngDataUri(203);
+
+/**
+ * Zero-swapchain HDR highlight lift for hero/wallpaper backdrops.
+ * Composites a static 91-byte BT.2020 PQ specular layer via `mix-blend-mode: soft-light`
+ * inside an isolated backdrop container, expanding highlights while keeping pure black at #000.
+ */
+export function HdrArt({ src }: { src?: string }) {
+  if (!src || hdrStatus.value !== "extended") return null;
+  return <div class="hdr-art-boost" aria-hidden="true" />;
+}
+
+/** Keep focus art helpers exported for UI geometry tests and future overlays. */
 export function focusVisual(control: HTMLElement) {
   return control.querySelector<HTMLElement>(".media-card-art, .dock-bubble, .bubble-disc") ?? control;
 }
 
 export function focusRadius(css: string, width: number, height: number, scale: number) {
-  const unit = css.endsWith("%") ? Math.min(width,height) / 100 : scale;
+  const unit = css.endsWith("%") ? Math.min(width, height) / 100 : scale;
   return Math.min(width / 2, height / 2, (parseFloat(css) || 0) * unit);
 }
 
-// Draw a tight contour over the selected control on dark themes.
-// Keep one persistent WebGPU canvas context per device lifetime instead of
-// tearing down and recreating a DXGI HDR swapchain on every D-pad press
-// (which triggers Windows 11 DWM/MPO blackouts in fullscreen WebView2).
-function FocusLight({ device }: {device: GPUDevice}) {
-  const id = focusedId.value;
-  const ref = useRef<HTMLCanvasElement>(null);
-  const ctxRef = useRef<GPUCanvasContext | null>(null);
-  const screen = topScreen.value.key;
-
-  // Release the WebGPU canvas context only when device changes or component unmounts.
-  useEffect(() => {
-    return () => {
-      ctxRef.current?.unconfigure();
-      ctxRef.current = null;
-    };
-  }, [device]);
-
-  useLayoutEffect(() => {
-    const canvas = ref.current;
-    if (!canvas) return;
-    let timer = 0;
-    const paint = () => {
-      canvas.style.visibility = "hidden";
-      if (document.documentElement.dataset.mode === "light") return;
-      const control = activeScreenRoot()?.querySelector<HTMLElement>("[data-focused]");
-      if (!control || control.dataset.focusId !== id) return;
-      const el = focusVisual(control);
-      const rect = el.getBoundingClientRect();
-      if (!rect.width || !rect.height || rect.width > innerWidth * .95 || rect.height > innerHeight * .78) return;
-      // The HDR canvas lives outside the scroll container. A clipped control
-      // must never paint a floating frame over the header or controller hints.
-      for (let p = el.parentElement; p; p = p.parentElement) {
-        const cs = getComputedStyle(p);
-        if (cs.overflowX === "visible" && cs.overflowY === "visible") continue;
-        const clip = p.getBoundingClientRect();
-        if (cs.overflowX !== "visible" && (rect.left < clip.left - 1 || rect.right > clip.right + 1)) return;
-        if (cs.overflowY !== "visible" && (rect.top < clip.top - 1 || rect.bottom > clip.bottom + 1)) return;
-      }
-      // A shrinking sibling can displace the target without resizing it.
-      const moving = (a: Animation) => a.playState === "running" &&
-        (a instanceof CSSTransition ? ["transform","width","height"].includes(a.transitionProperty)
-          : a.effect?.getTiming().iterations !== Infinity);
-      if (el.closest(".pad-rail")?.getAnimations({subtree:true}).some(moving)) return;
-      for (let p: HTMLElement | null = el; p && p !== root?.parentElement; p = p.parentElement) {
-        if (p.getAnimations().some(moving)) return;
-      }
-      const style = getComputedStyle(el);
-      // Match the actual outline (including 4K scale), instead of a second,
-      // fixed 2px ring. Leave an extra device pixel for antialiasing.
-      const zoom = rect.width / (el.offsetWidth || rect.width);
-      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      const disc = el.matches(".bubble-disc");
-      const gap = disc ? .35 : el.matches(".dock-bubble") ? .1875 : el.matches(".media-card-art,.tile") ? .25 : .1;
-      const line = (parseFloat(style.outlineWidth) || rem * (disc ? .3 : .25)) * zoom;
-      const inset = (style.outlineStyle === "none" ? gap * rem : parseFloat(style.outlineOffset) || 0) * zoom;
-      const edge = inset + line / 2;
-      const pad = edge + line;
-      const scale = Math.min(devicePixelRatio,2);
-      const w = Math.round((rect.width+2*pad)*scale), h = Math.round((rect.height+2*pad)*scale);
-      const radius = focusRadius(style.borderTopLeftRadius,rect.width,rect.height,zoom);
-      const pixel = document.createElement("canvas");
-      pixel.width = pixel.height = 1;
-      const swatch = pixel.getContext("2d");
-      if (!swatch) return;
-      swatch.fillStyle = style.getPropertyValue("--focus").trim() || "white";
-      swatch.fillRect(0,0,1,1);
-      const [r,g,b] = swatch.getImageData(0,0,1,1).data;
-      const peak = Math.max(r,g,b,1);
-      if (canvas.width !== w || canvas.height !== h) {
-        canvas.width = w;
-        canvas.height = h;
-      }
-      const data = new Float32Array([w,h,(radius+edge)*scale,line*scale,r/peak,g/peak,b/peak,1]);
-      const buffer = device.createBuffer({size:data.byteLength,usage:GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
-      try {
-        ctxRef.current ??= configure(canvas,device,true);
-        device.queue.writeBuffer(buffer,0,data);
-        draw(device,ctxRef.current,contour,{buffer});
-        Object.assign(canvas.style,{left:(rect.left-pad)+"px",top:(rect.top-pad)+"px",
-          width:(rect.width+2*pad)+"px",height:(rect.height+2*pad)+"px",visibility:"visible"});
-      } catch {
-        canvas.style.visibility="hidden";
-        ctxRef.current?.unconfigure();
-        ctxRef.current = null;
-      }
-      finally { buffer.destroy(); }
-    };
-    const update = () => {
-      canvas.style.visibility="hidden";
-      window.clearTimeout(timer);
-      timer=window.setTimeout(paint,95);
-    };
-    // Focus can be set before Preact moves the row or finishes enlarging
-    // the cover. Follow the measured element, not a fixed animation delay.
-    const root = activeScreenRoot();
-    const target = root?.querySelector<HTMLElement>("[data-focused]");
-    const observer = new ResizeObserver(update);
-    if (target) observer.observe(target);
-    const transition = (e:Event) => {
-      if (!(e.target instanceof HTMLElement) || !target) return;
-      if (e.target.contains(target) || target.contains(e.target) || target.closest(".pad-rail")?.contains(e.target)) update();
-    };
-    root?.addEventListener("animationend",transition);
-    root?.addEventListener("transitioncancel",transition);
-    root?.addEventListener("transitionend",transition);
-    root?.addEventListener("transitionrun",transition);
-    update();
-    window.addEventListener("resize", update);
-    document.addEventListener("scroll", update, true);
-    return () => {
-      window.clearTimeout(timer);
-      observer.disconnect();
-      root?.removeEventListener("animationend",transition);
-      root?.removeEventListener("transitioncancel",transition);
-      root?.removeEventListener("transitionend",transition);
-      root?.removeEventListener("transitionrun",transition);
-      window.removeEventListener("resize",update);
-      document.removeEventListener("scroll",update,true);
-      canvas.style.visibility="hidden";
-    };
-  },[device,id,screen]);
-  return <canvas ref={ref} class="hdr-focus" aria-hidden="true" />;
+export interface HdrInterfaceProps {
+  enabled: boolean;
+  lightMode?: boolean;
+  accentColor?: string;
+  focusColor?: string;
 }
 
-export function HdrInterface({enabled, lightMode = false}:{enabled:boolean; lightMode?:boolean}) {
+function clearHdrVars(root: HTMLElement): void {
+  root.dataset.hdr = "off";
+  root.style.removeProperty("--hdr-sheen");
+  root.style.removeProperty("--hdr-specular");
+  root.style.removeProperty("--hdr-focus-tex");
+  root.style.removeProperty("--hdr-accent-tex");
+  root.style.removeProperty("--accent-hdr");
+  root.style.removeProperty("--focus-hdr");
+}
+
+function applyHdrVars(root: HTMLElement, lightMode: boolean, accentColor?: string, focusColor?: string): void {
+  const sheenNits = lightMode ? 280 : 410;
+  const specularNits = lightMode ? 320 : 500;
+  const focusNits = lightMode ? 295 : 440;
+  const accentNits = lightMode ? 290 : 420;
+  const p3Boost = lightMode ? 0.3 : 0.44;
+
+  root.dataset.hdr = "on";
+  root.style.setProperty("--hdr-sheen", `url("${makeHdrPqPngDataUri(sheenNits)}")`);
+  root.style.setProperty("--hdr-specular", `url("${makeHdrPqPngDataUri(specularNits)}")`);
+  root.style.setProperty("--hdr-focus-tex", `url("${makeTintedHdrPqUri(focusColor, focusNits)}")`);
+  root.style.setProperty("--hdr-accent-tex", `url("${makeTintedHdrPqUri(accentColor, accentNits)}")`);
+
+  const accentP3 = toWideGamutP3(accentColor, p3Boost) ?? accentColor ?? "";
+  const focusP3 = toWideGamutP3(focusColor, p3Boost) ?? focusColor ?? "";
+  if (accentP3) root.style.setProperty("--accent-hdr", accentP3);
+  if (focusP3) root.style.setProperty("--focus-hdr", focusP3);
+}
+
+export function HdrInterface({
+  enabled,
+  lightMode = false,
+  accentColor,
+  focusColor,
+}: HdrInterfaceProps) {
   const screen = topScreen.value.id;
-  // Light themes (e.g. Cristal) stay on crisp SDR UI compositing so Windows 11
-  // extended-HDR scRGB swapchains never wash out light surfaces or drop MPO planes to black.
-  const active = enabled && !lightMode && !["viewer","stream","idle"].includes(screen);
+  // Keep HDR active on all themes (including Cristal) and even across viewer/stream
+  // so Windows never flips the fullscreen WebView2 window SDR <-> HDR mid-navigation.
+  const active = enabled && screen !== "idle";
+
   useEffect(() => {
+    const root = document.documentElement;
     const mq = window.matchMedia?.("(dynamic-range: high)");
     let seq = 0;
-    const release = () => {
-      const old = gpu.peek();
-      gpu.value=null;
-      hdrStatus.value="sdr";
-      old?.destroy();
+
+    const disable = () => {
+      clearHdrVars(root);
+      hdrStatus.value = "sdr";
     };
+
     const refresh = async () => {
-      const token=++seq;
-      if (!active || document.hidden) { release(); return; }
-      const high = mq?.matches || (isTauriRuntime() && await primaryHdrActive().catch(()=>false));
-      if (token!==seq) return;
-      if (!high) { release(); return; }
-      if (gpu.peek()) return;
-      let device: GPUDevice | undefined;
-      try {
-        const adapter = await navigator.gpu?.requestAdapter();
-        if (!adapter) throw new Error("GPU");
-        device=await adapter.requestDevice();
-        if (token!==seq) { device.destroy(); return; }
-        const test = document.createElement("canvas");
-        configure(test,device).unconfigure();
-        const failed = () => {
-          if (gpu.peek() !== device) return;
-          release();
-          hdrStatus.value="unavailable";
-        };
-        void device.lost.then(failed);
-        device.addEventListener("uncapturederror",failed);
-        gpu.value=device;
-        hdrStatus.value="extended";
-      } catch {
-        device?.destroy();
-        if(token===seq) hdrStatus.value="unavailable";
+      const token = ++seq;
+      if (!active || document.hidden) {
+        disable();
+        return;
       }
+      const high = Boolean(mq?.matches) || (isTauriRuntime() && await primaryHdrActive().catch(() => false));
+      if (token !== seq) return;
+      if (!high) {
+        disable();
+        return;
+      }
+      applyHdrVars(root, lightMode, accentColor, focusColor);
+      hdrStatus.value = "extended";
     };
+
     void refresh();
-    mq?.addEventListener("change",refresh);
-    window.addEventListener("focus",refresh);
-    document.addEventListener("visibilitychange",refresh);
+    mq?.addEventListener("change", refresh);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       ++seq;
-      mq?.removeEventListener("change",refresh);
-      window.removeEventListener("focus",refresh);
-      document.removeEventListener("visibilitychange",refresh);
-      release();
+      mq?.removeEventListener("change", refresh);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  },[active]);
-  return active && gpu.value ? <FocusLight device={gpu.value} /> : null;
+  }, [active, lightMode, accentColor, focusColor]);
+
+  // Clear HDR variables only when unmounting the component (theme/accent changes
+  // keep the current HDR state active until refresh finishes so Windows never flips SDR <-> HDR).
+  useEffect(
+    () => () => {
+      clearHdrVars(document.documentElement);
+      hdrStatus.value = "sdr";
+    },
+    [],
+  );
+
+  if (!active || hdrStatus.value !== "extended") return null;
+  return (
+    <img
+      class="hdr-anchor"
+      src={HDR_ANCHOR_URI}
+      alt=""
+      aria-hidden="true"
+      width={1}
+      height={1}
+      decoding="async"
+    />
+  );
 }

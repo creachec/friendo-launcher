@@ -5,7 +5,7 @@ import { HdrInterface } from "../ui/HdrSurface";
 import { GameThemePlayer } from "../audio/GameThemePlayer";
 import { soundEngine } from "../audio/soundEngine";
 import { dispatchAction, useGlobalActions } from "../nav/dispatch";
-import { focusById, onFocusMoved, setFocusReduceMotion, setPointerModeProbe } from "../nav/focus";
+import { ensureFocus, focusById, onFocusMoved, setFocusReduceMotion, setPointerModeProbe } from "../nav/focus";
 import { inputSource, installInput, lastInputAt } from "../nav/input";
 import { closeScreen, popScreen, pushScreen, resetToRoot, screenStack, topScreen } from "../nav/router";
 import { setFullscreen, syncFullscreenState, toggleFullscreen } from "../nav/window";
@@ -102,6 +102,10 @@ const SCREENS: ScreenRegistry = {
 const hydrated = signal(false);
 /** The in-game overlay window is open: it owns the controller until it closes. */
 const overlayOpen = signal(false);
+/** True while the main window is hidden in the system tray or obscured. */
+const windowHidden = signal(typeof document !== "undefined" ? document.hidden : false);
+/** Incremented when a controller press skips the boot splash without leaking into Home. */
+const bootSkipTick = signal(0);
 
 function onBootDone(): void {
   bootDone.value = true;
@@ -135,12 +139,14 @@ export function Shell() {
     setFocusReduceMotion(s.reduceMotion);
   }, [hydrated.value, theme, s.safeAreaPercent, s.reduceMotion, s.layoutOverride, s.visualStyle, s.uiTextScale, s.performanceMode]);
 
-  // 2. One input pipeline: the W3C gamepad while the window has focus, the Rust
-  //    gamepad events otherwise (and Guide always), see `src/nav/input.ts`.
+  // 2. One input pipeline: Rust XInput handles Xbox/XInput pads even while main
+  //    has focus (so input works before any click), W3C handles non-XInput pads
+  //    while focused, and Guide is always global in Rust (see `src/nav/input.ts`).
   useEffect(() => {
     setPointerModeProbe(() => inputSource.value === "pointer");
     const offInput = installInput({
       isTauri: api.isTauriRuntime(),
+      rustXInput: true,
       subscribeGamepad: (cb) => api.subscribeEvent("gamepad-event", cb),
       subscribeSuppressed: (cb) => api.subscribeEvent<boolean>("pad-suppressed", cb),
       swapConfirmBack: () => settings.value.swapConfirmBack,
@@ -149,7 +155,13 @@ export function Shell() {
         void toggleFullscreen().then(() => updateSettingsPatch({ startFullscreen: !settings.value.startFullscreen }));
       },
       onAction: (action) => {
-        if (!bootDone.value) return;
+        if (!hydrated.value) return;
+        if (!bootDone.value) {
+          if (action === "confirm" || action === "back" || action === "start") {
+            bootSkipTick.value += 1;
+          }
+          return;
+        }
         // Gamepad events reach every window; while the overlay is up they are its.
         if (overlayOpen.value && action !== "guide") return;
         const oldKey = topScreen.value.key;
@@ -192,12 +204,28 @@ export function Shell() {
   }, []);
 
   const playingMedia = musicPlaying.value || ["viewer", "stream", "idle"].includes(topScreen.value.id);
+  // When boot animation is disabled, BootSplash unmounts right after hydration
+  // without calling onComplete — mark boot done so input, focus and BGM activate.
+  useEffect(() => {
+    if (hydrated.value && !bootDone.value && !s.bootAnimationEnabled) {
+      onBootDone();
+    }
+  }, [hydrated.value, bootDone.value, s.bootAnimationEnabled]);
   const ready = hydrated.value && bootDone.value;
   useEffect(() => {
     if (!ready || activeSession.peek()) return;
-    if (playingMedia || s.bgmVolume <= .01) soundEngine.stopAmbientBgm();
+    if (windowHidden.value || playingMedia || s.bgmVolume <= .01) soundEngine.stopAmbientBgm();
     else soundEngine.startAmbientBgm();
-  }, [ready, playingMedia, s.bgmVolume, theme.manifest.sounds, activeSession.value?.gameId]);
+  }, [ready, windowHidden.value, playingMedia, s.bgmVolume, theme.manifest.sounds, activeSession.value?.gameId]);
+
+  // Grab real WebView2, DOM & spatial focus automatically as soon as the launcher finishes boot.
+  useEffect(() => {
+    if (!ready) return;
+    if (api.isTauriRuntime()) void api.focusMainWindow(false);
+    window.focus();
+    const raf = window.requestAnimationFrame(() => ensureFocus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [ready]);
 
   // 3. Load everything from the backend, then follow its events.
   useEffect(() => {
@@ -208,6 +236,7 @@ export function Shell() {
       } finally {
         hydrated.value = true;
       }
+      if (api.isTauriRuntime()) void api.focusMainWindow(true);
       soundEngine.setVolumes(settings.value.sfxVolume, settings.value.bgmVolume);
       if (!settings.value.startFullscreen) await setFullscreen(false);
       else await syncFullscreenState();
@@ -253,6 +282,30 @@ export function Shell() {
       })
       .then((u) => unsubs.push(u));
     void api.subscribeEvent<boolean>("overlay-toggled", (open) => (overlayOpen.value = open)).then((u) => unsubs.push(u));
+    void api.subscribeEvent<boolean>("main-window-hidden", () => {
+      windowHidden.value = true;
+      soundEngine.stopAmbientBgm();
+    }).then((u) => unsubs.push(u));
+    void api.subscribeEvent<boolean>("main-window-restored", () => {
+      windowHidden.value = false;
+      window.focus();
+      window.requestAnimationFrame(() => ensureFocus());
+    }).then((u) => unsubs.push(u));
+    const onVisibility = () => {
+      windowHidden.value = document.hidden;
+    };
+    const onWinFocus = () => {
+      windowHidden.value = false;
+      if (hydrated.value && bootDone.value) {
+        window.requestAnimationFrame(() => ensureFocus());
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", onWinFocus);
+    unsubs.push(() => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onWinFocus);
+    });
     void api.subscribeEvent<number>("library-art-updated", () => {
       void api.listGames().then((list) => (games.value = list)).catch(() => {});
     }).then((u) => unsubs.push(u));
@@ -380,16 +433,33 @@ export function Shell() {
 
   const heroUrl = showGameHero && theme.manifest.background.heroArt ? (resolveGameArtwork(stageGame.value, "hero") ?? null) : null;
 
+  const showBootSplash = !hydrated.value || (!bootDone.value && s.bootAnimationEnabled);
+
   return (
     <div class="tv">
-      <HdrInterface enabled={hydrated.value && s.interfaceHdrEnabled && !activeSession.value} lightMode={theme.palette.isLight} />
-      <GameThemePlayer enabled={ready && showGameHero && !playingMedia && !overlayOpen.value} />
-      <Backdrop theme={theme} heroUrl={heroUrl} allowGameBackdrop={showGameHero} />
-      <Outlet screens={SCREENS} />
-      <HintBar />
-      <Toasts />
-      {hydrated.value && !bootDone.value && s.bootAnimationEnabled && (
-        <BootSplash displayName={s.profileDisplayName} welcomeVoiceCueEnabled={s.welcomeVoiceCueEnabled} onComplete={onBootDone} />
+      <HdrInterface
+        enabled={hydrated.value && s.interfaceHdrEnabled && !activeSession.value && !windowHidden.value}
+        lightMode={theme.palette.isLight}
+        accentColor={theme.palette.accent}
+        focusColor={theme.palette.focus}
+      />
+      {hydrated.value && (
+        <>
+          <GameThemePlayer enabled={ready && showGameHero && !playingMedia && !overlayOpen.value && !windowHidden.value} />
+          <Backdrop theme={theme} heroUrl={heroUrl} allowGameBackdrop={showGameHero} />
+          <Outlet screens={SCREENS} />
+          <HintBar />
+          <Toasts />
+        </>
+      )}
+      {showBootSplash && (
+        <BootSplash
+          hydrated={hydrated.value}
+          displayName={s.profileDisplayName}
+          welcomeVoiceCueEnabled={s.welcomeVoiceCueEnabled}
+          skipTick={bootSkipTick.value}
+          onComplete={onBootDone}
+        />
       )}
     </div>
   );

@@ -50,6 +50,7 @@ pub struct AppState {
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub notif_hub: Arc<NotificationHub>,
     pub game_running_flag: Arc<AtomicBool>,
+    pub tray_ready: Arc<AtomicBool>,
     pub art_fill_tried_lock: Arc<Mutex<u64>>,
     pub game_stream: Arc<media::game_stream::GameStreamManager>,
     pub gamepad_service: Mutex<Option<GamepadService>>,
@@ -2350,12 +2351,112 @@ async fn open_external_url(url: String) -> Result<(), String> {
         .map_err(err_str)
 }
 
+/// Policy for `WindowEvent::CloseRequested`.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CloseWindowPolicy {
+    /// Hide `"main"` to the system tray (only when the tray icon was built).
+    HideMain,
+    /// Hide `"overlay"` so the in-game Guide button can always reopen it.
+    HideOverlay,
+    /// Exit the whole app when `"main"` closes without an active tray icon so
+    /// hidden helper windows (`overlay`/`toast`) cannot leave a zombie process.
+    ExitApp,
+    /// Let Tauri close auxiliary windows normally.
+    Default,
+}
+
+pub(crate) fn close_window_policy(label: &str, tray_ready: bool) -> CloseWindowPolicy {
+    match label {
+        "overlay" => CloseWindowPolicy::HideOverlay,
+        "main" if tray_ready => CloseWindowPolicy::HideMain,
+        "main" => CloseWindowPolicy::ExitApp,
+        _ => CloseWindowPolicy::Default,
+    }
+}
+
+/// Hides the main launcher window to the system tray and notifies the frontend
+/// so ambient BGM and HDR surfaces pause cleanly.
+pub(crate) fn hide_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+        let _ = app.emit("main-window-hidden", true);
+    }
+}
+
+/// Restores and focuses `"main"` from the system tray, Guide button, game exit,
+/// or initial startup without breaking borderless fullscreen or WebView2 focus.
+pub(crate) fn restore_main_window(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = handle.get_webview_window("main") else {
+            system::diag::log("restore_main_window: main window missing");
+            return;
+        };
+        let was_minimized = w.is_minimized().unwrap_or(false);
+        if was_minimized {
+            let _ = w.unminimize();
+        }
+        let _ = w.show();
+        if was_minimized && handle.state::<AppState>().db.get_settings().start_fullscreen {
+            let _ = w.set_decorations(false);
+            let _ = w.set_fullscreen(true);
+        }
+        #[cfg(windows)]
+        if let Ok(raw) = w.hwnd() {
+            system::hud_focus::bring_to_front(raw.0 as isize);
+        }
+        let _ = w.set_focus();
+        system::webview_permissions::focus_webview(&w);
+        let _ = handle.emit("main-window-restored", true);
+    });
+}
+
+/// Moves Win32 & WebView2 focus into `"main"` after frontend hydration so
+/// controller and keyboard inputs work immediately without a mouse click.
+#[tauri::command]
+fn focus_main_window(app: AppHandle, state: State<'_, AppState>, force: Option<bool>) {
+    if state.game_running_flag.load(Ordering::Relaxed) {
+        return;
+    }
+    let force_front = force.unwrap_or(false);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(w) = handle.get_webview_window("main") else {
+            return;
+        };
+        if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+            return;
+        }
+        #[cfg(windows)]
+        let is_foreground = w.is_focused().unwrap_or(false)
+            || w.hwnd()
+                .ok()
+                .is_some_and(|raw| system::hud_focus::is_window_or_descendant_foreground(raw.0 as isize));
+        #[cfg(not(windows))]
+        let is_foreground = w.is_focused().unwrap_or(false);
+
+        if !force_front && !is_foreground {
+            return;
+        }
+        #[cfg(windows)]
+        if force_front {
+            if let Ok(raw) = w.hwnd() {
+                system::hud_focus::bring_to_front(raw.0 as isize);
+            }
+        }
+        let _ = w.set_focus();
+        system::webview_permissions::focus_webview(&w);
+    });
+}
+
 #[tauri::command]
 fn app_power_action(app: AppHandle, action: String) -> Result<(), String> {
     match action.as_str() {
         "minimize" | "minimize_tray" => {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.hide();
+            if app.state::<AppState>().tray_ready.load(Ordering::Relaxed) {
+                hide_main_window(&app);
+            } else if let Some(w) = app.get_webview_window("main") {
+                let _ = w.minimize();
             }
         }
         "restart" => {
@@ -2431,6 +2532,7 @@ pub fn run() {
         discord_rpc,
         notif_hub: notif_hub.clone(),
         game_running_flag: game_running_flag.clone(),
+        tray_ready: Arc::new(AtomicBool::new(false)),
         art_fill_tried_lock: Arc::new(Mutex::new(0)),
         game_stream: Arc::new(media::game_stream::GameStreamManager::default()),
         gamepad_service: Mutex::new(None),
@@ -2564,18 +2666,12 @@ pub fn run() {
             let menu = Menu::with_items(app, &[&show_i, &overlay_i, &quit_i])?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
-                let _ = TrayIconBuilder::new()
+                let tray_res = TrayIconBuilder::new()
                     .icon(icon)
                     .tooltip("Friendo Launcher")
                     .menu(&menu)
                     .on_menu_event(|app_h, event| match event.id.as_ref() {
-                        "show" => {
-                            if let Some(w) = app_h.get_webview_window("main") {
-                                let _ = w.unminimize();
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
+                        "show" => restore_main_window(app_h),
                         "overlay" => {
                             if let Some(ov) = app_h.get_webview_window("overlay") {
                                 // Both windows follow this event: the hidden one ignores the controller.
@@ -2594,26 +2690,31 @@ pub fn run() {
                         "quit" => app_h.exit(0),
                         _ => {}
                     })
-                    .on_tray_icon_event(|tray, event| {
-                        if let TrayIconEvent::Click {
+                    .on_tray_icon_event(|tray, event| match event {
+                        TrayIconEvent::Click {
                             button: MouseButton::Left,
                             button_state: MouseButtonState::Up,
                             ..
-                        } = event
-                        {
-                            let app_h = tray.app_handle();
-                            if let Some(w) = app_h.get_webview_window("main") {
-                                let _ = w.unminimize();
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
                         }
+                        | TrayIconEvent::DoubleClick {
+                            button: MouseButton::Left,
+                            ..
+                        } => {
+                            restore_main_window(tray.app_handle());
+                        }
+                        _ => {}
                     })
                     .build(app);
+                if tray_res.is_ok() {
+                    app.state::<AppState>().tray_ready.store(true, Ordering::Relaxed);
+                }
             }
 
             // 4. Keyboard shortcut for the in-game overlay and Modo Gamer, from the settings.
             apply_runtime_settings(&handle, &app.state::<AppState>().db.get_settings());
+
+            // 5. Bring main window and its WebView2 controller to foreground focus on launch.
+            restore_main_window(&handle);
 
             Ok(())
         })
@@ -2715,16 +2816,34 @@ pub fn run() {
             restore_backup_zip,
             check_for_updates,
             open_external_url,
+            focus_main_window,
             app_power_action,
         ])
         .on_window_event(|window, event| {
-            if window.label() != "overlay" { return; }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Alt+F4 must release the game and keep the HUD available next time.
-                api.prevent_close();
-                system::hud_focus::before_hide();
-                let _ = window.hide();
-                let _ = window.app_handle().emit("overlay-toggled", false);
+                let tray_ready = window
+                    .try_state::<AppState>()
+                    .is_some_and(|st| st.tray_ready.load(Ordering::Relaxed));
+                match close_window_policy(window.label(), tray_ready) {
+                    CloseWindowPolicy::HideOverlay => {
+                        // Alt+F4 must release the game and keep the HUD available next time.
+                        api.prevent_close();
+                        system::hud_focus::before_hide();
+                        let _ = window.hide();
+                        let _ = window.app_handle().emit("overlay-toggled", false);
+                    }
+                    CloseWindowPolicy::HideMain => {
+                        // Keep main alive in the system tray so clicking the tray icon reopens it.
+                        api.prevent_close();
+                        hide_main_window(window.app_handle());
+                    }
+                    CloseWindowPolicy::ExitApp => {
+                        // Without a tray icon, exit cleanly so hidden overlay/toast cannot strand the app.
+                        api.prevent_close();
+                        window.app_handle().exit(0);
+                    }
+                    CloseWindowPolicy::Default => {}
+                }
             }
         })
         .build(tauri::generate_context!())
@@ -2740,7 +2859,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{game_running_after_standby_event, parse_overlay_shortcut};
+    use super::{
+        close_window_policy, game_running_after_standby_event, parse_overlay_shortcut,
+        CloseWindowPolicy,
+    };
+
+    #[test]
+    fn closing_main_or_overlay_respects_tray_availability() {
+        assert_eq!(close_window_policy("main", true), CloseWindowPolicy::HideMain);
+        assert_eq!(close_window_policy("main", false), CloseWindowPolicy::ExitApp);
+        assert_eq!(close_window_policy("overlay", true), CloseWindowPolicy::HideOverlay);
+        assert_eq!(close_window_policy("overlay", false), CloseWindowPolicy::HideOverlay);
+        assert_eq!(close_window_policy("toast", true), CloseWindowPolicy::Default);
+        assert_eq!(close_window_policy("other", false), CloseWindowPolicy::Default);
+    }
 
     #[test]
     fn a_game_that_ends_clears_the_running_flag() {

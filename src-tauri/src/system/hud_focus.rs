@@ -283,6 +283,12 @@ pub fn bring_to_front(hwnd: isize) {
     win::set_foreground(hwnd);
 }
 
+/// True when `hwnd` itself or any descendant HWND (such as WebView2's child host)
+/// currently owns Windows foreground focus.
+pub fn is_window_or_descendant_foreground(hwnd: isize) -> bool {
+    win::is_window_or_descendant_foreground(hwnd)
+}
+
 #[cfg(windows)]
 mod win {
     use windows::core::{s, w};
@@ -293,8 +299,8 @@ mod win {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-        SetForegroundWindow,
+        BringWindowToTop, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
+        IsWindowVisible, SetForegroundWindow, GA_ROOT,
     };
 
     pub fn foreground() -> isize {
@@ -305,6 +311,20 @@ mod win {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(HWND(hwnd as _), Some(&mut pid)) };
         pid
+    }
+
+    pub fn is_window_or_descendant_foreground(hwnd: isize) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        let target = HWND(hwnd as _);
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return false;
+            }
+            fg == target || GetAncestor(fg, GA_ROOT) == target
+        }
     }
 
     /// Brings `hwnd` to the foreground even when another process has it, by
@@ -378,6 +398,9 @@ mod win {
         0
     }
     pub fn set_foreground(_: isize) {}
+    pub fn is_window_or_descendant_foreground(_: isize) -> bool {
+        false
+    }
     pub fn suspend(_: u32) -> bool {
         false
     }

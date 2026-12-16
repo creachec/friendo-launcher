@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { favoriteGames, recentGames, resolveGameArtwork } from "../state/appStore";
-import { HdrArt } from "./HdrSurface";
+import { HdrArt, hdrStatus } from "./HdrSurface";
 import { topScreen } from "../nav/router";
 import { BackgroundStage } from "../theme/webgl/BackgroundStage";
 import type { ResolvedTheme } from "../theme/manifest";
@@ -93,7 +93,7 @@ function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropP
     <div class={`wallpaper${live ? " live" : ""}`}>
       {live && settings.value.particlesEnabled && <span class="wallpaper-dust" />}
       <img key={shown || base} src={shown || base} alt="" decoding="async" onError={() => setShown(base)} />
-      <HdrArt key={`hdr:${shown || base}`} src={shown || base} />
+      <HdrArt src={shown || base} />
     </div>
   );
 }
@@ -134,13 +134,14 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropP
           crtDimEnabled={kind === "crt" || s.crtDimEnabled}
           performanceMode={s.performanceMode}
           standbyActive={standbyActive.value}
+          wideGamut={hdrStatus.value === "extended"}
           dimHero={false}
         />
       )}
       {allowGameBackdrop && kind !== "wallpaper" && theme.manifest.background.heroArt && heroUrl && (
         <>
           <div class="bg-hero" key={heroUrl} style={{ backgroundImage: `url("${heroUrl}")` }} />
-          <HdrArt key={heroUrl} src={heroUrl} />
+          <HdrArt src={heroUrl} />
           <div class="bg-hero-scrim" />
         </>
       )}

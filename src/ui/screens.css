@@ -912,6 +912,7 @@ html[data-surface="glass"] .form-row {
   width: 28rem;
 }
 .media-card-art {
+  position: relative;
   aspect-ratio: 16 / 9;
   border-radius: var(--r-tile);
   overflow: hidden;

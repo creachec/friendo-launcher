@@ -43,7 +43,7 @@ html[data-bg="video"][data-mode="light"] body {
   text-shadow: 0 0.06em 0.3em rgba(255, 255, 255, 0.55);
 }
 /* Capas shows the focused game's art over the video: keep it dim. */
-html[data-theme="capas"] :is(.bg-hero,.hdr-art) {
+html[data-theme="capas"] .bg-hero {
   opacity: 0.32;
   filter: blur(6px) saturate(1.1);
   transform: scale(1.04);
