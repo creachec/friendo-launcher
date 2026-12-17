@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Search } from "lucide-preact";
+import { Dices, Search } from "lucide-preact";
 import type { GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import { useScreenActions } from "../../nav/dispatch";
@@ -12,6 +12,7 @@ import { useHints } from "../../ui/hints";
 import { Page } from "../../ui/Page";
 import { Button } from "../../ui/controls";
 import { openEditMedia, openGameOptions, playGame, scanLibraries } from "./gameActions";
+import { openGamePicker } from "./GamePickerSheet";
 
 import { searchGames } from "../../state/search";
 export { fold, searchGames } from "../../state/search";
@@ -31,6 +32,7 @@ export function SearchScreen({ entry }: ScreenProps) {
   const opened = useRef(false);
   const games = useMemo(() => searchGames(libraryGames.value, query), [query, libraryGames.value]);
   const apps = useMemo(() => searchGames(appEntries.value, query), [query, appEntries.value]);
+  const choices = query.trim() ? games : libraryGames.value;
 
   const edit = async () => {
     const next = await askText({ title: "Buscar", initial: query, placeholder: "Digite o nome", submitLabel: "Buscar", onInput: setQuery });
@@ -75,7 +77,10 @@ export function SearchScreen({ entry }: ScreenProps) {
     <Page title="Buscar" aside={query ? <span class="t-num">{games.length + apps.length} resultados</span> : undefined}>
       <SearchField query={query} onEdit={() => void edit()} />
       {query && games.length === 0 && apps.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>Nada encontrado para “{query}”.</p>}
-      {!games.length && <Button id="search:scan" label="Procurar jogos instalados" onConfirm={() => void scanLibraries()} />}
+      <div class="hero-actions">
+        {choices.length > 0 && <Button id="search:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(choices)} />}
+        {!games.length && <Button id="search:scan" label="Procurar jogos instalados" onConfirm={() => void scanLibraries()} />}
+      </div>
       {games.length > 0 && (
         <div class="grid flush">
           {games.map((g) => (
