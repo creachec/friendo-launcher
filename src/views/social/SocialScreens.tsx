@@ -50,6 +50,7 @@ import {
   send,
   speakingIds,
   streams,
+  trackPendingDm,
   toggleDeafen,
   toggleMute,
   voiceAudio,
@@ -362,12 +363,14 @@ export function ChatPanel(p: { channelId: string; title: string; focusComposer?:
 
   useEffect(() => {
     let alive = true;
+    const stopTracking = trackPendingDm(p.channelId);
     setLoading(!messagesByChannel.value[p.channelId]);
     loadMessages(p.channelId)
       .catch((e) => pushToast({ kind: "error", title: "Mensagens indisponíveis", body: String(e) }))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
+      stopTracking?.();
     };
   }, [p.channelId]);
 

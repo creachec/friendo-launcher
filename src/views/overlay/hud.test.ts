@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DirectMessage, FriendEntry, GuildChannel, VoiceMember } from "../../types";
-import { dmConversations, guildPeople, HUD_TABS, nextHudTab, replayProviderBadge, replayTabNote, roomPeople } from "./OverlayApp";
+import { dmConversations, guildPeople, HUD_TABS, nextHudTab, replayProviderBadge, replayTabNote, roomPeople, socialMessageToastBody } from "./OverlayApp";
 
 describe("HUD guide tabs", () => {
   it("has the Xbox-guide tabs in order, with Mensagens after Friendo Voice", () => {
@@ -45,6 +45,18 @@ describe("HUD conversations", () => {
     ];
     const order = dmConversations(friends, [msg("dm2", 10)]).map((f) => f.displayName);
     expect(order).toEqual(["Ana", "Bia", "Zé"]);
+  });
+});
+
+describe("HUD notification previews", () => {
+  it("does not duplicate the native invite toast or show its endpoint", () => {
+    expect(socialMessageToastBody({ content: "Entre em TEST-1234@100.64.0.3:55435", netplayRoomCode: "TEST-1234@100.64.0.3:55435" })).toBeNull();
+    expect(socialMessageToastBody({ content: "Bora? [FRIENDO_NETPLAY:ROOM=TEST-1234@100.64.0.3:55435|GAME=RPG]" })).toBeNull();
+  });
+
+  it("keeps the existing previews for ordinary chat and drawings", () => {
+    expect(socialMessageToastBody({ content: " Olá! ", netplayRoomCode: null })).toBe("Olá!");
+    expect(socialMessageToastBody({ content: "" })).toBe("Enviou um desenho");
   });
 });
 

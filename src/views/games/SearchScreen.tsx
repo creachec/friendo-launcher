@@ -1,3 +1,4 @@
+import { computed } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Dices, Search } from "lucide-preact";
 import type { GameRecord } from "../../types";
@@ -30,9 +31,11 @@ function SearchField(p: { query: string; onEdit: () => void }) {
 export function SearchScreen({ entry }: ScreenProps) {
   const [query, setQuery] = useState(String(entry.params.query ?? ""));
   const opened = useRef(false);
-  const games = useMemo(() => searchGames(libraryGames.value, query), [query, libraryGames.value]);
-  const apps = useMemo(() => searchGames(appEntries.value, query), [query, appEntries.value]);
-  const choices = query.trim() ? games : libraryGames.value;
+  const term = query.trim();
+  const results = useMemo(() => computed(() => searchGames(libraryGames.value, term)), [term]);
+  const games = results.value;
+  const apps = useMemo(() => searchGames(appEntries.value, term), [term, appEntries.value]);
+  const choices = term ? results : libraryGames;
 
   const edit = async () => {
     const next = await askText({ title: "Buscar", initial: query, placeholder: "Digite o nome", submitLabel: "Buscar", onInput: setQuery });
@@ -74,11 +77,11 @@ export function SearchScreen({ entry }: ScreenProps) {
   });
 
   return (
-    <Page title="Buscar" aside={query ? <span class="t-num">{games.length + apps.length} resultados</span> : undefined}>
-      <SearchField query={query} onEdit={() => void edit()} />
-      {query && games.length === 0 && apps.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>Nada encontrado para “{query}”.</p>}
+    <Page title="Buscar" aside={term ? <span class="t-num">{games.length + apps.length} resultados</span> : undefined}>
+      <SearchField query={term} onEdit={() => void edit()} />
+      {term && games.length === 0 && apps.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>Nada encontrado para “{term}”.</p>}
       <div class="hero-actions">
-        {choices.length > 0 && <Button id="search:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(choices)} />}
+        {choices.value.length > 0 && <Button id="search:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(choices)} />}
         {!games.length && <Button id="search:scan" label="Procurar jogos instalados" onConfirm={() => void scanLibraries()} />}
       </div>
       {games.length > 0 && (

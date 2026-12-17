@@ -26,9 +26,10 @@ const room = {
 const connection: api.TailscaleStatus = {
   connected: true, installed: true, selfIp: room.hostVirtualIp, tailnetName: null, peers: [],
 };
-const receipt = {
+const receipt: DirectMessage = {
   id: "9000", channelId: "8", netplayRoomCode: code, netplayGameTitle: room.gameTitle, content: "Bora?",
-} as DirectMessage;
+  authorId: "me", authorName: "Bia", timestamp: 10, reactions: [],
+};
 const game = (id: string, title = "Corrida") =>
   ({ id, title, sortKey: title, platformLabel: "SNES", emulatorId: "retroarch", provider: "emulator", genres: [] as string[] } as GameRecord);
 const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-focus-id="${id}"]`);

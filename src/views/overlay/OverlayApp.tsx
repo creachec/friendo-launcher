@@ -171,6 +171,13 @@ export function dmConversations(friends: FriendEntry[], recent: DirectMessage[])
 
 const cleanText = (t: string) => t.replace(/\[FRIENDO_NETPLAY:[^\]]*\]/g, "").trim();
 
+export function socialMessageToastBody(m: Pick<DirectMessage, "content" | "netplayRoomCode">): string | null {
+  // The native dash-notification already sends a redacted toast for an invite.
+  // Don't preview the separate social-message, which can carry the room address.
+  if (m.netplayRoomCode || m.content.includes("[FRIENDO_NETPLAY:ROOM=")) return null;
+  return cleanText(m.content) || "Enviou um desenho";
+}
+
 function GuideRow(p: { id: string; icon?: typeof Volume2; avatar?: { src?: string | null }; label: string; value?: string; autoFocus?: boolean; disabled?: boolean; danger?: boolean; hint?: string; onConfirm: () => void }) {
   return <MenuRow id={p.id} icon={p.icon} avatar={p.avatar} label={p.label} value={p.value} autoFocus={p.autoFocus} disabled={p.disabled} danger={p.danger} hint={p.hint} onConfirm={p.onConfirm} />;
 }
@@ -923,7 +930,8 @@ export function OverlayApp() {
         if (m.authorId === profileHud.value.userId) return;
         recentMessages.value = [m, ...recentMessages.value.filter((x) => x.id !== m.id)].slice(0, 12);
         if (dmOpen.value?.channelId === m.channelId) dmThread.value = [...dmThread.value.filter((x) => x.id !== m.id), m].slice(-8);
-        pushToast({ kind: "social", title: m.authorName, body: m.content.replace(/\[FRIENDO_NETPLAY:[^\]]*\]/g, "").trim() || "Enviou um desenho" });
+        const body = socialMessageToastBody(m);
+        if (body !== null) pushToast({ kind: "social", title: m.authorName, body });
       }),
       api.subscribeEvent<FriendEntry>("social-presence", (f) => {
         const list = friendsHud.value;

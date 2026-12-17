@@ -1,4 +1,4 @@
-import { signal } from "@preact/signals";
+import { computed, signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Bell,
@@ -198,8 +198,12 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
     { id:"favorites", label:"Favoritos", icon:Star, count:games.filter(g => g.favorite).length },
     { id:"played", label:"Histórico", icon:Clock3, count:games.filter(g => lastPlayed(g) || playTime(g)).length },
   ] as const;
-  const list = filteredGames.value.filter(g => collection === "all" ||
-    (collection === "favorites" ? g.favorite : lastPlayed(g) || playTime(g)));
+  const selection = useMemo(() => {
+    if (collection === "all") return filteredGames;
+    return computed(() => filteredGames.value.filter(g =>
+      collection === "favorites" ? g.favorite : lastPlayed(g) || playTime(g)));
+  }, [collection]);
+  const list = selection.value;
   const store = source === "all" ? "Todas as lojas" : providerDisplayName(source);
   useLayoutEffect(() => {
     if (grid.current) grid.current.scrollTop = 0;
@@ -251,7 +255,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
       gameSortMode.value = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length].id;
     }}><ArrowDownAZ /><span>{sort.label}</span></Action>
     <Action id="flt:lists" name="Listas e armazenamento" run={() => pushScreen("organizer")}><LibraryBig /><span>Listas</span></Action>
-    {list.length > 0 && <Action id="flt:pick" name="Sortear jogo" run={() => openGamePicker(list)}><Dices /><span>Sortear</span></Action>}
+    {list.length > 0 && <Action id="flt:pick" name="Sortear jogo" run={() => openGamePicker(selection)}><Dices /><span>Sortear</span></Action>}
     <Action id="flt:size" name={compact ? "Aumentar capas" : "Diminuir capas"} run={() => setCompact(v => !v)}>
       <Grid2X2 /><span>{compact ? "Compacta" : "Padrão"}</span>
     </Action>
@@ -293,7 +297,7 @@ function Biblioteca() {
         <h1 class="t-section">Biblioteca</h1>
         <Button id="lib:lists" icon={LibraryBig} label="Listas e armazenamento" onConfirm={() => pushScreen("organizer")} />
         <Button id="lib:search" icon={Search} label="Buscar jogo" onConfirm={() => pushScreen("search")} />
-        {list.length > 0 && <Button id="lib:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(list)} />}
+        {list.length > 0 && <Button id="lib:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(filteredGames)} />}
         <span class="t-caption t-num">{list.length} jogos</span>
       </div>
       <div class="section-head" role="toolbar" aria-label="Filtros">

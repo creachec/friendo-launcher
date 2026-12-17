@@ -5,10 +5,13 @@ import type { GameRecord } from "../../types";
 import { dispatchAction } from "../../nav/dispatch";
 import { ensureFocus, focusById } from "../../nav/focus";
 import { initRouter, screenStack, topScreen } from "../../nav/router";
+import * as api from "../../api/tauri";
+import { stageGameId } from "../../shell/stage";
 import { Outlet } from "../../shell/Outlet";
 import { games, selectedProviderFilter, settings } from "../../state/appStore";
 import * as keyboard from "../../ui/keyboard";
 import * as actions from "./gameActions";
+import { GamePage } from "./GamePage";
 import { GamePickerSheet } from "./GamePickerSheet";
 import { HomeScreen, homeSection } from "./HomeScreen";
 import { SearchScreen } from "./SearchScreen";
@@ -16,14 +19,19 @@ import { SearchScreen } from "./SearchScreen";
 const root = document.createElement("div");
 const defaults = settings.peek();
 const game = (id: string, extra: Partial<GameRecord> = {}) => ({
-  id, title: id, sortKey: id, provider: "steam", genres: [], ...extra,
+  id, title: id, sortKey: id, provider: "steam", genres: [], screenshots: [], ...extra,
 } as GameRecord);
 const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-focus-id="${id}"]`);
 const click = (id: string) => act(() => button(id)!.click());
 const title = () => root.querySelector('[role="dialog"] h2')?.textContent;
+function mockLayout() {
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+    return [this.getBoundingClientRect()] as unknown as DOMRectList;
+  });
+}
 function show(page: "search" | "home" = "search", query = "") {
   initRouter(page, { query });
-  act(() => render(<Outlet screens={{ search: SearchScreen, home: HomeScreen, "game-picker": GamePickerSheet }} />, root));
+  act(() => render(<Outlet screens={{ search: SearchScreen, home: HomeScreen, game: GamePage, "game-picker": GamePickerSheet }} />, root));
 }
 
 beforeEach(() => {
@@ -42,6 +50,7 @@ afterEach(() => {
   selectedProviderFilter.value = "all";
   homeSection.value = "inicio";
   games.value = [];
+  stageGameId.value = null;
   vi.restoreAllMocks();
 });
 
@@ -62,9 +71,7 @@ it("na busca vazia percorre os jogos visíveis sem repetir na virada nem empilha
 });
 
 it("respeita a busca, abre a ficha só ao confirmar e recupera o foco ao voltar pelo controle", () => {
-  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
-    return [this.getBoundingClientRect()] as unknown as DOMRectList;
-  });
+  mockLayout();
   show("search", "drift");
   act(() => { focusById("search:pick"); });
   expect(topScreen.peek().id).toBe("search");
@@ -112,4 +119,65 @@ it("não oferece sorteio com resultados só de aplicativos", () => {
   show("search", "Drift App");
   expect(button("sra:Drift App")).not.toBeNull();
   expect(button("search:pick")).toBeNull();
+});
+
+it("descarta o jogo removido de Favoritos na ficha e só sugere outro ao confirmar", async () => {
+  mockLayout();
+  vi.spyOn(api, "saveGame").mockImplementation(async g => g);
+  settings.value = { ...defaults, themeId: "orbita", layoutOverride: "" };
+  homeSection.value = "biblioteca";
+  games.value = [game("A", { favorite: true }), game("B", { favorite: true }), game("C")];
+  show("home");
+  click("collection:favorites");
+  click("flt:pick");
+  const chosen = title();
+  act(() => { focusById("pick:details"); dispatchAction("confirm"); });
+  await act(async () => { button("gp:fav")!.click(); });
+  act(() => dispatchAction("back"));
+  expect(games.peek().find(g => g.id === chosen)?.favorite).toBe(false);
+  expect(button("pick:details")).toBeNull();
+  expect(ensureFocus()?.dataset.focusId).toBe("pick:another");
+  act(() => dispatchAction("confirm"));
+  expect(title()).toBe(chosen === "A" ? "B" : "A");
+  expect(root.querySelector('[role="dialog"] .t-label')?.textContent).toContain("1 de 1");
+  expect(button("pick:another")).toBeNull();
+  expect(actions.playGame).not.toHaveBeenCalled();
+});
+
+it("revalida a busca após mudar o título sem incluir jogos encontrados depois do sorteio", () => {
+  show("search", "Garden");
+  click("search:pick");
+  expect(title()).toBe("Garden");
+  act(() => { games.value = [game("Garden", { title: "Novo nome" }), game("Garden 2")]; });
+  expect(button("pick:details")).toBeNull();
+  expect(button("pick:another")).toBeNull();
+  click("pick:back");
+  expect(button("sr:Garden 2")).not.toBeNull();
+});
+
+it("revalida Histórico e loja quando um reescaneamento atualiza um jogo com o mesmo ID", () => {
+  settings.value = { ...defaults, themeId: "lumen", layoutOverride: "" };
+  homeSection.value = "biblioteca";
+  games.value = [
+    game("A", { platformLastPlayedAt: 123 }),
+    game("B", { provider: "epic", playTimeMs: 234 }),
+    game("C"),
+  ];
+  show("home");
+  click("collection:played");
+  click("flt:source");
+  click("flt:pick");
+  expect(title()).toBe("A");
+  expect(button("pick:another")).toBeNull();
+  act(() => { games.value = [game("A")]; });
+  expect(button("pick:details")).toBeNull();
+  act(() => { games.value = [game("A", { provider: "epic", lastPlayedAt: 123 })]; });
+  expect(button("pick:details")).toBeNull();
+});
+
+it("trata só espaços como busca vazia sem informar zero resultados ao oferecer sorteio", () => {
+  show("search", "   ");
+  expect(button("search:pick")).not.toBeNull();
+  expect(root.textContent).not.toContain("Nada encontrado");
+  expect(root.textContent).not.toContain("0 resultados");
 });

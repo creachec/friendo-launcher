@@ -20,4 +20,34 @@ describe("Busca da biblioteca", () => {
     expect(find("planet")).toEqual(["Planet","Petit Planet"]);
     expect(find("  ... ")).toEqual([]);
   });
+
+  it("preserva os sete níveis de relevância ao digitar uma palavra", () => {
+    const ranked = [
+      game("Planet"),
+      game("Planet Explorer"),
+      game("Platinum League Ace New Era Test"), // sigla PLANET
+      game("Orbital Planet"),
+      game("Exoplanet"),
+      { ...game("Aventura"), developer: "Planet Studios" },
+      game("Plnaet"),
+    ];
+    const input = [...ranked].reverse();
+    expect(searchGames(input, "plánet")).toEqual(ranked);
+    expect(searchGames(input, "plna")).toEqual([ranked[6]]);
+    expect(input).toEqual([...ranked].reverse());
+  });
+
+  it("ordena empates pelo sortKey em pt-BR e mantém a ordem de chaves iguais", () => {
+    const last = { ...game("Planeta Azul"), sortKey: "Zulu" };
+    const first = { ...game("Planeta Verde"), sortKey: "Árvore" };
+    const second = { ...game("Planeta Vermelho"), sortKey: "Árvore" };
+    expect(searchGames([last, first, second], "plan")).toEqual([first, second, last]);
+  });
+
+  it("mantém siglas e erros de digitação como alternativas distintas", () => {
+    expect(find("cs2 steam")).toEqual(["Counter-Strike 2"]);
+    expect(find("steam coutner")).toEqual(["Counter-Strike 2"]);
+    expect(find("cs2 coutner")).toEqual([]);
+    expect(find("terstr ike")).toEqual(["Counter-Strike 2"]);
+  });
 });

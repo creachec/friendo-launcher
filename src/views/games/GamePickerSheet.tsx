@@ -1,17 +1,20 @@
+import type { ReadonlySignal } from "@preact/signals";
 import { useMemo, useState } from "preact/hooks";
 import { ArrowLeft, Dices, Gamepad2, Info } from "lucide-preact";
 import type { GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import { closeScreen, pushScreen } from "../../nav/router";
-import { libraryGames, providerDisplayName, resolveGameArtwork } from "../../state/appStore";
+import { providerDisplayName, resolveGameArtwork } from "../../state/appStore";
 import { MenuRow } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import { openGameDetails } from "./gameActions";
 
-/** Keep the current results, not the entire catalogue. Never start a game here. */
-export function openGamePicker(results: GameRecord[]) {
-  const ids = [...new Set(results.map(g => g.id))];
-  if (ids.length) pushScreen("game-picker", { ids }, { overlay: true, single: false });
+type PickerParams = { ids: string[]; results: ReadonlySignal<GameRecord[]> };
+
+/** Freeze the initial pool, but share the source's live filters with the sheet. */
+export function openGamePicker(results: PickerParams["results"]) {
+  const ids = [...new Set(results.peek().map(g => g.id))];
+  if (ids.length) pushScreen("game-picker", { ids, results }, { overlay: true, single: false });
 }
 
 /** Draw without replacement. At the turn of a round, avoid a back-to-back repeat. */
@@ -28,10 +31,11 @@ function draw(ids: string[], history: string[]): string[] {
 export function GamePickerSheet({ entry }: ScreenProps) {
   const close = () => closeScreen(entry.key);
   useHints([{ action: "back", label: "Voltar" }]);
-  // A rescan can remove a game while the sheet is open. Never open a substitute.
-  const visible = libraryGames.value;
+  // A rescan or an edit in the details page can remove a match. Never pick a substitute automatically.
+  const { ids: initialIds, results } = entry.params as PickerParams;
+  const visible = results.value;
   const library = useMemo(() => new Map(visible.map(g => [g.id, g])), [visible]);
-  const ids = useMemo(() => (entry.params.ids as string[]).filter(id => library.has(id)), [entry.params.ids, library]);
+  const ids = useMemo(() => initialIds.filter(id => library.has(id)), [initialIds, library]);
   const [history, setHistory] = useState(() => draw(ids, []));
   const game = library.get(history.at(-1) ?? "");
   const [failed, setFailed] = useState<string>();
@@ -54,7 +58,7 @@ export function GamePickerSheet({ entry }: ScreenProps) {
               <h2 class="t-title" style={{ overflowWrap: "anywhere" }}>{game.title}</h2>
               <div class="t-caption">{game.platformLabel || providerDisplayName(game.provider)}</div>
             </>
-          ) : <p class="t-body">Este jogo não está mais na biblioteca.</p>}
+          ) : <p class="t-body">Este jogo não faz mais parte da seleção.</p>}
         </div>
         {game && <MenuRow id="pick:details" label="Ver ficha" icon={Info} autoFocus onConfirm={() => openGameDetails(game)} />}
         {ids.length > (game ? 1 : 0) && (

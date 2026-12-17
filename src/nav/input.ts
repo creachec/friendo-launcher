@@ -227,6 +227,9 @@ export function installInput(opts: InputOptions): () => void {
         for (const action of Array.from(down.keys())) {
           if (!pressed.has(action)) down.delete(action);
         }
+      } else {
+        // A disconnected controller cannot report key-up; forget its presses.
+        down.clear();
       }
       raf = window.requestAnimationFrame(poll);
     };

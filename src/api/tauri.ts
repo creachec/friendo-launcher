@@ -430,6 +430,7 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "leave_netplay_room",
   "netplay_invite_code",
   "detect_tailscale",
+  "get_messages",
   "send_message",
   "set_secret",
   "search_game_artwork",

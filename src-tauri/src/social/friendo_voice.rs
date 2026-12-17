@@ -119,6 +119,7 @@ pub struct SpacebarRelationship {
 pub struct SpacebarChannel {
     #[serde(deserialize_with = "null_as_default")]
     pub id: String,
+    pub guild_id: Option<String>,
     pub name: Option<String>,
     #[serde(rename = "type", deserialize_with = "null_as_default")]
     pub kind: i32,
@@ -141,6 +142,45 @@ fn verified_dm_id(channel: SpacebarChannel, recipient: &str) -> Result<String> {
 
 fn valid_voice_id(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstDm {
+    owner_id: String,
+    friend_id: String,
+    channel_id: String,
+}
+
+// Spacebar opens the recipient's DM with CHANNEL_CREATE before MESSAGE_CREATE.
+// A message alone cannot prove this: the same friend can post in a shared room.
+fn bind_first_dm(
+    channel: &SpacebarChannel,
+    owner: &str,
+    active_user: Option<&str>,
+    friends: &mut HashMap<String, FriendEntry>,
+) -> Option<FirstDm> {
+    if active_user != Some(owner) || !valid_voice_id(owner)
+        || channel.kind != 1 || channel.guild_id.is_some() || !valid_voice_id(&channel.id)
+    {
+        return None;
+    }
+    let mut ids = channel.recipients.iter().map(|u| u.id.as_str())
+        .chain(channel.recipient_ids.iter().map(String::as_str));
+    let peer = ids.next()?;
+    if peer == owner || !valid_voice_id(peer) || ids.any(|other| other != peer) {
+        return None;
+    }
+    let friend = friends.get_mut(peer)?;
+    if friend.channel_id.is_some() {
+        return None;
+    }
+    friend.channel_id = Some(channel.id.clone());
+    Some(FirstDm {
+        owner_id: owner.to_owned(),
+        friend_id: peer.to_owned(),
+        channel_id: channel.id.clone(),
+    })
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1413,6 +1453,7 @@ impl FriendoVoiceManager {
         // panicked at startup whenever a Friendo Voice login was saved.
         tauri::async_runtime::spawn(async move {
             let mut session_id: Option<String> = None;
+            let mut gateway_owner = String::new();
             let mut resume_url: Option<String> = None;
             let seq = Arc::new(AtomicI64::new(-1));
             let mut backoff_secs = 1u64;
@@ -1690,6 +1731,7 @@ impl FriendoVoiceManager {
                                                     Some(ready.session_id.clone())
                                                 };
                                                 resume_url = ready.resume_gateway_url.clone();
+                                                gateway_owner.clone_from(&ready.user.id);
                                                 *current_user_ref.lock().unwrap() = Some(ready.user.clone());
 
                                                 // Servers and who is in each voice room.
@@ -1768,6 +1810,18 @@ impl FriendoVoiceManager {
                                             awaiting_ready = false;
                                             ever_ready = true;
                                             connected_flag.store(true, Ordering::Relaxed);
+                                        }
+                                        "CHANNEL_CREATE" => {
+                                            if let Ok(channel) = serde_json::from_value::<SpacebarChannel>(pkt.d) {
+                                                let active = current_user_ref.lock().ok()
+                                                    .and_then(|user| user.as_ref().map(|u| u.id.clone()));
+                                                let binding = friends_cache.lock().ok().and_then(|mut friends| {
+                                                    bind_first_dm(&channel, &gateway_owner, active.as_deref(), &mut friends)
+                                                });
+                                                if let (Some(handle), Some(dm)) = (app.as_ref(), binding) {
+                                                    let _ = handle.emit("social-dm", &dm);
+                                                }
+                                            }
                                         }
                                         "MESSAGE_CREATE" => {
                                             if let Ok(raw_msg) = serde_json::from_value::<SpacebarMessage>(pkt.d) {
@@ -2073,6 +2127,7 @@ impl FriendoVoiceManager {
                     return;
                 }
                 if should_invalidate_resume {
+                    gateway_owner.clear();
                     session_id = None;
                     resume_url = None;
                     seq.store(-1, Ordering::Relaxed);
@@ -2967,6 +3022,37 @@ mod tests {
             guild_icon_url("https://x.io/api/v9", "g1", Some("abc")).as_deref(),
             Some("https://x.io/icons/g1/abc.png")
         );
+    }
+
+    #[test]
+    fn only_a_private_channel_for_one_known_peer_can_bind_the_first_dm() {
+        let friend: FriendEntry = serde_json::from_value(serde_json::json!({
+            "id": "42", "username": "ana", "displayName": "Ana", "presence": "online",
+            "chirperId": "test", "pinned": false
+        })).unwrap();
+        let mut friends = HashMap::from([(friend.id.clone(), friend)]);
+        let channel: SpacebarChannel = serde_json::from_value(serde_json::json!({
+            "id": "8", "type": 1, "recipients": [{ "id": "42" }]
+        })).unwrap();
+        for invalid in [
+            SpacebarChannel { kind: 3, ..channel.clone() },
+            SpacebarChannel { guild_id: Some("9".into()), ..channel.clone() },
+            SpacebarChannel { id: String::new(), ..channel.clone() },
+            SpacebarChannel { recipient_ids: vec!["43".into()], ..channel.clone() },
+            SpacebarChannel { recipients: vec![], recipient_ids: vec!["43".into()], ..channel.clone() },
+        ] {
+            assert!(bind_first_dm(&invalid, "84", Some("84"), &mut friends).is_none());
+        }
+        assert!(bind_first_dm(&channel, "84", None, &mut friends).is_none());
+        assert!(bind_first_dm(&channel, "84", Some("85"), &mut friends).is_none());
+        assert!(friends["42"].channel_id.is_none());
+        let binding = bind_first_dm(&channel, "84", Some("84"), &mut friends).unwrap();
+        assert_eq!(serde_json::to_value(binding).unwrap(), serde_json::json!({
+            "ownerId": "84", "friendId": "42", "channelId": "8"
+        }));
+        let later = SpacebarChannel { id: "9".into(), ..channel };
+        assert!(bind_first_dm(&later, "84", Some("84"), &mut friends).is_none());
+        assert_eq!(friends["42"].channel_id.as_deref(), Some("8"));
     }
 
     #[test]

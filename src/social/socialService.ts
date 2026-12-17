@@ -58,17 +58,61 @@ export function roomMembers(channelId: string): VoiceMember[] {
 // ----------------------------------------------------------------------------
 // Messages
 // ----------------------------------------------------------------------------
+// A gateway event or a send receipt can arrive before the REST snapshot.
+// Carry only those arrivals across overlapping reads, never the whole old cache.
+const loadingChats = new Map<string, { owner: string; arrivals: DirectMessage[] }>();
+
+// Only a mounted placeholder needs a handoff buffer. Closed conversations
+// keep using the normal history fetch when the user opens them.
+const pendingDms = new Set<string>();
+export function trackPendingDm(channelId: string) {
+  if (!channelId.startsWith("dm:")) return;
+  const friendId = channelId.slice(3);
+  pendingDms.add(friendId);
+  return () => { pendingDms.delete(friendId); };
+}
+
+function bindFirstDm(ownerId: string, friendId: string, channelId: string) {
+  const list = friends.peek();
+  if (!list.some((f) => f.id === friendId && !f.channelId)) return;
+  // A live message or send receipt may arrive before the new ChatPanel starts its first read.
+  if (pendingDms.has(friendId) && !loadingChats.has(channelId)) {
+    loadingChats.set(channelId, { owner: ownerId, arrivals: [] });
+  }
+  friends.value = list.map((f) => f.id === friendId && !f.channelId ? { ...f, channelId } : f);
+}
+
 export async function loadMessages(channelId: string): Promise<DirectMessage[]> {
-  const list = await api.getMessages(channelId);
-  messagesByChannel.value = { ...messagesByChannel.value, [channelId]: list };
-  return list;
+  const owner = profile.peek().userId;
+  const previous = loadingChats.get(channelId);
+  const request = { owner, arrivals: previous?.owner === owner ? previous.arrivals : [] };
+  loadingChats.set(channelId, request);
+  const current = () => loadingChats.get(channelId) === request && profile.peek().userId === owner;
+  try {
+    const history = await api.getMessages(channelId);
+    if (!current()) return [];
+    const byId = new Map(history.map((msg) => [msg.id, msg]));
+    for (const msg of request.arrivals) {
+      if (!byId.has(msg.id)) byId.set(msg.id, msg);
+    }
+    const list = [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+    messagesByChannel.value = { ...messagesByChannel.peek(), [channelId]: list };
+    return list;
+  } catch (error) {
+    if (current()) throw error;
+    return []; // don't surface a failure for a superseded chat
+  } finally {
+    if (loadingChats.get(channelId) === request) loadingChats.delete(channelId);
+  }
 }
 
 export async function send(channelId: string, content: string, extra?: { sketch?: string; netplayCode?: string; netplayGame?: string }): Promise<void> {
   if (extra?.netplayCode && !api.isTauriRuntime()) {
     throw new Error("Envie convites pelo Friendo Launcher instalado.");
   }
+  const owner = profile.peek().userId;
   const msg = await api.sendMessage(channelId, content, extra?.sketch ?? null, extra?.netplayCode ?? null, extra?.netplayGame ?? null);
+  if (profile.peek().userId !== owner) throw new Error("A conta mudou durante o envio. Confira a conversa antes de reenviar.");
   if (extra?.netplayCode) {
     // An older backend may return an offline SQLite message, not a receipt.
     const firstDm = channelId.startsWith("dm:");
@@ -76,19 +120,19 @@ export async function send(channelId: string, content: string, extra?: { sketch?
         (!firstDm && msg.channelId !== channelId) || msg.netplayRoomCode !== extra.netplayCode) {
       throw new Error("Convite sem confirmação. Confira a conversa antes de reenviar.");
     }
-    if (firstDm) {
-      const friendId = channelId.slice(3);
-      friends.value = friends.value.map((f) => f.id === friendId ? { ...f, channelId: msg.channelId } : f);
-    }
+    if (firstDm) bindFirstDm(owner, channelId.slice(3), msg.channelId);
   }
   appendMessage(msg);
 }
 
 function appendMessage(msg: DirectMessage): void {
-  const cur = messagesByChannel.value[msg.channelId];
-  if (!cur) return; // not open: it loads fresh when opened
-  if (cur.some((m) => m.id === msg.id)) return;
-  messagesByChannel.value = { ...messagesByChannel.value, [msg.channelId]: [...cur, msg] };
+  const loading = loadingChats.get(msg.channelId);
+  const cur = messagesByChannel.peek()[msg.channelId];
+  if (!cur && !loading) return; // not open: it loads fresh when opened
+  if (loading && loading.owner !== profile.peek().userId) return;
+  if (cur?.some((m) => m.id === msg.id)) return;
+  loading?.arrivals.push(msg);
+  messagesByChannel.value = { ...messagesByChannel.peek(), [msg.channelId]: [...(cur ?? []), msg] };
 }
 
 /** Invite code inside a message: `ABCD-1234@100.64.0.7:55435`. */
@@ -270,6 +314,13 @@ export function startSocialLive(): () => void {
   if (started) return () => {};
   started = true;
   const offs: Array<Promise<() => void>> = [
+    // Only the gateway's verified private-channel event can resolve a first DM.
+    // Messages by the same author in a shared channel must never do so.
+    api.subscribeEvent<{ ownerId: string; friendId: string; channelId: string }>("social-dm", ({ ownerId, friendId, channelId }) => {
+      const me = profile.peek();
+      if (!me.connectedFriendoVoice || me.userId !== ownerId || friendId === ownerId || !channelId) return;
+      bindFirstDm(ownerId, friendId, channelId);
+    }),
     api.subscribeEvent<DirectMessage>("social-message", (m) => {
       appendMessage(m);
     }),

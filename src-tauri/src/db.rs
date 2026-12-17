@@ -577,7 +577,7 @@ impl Database {
     pub fn list_chat_messages(&self, channel_id: &str, limit: usize) -> Result<Vec<DirectMessage>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT payload_json FROM chat_messages WHERE channel_id = ?1 ORDER BY timestamp ASC LIMIT ?2",
+            "SELECT payload_json FROM chat_messages WHERE channel_id = ?1 ORDER BY timestamp DESC, rowid DESC LIMIT ?2",
         )?;
         let mut out = Vec::new();
         for row in stmt.query_map(params![channel_id, limit as i64], |r| r.get::<_, String>(0))?.flatten() {
@@ -585,6 +585,8 @@ impl Database {
                 out.push(m);
             }
         }
+        // Limit the newest rows first, then display them in the same order as the Voice API.
+        out.reverse();
         Ok(out)
     }
 }
@@ -592,6 +594,34 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_chat_keeps_recent_invites_in_chronological_order() {
+        let tmp = std::env::temp_dir().join(format!("friendo_chat_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        for (id, channel, timestamp) in [("old", "a", 1), ("next", "a", 2), ("invite", "a", 2), ("other", "b", 3)] {
+            db.save_chat_message(&DirectMessage {
+                id: id.into(),
+                channel_id: channel.into(),
+                author_id: "42".into(),
+                author_name: "Ana".into(),
+                author_avatar: None,
+                content: "Teste".into(),
+                sketch_data_url: None,
+                netplay_room_code: (id == "invite").then(|| "ABCD-1234@100.64.0.7:55435".into()),
+                netplay_game_title: None,
+                timestamp,
+                reactions: vec![],
+            })
+            .unwrap();
+        }
+        let rows = db.list_chat_messages("a", 2).unwrap();
+        assert_eq!(rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["next", "invite"]);
+        assert!(rows[1].netplay_room_code.is_some());
+        assert!(db.list_chat_messages("a", 0).unwrap().is_empty());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn sqlite_wal_game_upsert_preserves_playtime() {
