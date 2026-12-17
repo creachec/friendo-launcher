@@ -354,7 +354,7 @@ function MessageRow({ m, mine }: { m: DirectMessage; mine: boolean }) {
   );
 }
 
-export function ChatPanel(p: { channelId: string; title: string; focusComposer?: boolean }) {
+export function ChatPanel(p: { channelId: string; title: string; focusComposer?: boolean; sharedChannel?: boolean }) {
   const list = messagesByChannel.value[p.channelId];
   const [loading, setLoading] = useState(!list);
   const scroller = useRef<HTMLDivElement>(null);
@@ -401,7 +401,7 @@ export function ChatPanel(p: { channelId: string; title: string; focusComposer?:
       <div class="chat-compose" role="toolbar" aria-label="Escrever">
         <Button id="chat:write" group="chat-compose" label="Escrever" icon={Send} variant="primary" autoFocus={p.focusComposer} onConfirm={() => void write()} />
         <Button id="chat:draw" group="chat-compose" label="Desenhar" icon={PenLine} onConfirm={() => pushScreen("sketch", { channelId: p.channelId, title: p.title })} />
-        <Button id="chat:play" group="chat-compose" label="Convidar para jogar" icon={Gamepad2} onConfirm={() => pushScreen("netplay", { channelId: p.channelId, channelTitle: p.title })} />
+        <Button id="chat:play" group="chat-compose" label="Convidar para jogar" icon={Gamepad2} onConfirm={() => pushScreen("netplay", { channelId: p.channelId, channelTitle: p.title, sharedChannel: p.sharedChannel })} />
         {QUICK_REPLIES.map((q, i) => (
           <Chip
             key={q}
@@ -418,7 +418,11 @@ export function ChatPanel(p: { channelId: string; title: string; focusComposer?:
 }
 
 export function ChatScreen({ entry }: ScreenProps) {
-  const channelId = String(entry.params.channelId);
+  // A first invitation may have opened a real DM while this screen was hidden.
+  const requested = String(entry.params.channelId);
+  const channelId = requested.startsWith("dm:")
+    ? friends.value.find((f) => f.id === requested.slice(3))?.channelId || requested
+    : requested;
   const title = String(entry.params.title ?? "Conversa");
   useHints([{ action: "back", label: "Voltar" }]);
   return (
@@ -475,6 +479,9 @@ function ChannelItem(p: { c: GuildChannel; active: boolean; autoFocus?: boolean;
 
 function MemberRow({ m, here }: { m: VoiceMember; here: boolean }) {
   const speaking = speakingIds.value.has(m.userId);
+  const friend = here && m.userId !== profile.value.userId
+    ? friends.value.find((f) => f.id === m.userId)
+    : undefined;
   return (
     <Row
       id={`mem:${m.userId}`}
@@ -482,7 +489,9 @@ function MemberRow({ m, here }: { m: VoiceMember; here: boolean }) {
       thumb={<Avatar url={m.avatarUrl} name={m.name} speaking={speaking} />}
       title={m.name}
       sub={speaking ? "Falando" : m.deafened ? "Sem som" : m.muted ? "Microfone desligado" : here ? "Na sala" : ""}
-      end={m.deafened ? <HeadphoneOff strokeWidth={iconStroke()} /> : m.muted ? <MicOff strokeWidth={iconStroke()} /> : undefined}
+      end={friend ? <Gamepad2 strokeWidth={iconStroke()} /> : m.deafened ? <HeadphoneOff strokeWidth={iconStroke()} /> : m.muted ? <MicOff strokeWidth={iconStroke()} /> : undefined}
+      hint="Convidar para jogar"
+      onConfirm={friend ? () => pushScreen("netplay", { channelId: dmChannel(friend), channelTitle: friend.displayName }) : undefined}
     />
   );
 }
@@ -612,7 +621,7 @@ export function GuildScreen({ entry }: ScreenProps) {
           )}
         </nav>
         <div class="split-body" ref={bodyRef} data-focus-region="content" data-scroll-pad-y="4rem" key={current?.id ?? "none"}>
-          {current?.kind === "text" && <ChatPanel channelId={current.id} title={`#${current.name}`} />}
+          {current?.kind === "text" && <ChatPanel sharedChannel channelId={current.id} title={`#${current.name}`} />}
           {current?.kind === "voice" && <RoomPanel c={current} />}
           {channels && !current && <p class="t-body">Este servidor não tem canais que você possa ver.</p>}
         </div>

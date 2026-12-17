@@ -65,7 +65,22 @@ export async function loadMessages(channelId: string): Promise<DirectMessage[]> 
 }
 
 export async function send(channelId: string, content: string, extra?: { sketch?: string; netplayCode?: string; netplayGame?: string }): Promise<void> {
+  if (extra?.netplayCode && !api.isTauriRuntime()) {
+    throw new Error("Envie convites pelo Friendo Launcher instalado.");
+  }
   const msg = await api.sendMessage(channelId, content, extra?.sketch ?? null, extra?.netplayCode ?? null, extra?.netplayGame ?? null);
+  if (extra?.netplayCode) {
+    // An older backend may return an offline SQLite message, not a receipt.
+    const firstDm = channelId.startsWith("dm:");
+    if (!msg.id?.trim() || msg.id.startsWith("local_") || !msg.channelId || msg.channelId.startsWith("dm:") ||
+        (!firstDm && msg.channelId !== channelId) || msg.netplayRoomCode !== extra.netplayCode) {
+      throw new Error("Convite sem confirmação. Confira a conversa antes de reenviar.");
+    }
+    if (firstDm) {
+      const friendId = channelId.slice(3);
+      friends.value = friends.value.map((f) => f.id === friendId ? { ...f, channelId: msg.channelId } : f);
+    }
+  }
   appendMessage(msg);
 }
 
@@ -78,9 +93,14 @@ function appendMessage(msg: DirectMessage): void {
 
 /** Invite code inside a message: `ABCD-1234@100.64.0.7:55435`. */
 export function inviteOf(msg: DirectMessage): { code: string; host: string | null; game: string | null } | null {
-  if (!msg.netplayRoomCode) return null;
-  const [code, host] = msg.netplayRoomCode.split("@");
-  return { code, host: host ?? null, game: msg.netplayGameTitle ?? null };
+  if (!msg.netplayRoomCode || msg.id.startsWith("local_")) return null;
+  const raw = msg.netplayRoomCode;
+  const at = raw.indexOf("@");
+  return {
+    code: at < 0 ? raw : raw.slice(0, at),
+    host: at < 0 ? null : raw.slice(at + 1),
+    game: msg.netplayGameTitle ?? null,
+  };
 }
 
 // ----------------------------------------------------------------------------
