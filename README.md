@@ -6,7 +6,7 @@
 
 **Sua biblioteca inteira, do sofá. Um launcher console-grade para Windows, feito para TV e controle.**
 
-Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápida, bonita e 100% local.
+Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápida, bonita e local-first.
 
 [![Download](https://img.shields.io/github/v/release/creachec/friendo-launcher?style=for-the-badge&label=Download&color=d8304b)](https://github.com/creachec/friendo-launcher/releases/latest)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-d8304b?style=for-the-badge&logo=windows&logoColor=white)](#-instalação)
@@ -32,10 +32,10 @@ Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápi
 |---|---|
 | **O que é** | Launcher de jogos e hub de mídia em tela cheia para Windows 10/11 |
 | **Feito para** | TV e controle, com suporte total a teclado e mouse |
-| **Tecnologia** | Tauri v2 (Rust + WebView2) · Preact · WebGPU HDR · SQLite WAL |
+| **Tecnologia** | Tauri v2 (Rust + WebView2) · Preact · HDR unificado (CSS/cICP/Display P3) · SQLite WAL |
 | **Lojas e emuladores** | Descoberta automática, sem configuração manual |
 | **Visual** | 8 temas completos e 6 layouts, com sons e animações próprios |
-| **Privacidade** | 100% local, zero telemetria, zero contas obrigatórias |
+| **Privacidade** | Biblioteca local, sem telemetria e sem contas obrigatórias; busca automática de metadados ativa por padrão via proxy compartilhado |
 
 ---
 
@@ -61,7 +61,8 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Troca de A/B** opcional, no estilo Nintendo.
 - **Remapeamento de botões e atalhos com o Guide** em **Ajustes › Controle**, com troca automática de conflitos, atualização dos glifos e verificação de 10 s ao mudar Confirmar/Voltar.
 - **Área segura para TV** calibrável de 0 a 10%.
-- **Superfície WebGPU HDR 16-bit extended**, com fallback automático para SDR.
+- **HDR unificado nos 8 temas**, inclusive Cristal: PNGs de 16 bits cICP (BT.2020/PQ), Display-P3 e controle de luminância via CSS, com fallback automático para SDR.
+- **Controle desde a inicialização**: XInput nativo e foco imediato no WebView2, sem exigir clique prévio do mouse.
 
 ### 📚 Organização da biblioteca
 
@@ -71,6 +72,8 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Opções de inicialização** por jogo.
 - **Busca instantânea** tolerante a erros de digitação (botão `Y`).
 - **Armazenamento**: tamanho de instalação de cada jogo e espaço livre por unidade de disco.
+- **Metadados e artes**: integração SteamGridDB/IGDB com proxy compartilhado quando habilitado, prioridade para chaves pessoais e galeria online em **Editar mídia** (capa, fundo, logo, banner e ícone).
+- **Ficha do jogo**: nota IGDB, trailer oficial quando disponível e enriquecimento automático de metadados.
 
 ### ⏸️ Standby, HUD e Resumo da Sessão
 
@@ -78,6 +81,8 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Modo Gamer** (opcional): libera RAM e processos e pode pausar o WSL.
 - **HUD sobre o jogo** pelo botão `Guide` ou `Alt+Shift+G`: relógio, volume do jogo e do sistema, conquistas, capturas, gravação e repetição instantânea (NVIDIA App, AMD Adrenalin e Xbox Game Bar), além de pausa opcional para jogos offline.
 - **Resumo da Sessão**: uma tela com o que rolou, assim que você fecha o jogo.
+- **Capturas HDR nativas** via D3D11/DXGI, com notificação imediata e gravação em segundo plano (AVIF HDR10 ou PNG como fallback SDR).
+- **Boot e bandeja**: tela de loading desde o primeiro quadro, inicialização independente da sincronização social e música pausada ao ocultar a janela na bandeja, quando disponível.
 
 ### 🏆 Conquistas, mídia e social
 
@@ -86,7 +91,7 @@ Tudo opcional e local-first:
 | Área | O que tem |
 |---|---|
 | **Conquistas** | Steam + RetroAchievements unificados (hash `rcheevos`, modo hardcore) |
-| **Música** | Player local com letras `.lrc` sincronizadas e controle pelo SMTC do Windows |
+| **Música** | Player local com letras `.lrc` sincronizadas e controle pelo SMTC do Windows; 8 trilhas originais de menu e 115 efeitos sonoros no conjunto dos temas |
 | **Prévias** | Trilhas de prévia por jogo |
 | **Galeria** | Capturas e vídeos com miniaturas HDR e editor de recorte |
 | **Notícias** | Leitor de feeds RSS de games |
@@ -156,10 +161,10 @@ Baixe a versão mais recente na página de **[Releases](https://github.com/creac
 
 | Arquivo | Para que serve |
 |---|---|
-| `Friendo-Launcher_1.0.1_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
-| `Friendo-Launcher_1.0.1_x64-setup.zip` | O mesmo instalador, compactado |
+| `Friendo-Launcher_1.0.6_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
+| `Friendo-Launcher_1.0.6_x64-setup.zip` | O mesmo instalador, compactado |
 | `SHA256SUMS.txt` | Hashes SHA-256 para conferir os arquivos |
-| `latest.json` + `.sig` | Metadados assinados da atualização automática |
+| `latest.json` + `Friendo-Launcher_1.0.6_x64-setup.exe.sig` | Metadados assinados da atualização automática |
 
 ### Atualização automática
 
@@ -179,7 +184,7 @@ Cada release passa por duas camadas de verificação criptográfica.
 Prova que o instalador foi gerado pelo CI deste repositório, a partir do código público. Para conferir, com o [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.0.1_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.0.6_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Assinatura do updater**
@@ -189,7 +194,7 @@ Cada pacote de atualização é assinado. O launcher recusa qualquer atualizaç�
 **Conferência manual do hash**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.0.1_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.0.6_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare o resultado com a linha correspondente em `SHA256SUMS.txt`.
@@ -211,12 +216,12 @@ Isso não indica que o arquivo foi alterado. Confira a atestação ou o hash aci
 
 | | |
 |---|---|
-| **Dados** | 100% locais, em SQLite (modo WAL) |
+| **Dados** | Biblioteca e configurações armazenadas localmente, em SQLite (modo WAL) |
 | **Chaves opcionais** | Guardadas em cofre criptografado pelo Windows DPAPI |
 | **Telemetria** | Nenhuma |
 | **Contas obrigatórias** | Nenhuma |
 
-Integrações externas (conquistas, Discord, servidores sociais, metadados) só funcionam se você ativar.
+Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
 
 ---
 

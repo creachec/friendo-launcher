@@ -8,6 +8,8 @@ Este documento orienta tanto agentes de IA quanto o **CodeRabbit** (`reviews.beh
 - **Frontend:** Preact + Signals + TypeScript (`src/`), Vite e Vitest. **Não é React**: não introduzir dependências ou regras específicas de React.
 - **Interface 10-foot:** controle em primeiro lugar (foco espacial via `useFocusable`, `useScreenActions`, `useHints`), com suporte completo a teclado e mouse.
 - **Persistência e segredos:** SQLite WAL local + cofre Windows DPAPI (`src-tauri/src/vault.rs`) para tokens e chaves de API.
+- **HDR (ADR-0043):** compositor unificado Skia/DirectComposition no WebView2, com CSS/cICP, Display-P3 e WebGL2 Display-P3; referência em `src/ui/HdrSurface.tsx`.
+- **Metadados:** integração híbrida SteamGridDB/IGDB com prioridade para chaves pessoais e proxy compartilhado configurável (`workers/metadata-proxy/`).
 - **Verificação única:** `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1` (`tsc --noEmit`, Vitest, `vite build`, `cargo test`).
 
 ## Regras obrigatórias de código
@@ -17,10 +19,37 @@ Este documento orienta tanto agentes de IA quanto o **CodeRabbit** (`reviews.beh
 3. **Resiliência Windows:** ao ler arquivos externos (LevelDB/WebView2, Steam, bancos de outros apps), usar leitura compartilhada (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) e evitar `unwrap()`/`expect()` fora de testes. Scanners de jogos/ROMs devem suportar múltiplos discos (`C:`–`Z:`).
 4. **UI 10-foot, temas claros e HDR:**
    - Nunca aplicar mudanças destrutivas ou trocar tema apenas no `onFocus`; confirmar no `onConfirm`.
-   - Em temas claros (`isLight`, ex.: **Cristal**), manter contraste alto nos glifos e desativar superfície WebGPU HDR `rgba16float` (`extended`).
-   - Evitar `ctx.unconfigure()`/`ctx.configure()` por movimento de foco e evitar `filter: blur()` animado em tela cheia (causam blackout DWM/MPO no Windows 11 com HDR).
+  - Manter HDR disponível nos oito temas, inclusive **Cristal** (`isLight`), com luminância calibrada e contraste alto nos glifos; preservar fallback SDR.
+
+  - Não reintroduzir swapchains WebGPU `rgba16float` para arte ou foco.
+
+  - Preservar o compositor unificado e a identidade da âncora `img.hdr-anchor` de 1 px em PNG 16-bit cICP BT.2020/PQ durante a navegação e as trocas de tema.
+
+  - Usar tokens Display-P3 e a hierarquia CSS `dynamic-range-limit`: texto de leitura em `standard`, realces calibrados na UI e `no-limit` no visualizador de mídia.
+
+  - Evitar blur animado em tela cheia e alternâncias SDR/HDR causadas por foco ou tema.
+
+  - Separar a detecção HDR em eventos de ciclo de vida/tela da atualização síncrona das cores do tema, sem repetir IPC a cada troca de paleta.
    - Manter arte/hero de jogos restrita a telas de jogo (`Início`, `Biblioteca`, ficha do jogo e resumo), nunca atrás de `Ajustes`, `Assistente`, `Contas` ou `Mídia`.
 5. **Scripts PowerShell e UTF-8:** em `scripts/*.ps1`, checar `$LASTEXITCODE` e sempre ler/gravar arquivos com acentuação usando UTF-8 explícito.
+6. **Boot, entrada e bandeja:**
+  - Preservar BootSplash desde o primeiro quadro.
+  - Manter a hidratação local independente da rede.
+  - Permitir pular a animação por botão não direcional, exceto Guide.
+  - XInput nativo só deve emitir ações no HUD aberto ou com launcher visível em primeiro plano sem jogo em execução.
+  - Evitar duplicação com W3C.
+  - Restaurar foco pelo MoveFocus.
+  - Ocultar na bandeja apenas quando o ícone existir.
+  - Preservar pausa e retomada da música.
+
+7. **Metadados e capturas:**
+  - Manter segredos do proxy no Cloudflare Secrets.
+  - Honrar o kill-switch.
+  - Não cachear falhas transitórias.
+  - Preservar edições concorrentes do usuário na mesclagem SQLite.
+  - Preservar captura nativa DXGI/D3D11.
+  - Notificar após aquisição dos pixels.
+  - Realizar codificação assíncrona com fallback seguro.
 
 ## Processo oficial de desenvolvimento (com CodeRabbit no meio)
 
@@ -61,6 +90,7 @@ flowchart LR
    - Atualizar a versão nos 4 arquivos (`package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `src/system/autoUpdater.ts`), rodar `scripts/verify.ps1`, fazer **commit e push na `main`** antes de criar a tag (o workflow `Release Windows` faz checkout da tag e lê `package.json` desse commit).
    - Criar e enviar a tag anotada `vX.Y.Z` (`git tag -a vX.Y.Z -m "..."` e `git push origin vX.Y.Z`) e aguardar `Release Windows` + atestações Sigstore no `.exe` e `.zip`.
    - Se `TAURI_SIGNING_PRIVATE_KEY` não estiver configurado nos secrets do CI, baixar o `.exe` atestado da release, definir `TAURI_SIGNING_PRIVATE_KEY_PATH` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` via variáveis de ambiente, assinar com o arquivo posicional (`tauri signer sign --app-version X.Y.Z <caminho-do-instalador.exe>`), gerar `latest.json` com a assinatura e URL do instalador, subir `.exe.sig` + `latest.json` na release e validar a assinatura Ed25519 contra a `pubkey` embutida antes de anunciar.
+   - Revisar README.md no mesmo ciclo de release; alinhar exemplos de nomes dos instaladores e comandos de verificação à versão publicada, além de atualizar recursos e arquitetura quando houver mudanças.
 
 ## Comandos úteis do CodeRabbit nos PRs
 
