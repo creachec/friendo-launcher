@@ -35,7 +35,7 @@ Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápi
 | **Tecnologia** | Tauri v2 (Rust + WebView2) · Preact · HDR unificado (CSS/cICP/Display P3) · SQLite WAL |
 | **Lojas e emuladores** | Descoberta automática, sem configuração manual |
 | **Visual** | 8 temas completos e 6 layouts, com sons e animações próprios |
-| **Privacidade** | Biblioteca local, sem telemetria, sem contas obrigatórias |
+| **Privacidade** | Biblioteca local, sem telemetria e sem contas obrigatórias; busca automática de metadados ativa por padrão via proxy compartilhado |
 
 ---
 
@@ -221,7 +221,7 @@ Isso não indica que o arquivo foi alterado. Confira a atestação ou o hash aci
 | **Telemetria** | Nenhuma |
 | **Contas obrigatórias** | Nenhuma |
 
-Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. A busca de artes e metadados pode enviar o título do jogo, identificador Steam e plataforma ao proxy compartilhado ou aos provedores, conforme a configuração. Chaves pessoais têm prioridade; o proxy pode ser desativado. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
+Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
 
 ---
 
