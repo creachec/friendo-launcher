@@ -186,6 +186,8 @@ export function BackgroundStage(props: BackgroundStageProps) {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
+  // A canvas never gives a second context, so each start needs a new element.
+  const [epoch, setEpoch] = useState(0);
 
   // Keep latest reactive props in refs for smooth uniform interpolation without re-creating WebGL context
   const glRef = useRef<WebGL2RenderingContext | null>(null);
@@ -263,11 +265,21 @@ export function BackgroundStage(props: BackgroundStageProps) {
       // Fall back to sRGB on drivers without Display-P3 WebGL2 output.
     }
 
+    let rafId = 0;
     const prog = createProgram(gl);
     if (!prog) {
       setWebglFailed(true);
       return;
     }
+
+    // A game or a driver reset can take the GPU away: start again when it returns.
+    const lost = (e: Event) => {
+      e.preventDefault();
+      window.cancelAnimationFrame(rafId);
+    };
+    const restored = () => setEpoch((n) => n + 1);
+    canvas.addEventListener("webglcontextlost", lost);
+    canvas.addEventListener("webglcontextrestored", restored);
 
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -309,7 +321,6 @@ export function BackgroundStage(props: BackgroundStageProps) {
     resize();
     window.addEventListener("resize", resize);
 
-    let rafId = 0;
     const startTs = performance.now();
     let lastDrawTs = 0;
 
@@ -378,14 +389,18 @@ export function BackgroundStage(props: BackgroundStageProps) {
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("resize", resize);
+      canvas.removeEventListener("webglcontextlost", lost);
+      canvas.removeEventListener("webglcontextrestored", restored);
       if (gl) {
         glRef.current = null;
         gl.deleteVertexArray(vao);
         gl.deleteProgram(prog);
         canvas.width = canvas.height = 1;
+        // Without this the driver keeps the context until the garbage collector runs.
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
       }
     };
-  }, [standbyActive, performanceMode]);
+  }, [standbyActive, performanceMode, epoch]);
 
   const activeWallpaper = heroUrl || wallpaperUrl || theme.wallpaperPath || null;
 
@@ -406,6 +421,7 @@ export function BackgroundStage(props: BackgroundStageProps) {
     >
       {/* Layer 1: WebGL2 Silk Wave + Bokeh Canvas (collapses to 1x1 on Standby) */}
       <canvas
+        key={`${performanceMode}:${standbyActive}:${epoch}`}
         ref={canvasRef}
         style={{
           position: "absolute",

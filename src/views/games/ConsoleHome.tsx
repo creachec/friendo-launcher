@@ -138,7 +138,6 @@ function GameTile({ game, active }: { game: GameRecord; active: boolean }) {
 }
 
 function Xbox({ games, current, openSection }: RowProps) {
-  const more = games.find(g => g.id !== current.id && g.heroPath) ?? current;
   const shortcuts = [
     { id:"media", label:"Mídia", icon:Clapperboard, go:()=>openSection("midia") },
     { id:"voice", label:"Amigos", icon:Users, go:social },
@@ -164,8 +163,8 @@ function Xbox({ games, current, openSection }: RowProps) {
         run={() => pushScreen("settings", {section:"aparencia"})}>
         <MonitorCog /><span>Personalizar início</span>
       </Action>
-      <Action id="console-details" group="xb-cards" name="Detalhes do jogo" run={() => openGameDetails(more)}>
-        <Art game={more} slot="hero" /><small>{providerDisplayName(more.provider)}</small><span>{more.title}</span>
+      <Action id="console-details" group="xb-cards" name="Detalhes do jogo" run={() => openGameDetails(current)}>
+        <Art game={current} slot="card" /><small>{providerDisplayName(current.provider)}</small><span>{current.title}</span>
       </Action>
       <Action id="console-media" group="xb-cards" name="Capturas e vídeos" run={gallery}>
         <Art game={current} slot="hero" /><Images /><span>Capturas e vídeos</span>

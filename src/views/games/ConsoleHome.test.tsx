@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import type { GameRecord } from "../../types";
-import { games, settings } from "../../state/appStore";
+import { compactLibrary, games, settings } from "../../state/appStore";
 import { stageGameId } from "../../shell/stage";
 import { Outlet } from "../../shell/Outlet";
 import { dispatchAction } from "../../nav/dispatch";
@@ -25,6 +25,7 @@ describe("telas de console", () => {
     root.remove();
     homeSection.value = "inicio";
     settings.value = defaults;
+    compactLibrary.value = false;
     games.value=[];
     stageGameId.value=null;
   });

@@ -70,10 +70,49 @@ export const games = signal<GameRecord[]>([]);
 export const searchQuery = signal<string>("");
 export const selectedPlatformFilter = signal<string>("all");
 export const selectedProviderFilter = signal<GameProviderId | "all">("all");
-export const gameSortMode = signal<GameSortMode>("recent");
+
+/** How the user left the library: kept between runs. The store filter is not,
+ *  or the launcher could open looking like most games are gone. */
+const LIBRARY_VIEW_KEY = "fl_library_view_v1";
+const SORT_MODES: GameSortMode[] = ["recent", "title", "playtime", "achievements", "rating"];
+const savedView = loadLocalJson<{ sort?: GameSortMode; compact?: boolean } | null>(LIBRARY_VIEW_KEY, null);
+export const gameSortMode = signal<GameSortMode>(
+  savedView?.sort && SORT_MODES.includes(savedView.sort) ? savedView.sort : "recent",
+);
+export const compactLibrary = signal<boolean>(savedView?.compact === true);
+effect(() => saveLocalJson(LIBRARY_VIEW_KEY, { sort: gameSortMode.value, compact: compactLibrary.value }));
+
 export const selectedGameId = signal<string | null>(null);
 
 export const settings = signal<ShellSettings>(api.createDefaultShellSettings());
+
+/**
+ * One field of the settings. Saving any setting replaces the whole object, so
+ * a screen that reads `settings.value.x` redraws for every other field too;
+ * a slice only notifies when `x` itself changed.
+ */
+function settingsSlice<T>(read: (s: ShellSettings) => T, same: (a: T, b: T) => boolean = Object.is) {
+  let last: { value: T } | undefined;
+  return computed<T>(() => {
+    const value = read(settings.value);
+    if (!last || !same(last.value, value)) last = { value };
+    return last.value;
+  });
+}
+const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((id) => b.has(id));
+const sameRatings = (a: Record<string, number>, b: Record<string, number>) => {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((k) => a[k] === b[k]);
+};
+export const gameRatings = settingsSlice<Record<string, number>>((s) => s.gameRatings, sameRatings);
+export const playLaterIds = settingsSlice((s) => new Set(s.playLater), sameSet);
+export const completedIds = settingsSlice((s) => new Set(s.completedGames), sameSet);
+const showHiddenGames = settingsSlice((s) => s.showHiddenGames);
+const themeId = settingsSlice((s) => s.themeId);
+const themeVariant = settingsSlice((s) => s.themeVariant);
+const layoutOverride = settingsSlice((s) => s.layoutOverride);
+const visualStyle = settingsSlice((s) => s.visualStyle);
+const uiTextScale = settingsSlice((s) => s.uiTextScale);
 export const customThemes = signal<ThemePreset[]>([]);
 
 export const activeSession = signal<ActiveGameSession | null>(null);
@@ -175,8 +214,11 @@ export const allThemes = computed<ThemePreset[]>(() => [
 
 /** Theme v2 (ADR-0005): manifest + colour variant chosen in the settings. */
 export const resolvedTheme = computed<ResolvedTheme>(() =>
-  resolveTheme(settings.value.themeId, settings.value.themeVariant, customThemes.value),
+  resolveTheme(themeId.value, themeVariant.value, customThemes.value),
 );
+
+/** Home layout in use: the one chosen in the settings, else the theme's own. */
+export const homeLayout = computed<string>(() => layoutOverride.value || resolvedTheme.value.manifest.layout);
 
 /** Same colours as a legacy preset, for WebGL and screens not migrated yet. */
 export const activeTheme = computed<ThemePreset>(() => legacyPresetFor(resolvedTheme.value));
@@ -199,7 +241,7 @@ export function isAppEntry(g: GameRecord): boolean {
 
 /** Games shown in Início / Biblioteca / search (no apps; hidden ones only when asked). */
 export const libraryGames = computed<GameRecord[]>(() =>
-  games.value.filter((g) => !isAppEntry(g) && (!g.hidden || settings.value.showHiddenGames)),
+  games.value.filter((g) => !isAppEntry(g) && (!g.hidden || showHiddenGames.value)),
 );
 
 export const appEntries = computed<GameRecord[]>(() =>
@@ -210,8 +252,9 @@ export const filteredGames = computed<GameRecord[]>(() => {
   const q = searchQuery.value.trim().toLowerCase();
   const plat = selectedPlatformFilter.value;
   const prov = selectedProviderFilter.value;
-  const showHidden = settings.value.showHiddenGames;
+  const showHidden = showHiddenGames.value;
   const sort = gameSortMode.value;
+  const ratings = sort === "rating" ? gameRatings.value : {};
 
   const list = (q ? searchGames(games.value, q) : games.value).filter((g) => {
     if (isAppEntry(g)) return false;
@@ -222,7 +265,7 @@ export const filteredGames = computed<GameRecord[]>(() => {
   });
 
   return list.sort((a, b) => {
-    if (sort === "rating") return (settings.value.gameRatings[b.id] || 0) - (settings.value.gameRatings[a.id] || 0) || a.sortKey.localeCompare(b.sortKey);
+    if (sort === "rating") return (ratings[b.id] || 0) - (ratings[a.id] || 0) || a.sortKey.localeCompare(b.sortKey);
     if (sort === "title") return a.sortKey.localeCompare(b.sortKey);
     if (sort === "playtime") return playTime(b) - playTime(a) || a.sortKey.localeCompare(b.sortKey);
     if (sort === "achievements") {
@@ -262,7 +305,7 @@ export const favoriteGames = computed<GameRecord[]>(() =>
 export const availablePlatforms = computed<{ id: string; label: string; count: number }[]>(() => {
   const map = new Map<string, { label: string; count: number }>();
   for (const g of games.value) {
-    if (g.hidden && !settings.value.showHiddenGames) continue;
+    if (g.hidden && !showHiddenGames.value) continue;
     const prev = map.get(g.platformId);
     map.set(g.platformId, {
       label: g.platformLabel || g.platformId,
@@ -278,9 +321,10 @@ export const availablePlatforms = computed<{ id: string; label: string; count: n
 // Reactive DOM & Audio Sync Effect
 // ----------------------------------------------------------------------------
 effect(() => {
-  const theme = activeTheme.value;
+  applyThemePreset(activeTheme.value, visualStyle.value, uiTextScale.value);
+});
+effect(() => {
   const s = settings.value;
-  applyThemePreset(theme, s.visualStyle, s.uiTextScale);
   soundEngine.setVolumes(s.sfxVolume, s.bgmVolume);
 });
 
@@ -546,19 +590,13 @@ export async function hydrateStoreFromBackend(): Promise<void> {
     loadedGames,
     loadedThemes,
     loadedNotifs,
-    loadedEmus,
     loadedSession,
-    loadedModo,
-    loadedAch,
   ] = await Promise.all([
     api.getSettings(),
     api.listGames(),
     api.listCustomThemes(),
     api.listNotifications(),
-    api.detectEmulators(),
     api.getActiveSession(),
-    api.getModoGamerStatus(),
-    api.listAllAchievements(),
   ]);
 
   settings.value = loadedSettings;
@@ -568,10 +606,12 @@ export async function hydrateStoreFromBackend(): Promise<void> {
     selectedGameId.value = loadedGames[0].id;
   }
   notifications.value = loadedNotifs;
-  emulators.value = loadedEmus;
   activeSession.value = loadedSession;
-  modoGamer.value = loadedModo;
-  achievements.value = loadedAch;
+  // Home does not need these to open: emulator detection walks the disk, and
+  // the boot used to wait for it. Each one lands on its own when it is ready.
+  void api.detectEmulators().then((list) => (emulators.value = list)).catch(() => {});
+  void api.getModoGamerStatus().then((status) => (modoGamer.value = status)).catch(() => {});
+  void api.listAllAchievements().then((list) => (achievements.value = list)).catch(() => {});
 
   if (!loadedSettings.bootAnimationEnabled) {
     bootDone.value = true;
@@ -616,8 +656,15 @@ export function formatSessionShort(ms: number): string {
 const wideArt = signal(new Map<string,api.GameArtwork>());
 const pendingArt = new Set<string>();
 const missedArt = new Map<string,number>();
-function artKey(game: GameRecord) {
-  return JSON.stringify([game.id, game.title, game.heroPath, game.bannerPath, game.boxArtPath]);
+// Records are replaced, never edited, so the key of one record never changes.
+const artKeys = new WeakMap<GameRecord, string>();
+function artKey(game: GameRecord): string {
+  let key = artKeys.get(game);
+  if (key === undefined) {
+    key = JSON.stringify([game.id, game.title, game.heroPath, game.bannerPath, game.boxArtPath]);
+    artKeys.set(game, key);
+  }
+  return key;
 }
 export async function loadWideArt(game: GameRecord) {
   const key = artKey(game);

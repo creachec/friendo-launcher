@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { favoriteGames, recentGames, resolveGameArtwork } from "../state/appStore";
+import { FadeArt } from "./FadeArt";
 import { HdrArt, hdrStatus } from "./HdrSurface";
 import { topScreen } from "../nav/router";
 import { BackgroundStage } from "../theme/webgl/BackgroundStage";
@@ -68,7 +69,7 @@ export interface BackdropProps {
 function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropProps & { live: boolean }) {
   const mode = settings.value.wallpaperMode;
   const base = `/themes/${theme.manifest.id}.webp`;
-  const [shown, setShown] = useState<string | null>(null);
+  const [broken, setBroken] = useState<string | null>(null);
   const [rotation, setRotation] = useState<string | null>(null);
   const pool = allowGameBackdrop ? [...favoriteGames.value, ...recentGames.value] : [];
   const cycle = Array.from(new Set([base, ...pool.flatMap(g => {
@@ -84,16 +85,13 @@ function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropP
     return () => window.clearInterval(timer);
   }, [key, live, mode, heroUrl, allowGameBackdrop]);
   const next = !allowGameBackdrop || mode === "theme" ? base : rotation || heroUrl || base;
-  useEffect(() => {
-    // Wait out rapid D-pad navigation. Only one pending artwork decode.
-    const id = window.setTimeout(() => setShown(next), next === base ? 0 : 180);
-    return () => window.clearTimeout(id);
-  }, [next]);
+  const art = next === broken ? base : next;
   return (
     <div class={`wallpaper${live ? " live" : ""}`}>
       {live && settings.value.particlesEnabled && <span class="wallpaper-dust" />}
-      <img key={shown || base} src={shown || base} alt="" decoding="async" onError={() => setShown(base)} />
-      <HdrArt src={shown || base} />
+      {/* Leaving the game screens drops the game art at once instead of fading it. */}
+      <FadeArt key={String(allowGameBackdrop)} src={art} initial={base} delay={art === base ? 0 : 180} onError={() => { if (art !== base) setBroken(art); }} />
+      <HdrArt src={art} />
     </div>
   );
 }
@@ -102,6 +100,7 @@ function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropP
 export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropProps) {
   const s = settings.value;
   const [hidden, setHidden] = useState(document.hidden);
+  const [settled, setSettled] = useState(false);
   useEffect(() => {
     const changed = () => setHidden(document.hidden);
     document.addEventListener("visibilitychange", changed);
@@ -110,8 +109,14 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropP
   const kind = theme.manifest.background.kind;
   const idle = hidden || standbyActive.value || ["viewer", "stream", "idle"].includes(topScreen.value.id);
   const live = !s.reduceMotion && s.performanceMode !== "performance" && !idle;
+  useEffect(() => {
+    if (!heroUrl || idle) setSettled(false);
+  }, [heroUrl, idle]);
   if (idle) return <div class="bg-layer" aria-hidden="true" />;
   const video = kind === "video" ? theme.palette.video : undefined;
+  const hero = allowGameBackdrop && kind !== "wallpaper" && theme.manifest.background.heroArt ? heroUrl : null;
+  // The silk keeps drawing until the art really covers it, then stops costing anything.
+  const covered = kind === "silk" && Boolean(hero) && settled;
   return (
     <div class="bg-layer" aria-hidden="true">
       {kind === "wallpaper" ? (
@@ -125,7 +130,7 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropP
         )
       ) : kind === "streaks" ? (
         <Streaks />
-      ) : !live || (kind === "silk" && heroUrl) ? null : (
+      ) : !live || covered ? null : (
         <BackgroundStage
           theme={legacyPresetFor(theme)}
           heroUrl={null}
@@ -138,10 +143,12 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropP
           dimHero={false}
         />
       )}
-      {allowGameBackdrop && kind !== "wallpaper" && theme.manifest.background.heroArt && heroUrl && (
+      {hero && (
         <>
-          <div class="bg-hero" key={heroUrl} style={{ backgroundImage: `url("${heroUrl}")` }} />
-          <HdrArt src={heroUrl} />
+          <div class="bg-hero">
+            <FadeArt src={hero} onSettled={() => setSettled(true)} onError={() => setSettled(false)} />
+          </div>
+          <HdrArt src={hero} />
           <div class="bg-hero-scrim" />
         </>
       )}
