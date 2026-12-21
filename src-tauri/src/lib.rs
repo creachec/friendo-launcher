@@ -1894,6 +1894,24 @@ async fn fetch_rss_articles(state: State<'_, AppState>) -> Result<Vec<RssArticle
 // 6. Friendo Play Netplay
 // ============================================================================
 
+fn resolve_netplay_emulator_id(db: &Database, game: &GameRecord) -> Option<String> {
+    if let Some(id) = game.emulator_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(id.to_string());
+    }
+    if game.provider != GameProviderId::Emulator {
+        return None;
+    }
+    let (emulators, refreshed) = providers::emulators::usable_emulators(
+        db.get_kv::<Vec<EmulatorProfile>>("detected_emulators").ok().flatten(),
+    );
+    if refreshed {
+        let _ = db.set_kv("detected_emulators", &emulators);
+    }
+    providers::emulators::pick_best_emulator(&game.platform_id, &emulators)
+        .filter(|e| providers::emulators::is_usable_emulator(e))
+        .map(|e| e.id.clone())
+}
+
 #[tauri::command]
 async fn create_netplay_room(
     state: State<'_, AppState>,
@@ -1905,7 +1923,12 @@ async fn create_netplay_room(
         .get_game(&game_id)
         .map_err(err_str)?
         .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
-    let emu_id = game.emulator_id.clone().ok_or("Jogar online só funciona com jogos de emulador")?;
+    let db_for_emu = state.db.clone();
+    let game_for_emu = game.clone();
+    let emu_id = tokio::task::spawn_blocking(move || resolve_netplay_emulator_id(&db_for_emu, &game_for_emu))
+        .await
+        .map_err(err_str)?
+        .ok_or("Jogar online só funciona com jogos de emulador")?;
     let room = netplay::create_room(
         &settings.profile_display_name,
         &game_id,
@@ -1942,12 +1965,18 @@ async fn join_netplay_room(
         (true, Some(ip)) => ip,
         _ => return Err("Conecte o Tailscale neste PC para entrar na sala.".into()),
     };
+    let db_for_emu = state.db.clone();
+    let game_for_emu = game.clone();
+    let resolved_emu_id = tokio::task::spawn_blocking(move || resolve_netplay_emulator_id(&db_for_emu, &game_for_emu))
+        .await
+        .map_err(err_str)?
+        .unwrap_or_default();
     let room = NetplayRoom {
         room_code: code,
         host_name: "Host".into(),
         game_id: game_id.clone(),
         game_title: game.title.clone(),
-        emulator_id: game.emulator_id.clone().unwrap_or_default(),
+        emulator_id: resolved_emu_id,
         emulator_version: "auto".into(),
         rom_hash: game.rom_hash_ra.clone(),
         transport: "tailscale".into(),

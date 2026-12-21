@@ -130,8 +130,8 @@ function appendMessage(msg: DirectMessage): void {
   const cur = messagesByChannel.peek()[msg.channelId];
   if (!cur && !loading) return; // not open: it loads fresh when opened
   if (loading && loading.owner !== profile.peek().userId) return;
-  if (cur?.some((m) => m.id === msg.id)) return;
   loading?.arrivals.push(msg);
+  if (cur?.some((m) => m.id === msg.id)) return;
   messagesByChannel.value = { ...messagesByChannel.peek(), [msg.channelId]: [...(cur ?? []), msg] };
 }
 

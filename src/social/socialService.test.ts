@@ -111,3 +111,12 @@ it("não repõe mensagens da conta anterior em uma conversa após troca de perfi
   await first.result;
   expect(messagesByChannel.peek()).toEqual({});
 });
+
+it("preserva convite já presente no cache quando chega eco ao vivo durante recarga com snapshot defasado", async () => {
+  messagesByChannel.value = { "8": [older, invite] };
+  const reload = pendingHistory();
+  await emit("social-message", invite);
+  reload.finish([older]);
+  await reload.result;
+  expect(messagesByChannel.peek()["8"]).toEqual([older, invite]);
+});

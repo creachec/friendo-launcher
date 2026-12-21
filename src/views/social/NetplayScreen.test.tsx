@@ -235,3 +235,30 @@ it("o controle dá prioridade à chamada e cancelar não distribui convites", as
   expect(topScreen.peek().id).toBe("netplay");
   expect(api.sendMessage).not.toHaveBeenCalled();
 });
+
+it("permite sair da sala mesmo quando a verificação do Tailscale falha", async () => {
+  netplayRoom.value = room;
+  vi.mocked(api.detectTailscale).mockRejectedValueOnce(new Error("Tailscale fora"));
+  const leave = vi.spyOn(api, "leaveNetplayRoom").mockResolvedValue();
+  await show();
+  expect(button("np:leave")?.hasAttribute("data-disabled")).toBe(false);
+  await click("np:leave");
+  expect(leave).toHaveBeenCalledTimes(1);
+  expect(netplayRoom.peek()).toBeNull();
+});
+
+it("não deixa sondagem antiga de outra instância apagar uma sala recém-criada", async () => {
+  let resolveOldProbe!: (status: api.TailscaleStatus) => void;
+  vi.mocked(api.detectTailscale)
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveOldProbe = resolve; }))
+    .mockResolvedValue(connection);
+  vi.mocked(api.getNetplayRoom).mockResolvedValue(null);
+  await show();
+  await act(async () => { render(null, root); });
+  await show();
+  await click("np:g:1");
+  expect(netplayRoom.peek()).toEqual(room);
+  await act(async () => { resolveOldProbe(connection); });
+  await settle();
+  expect(netplayRoom.peek()).toEqual(room);
+});

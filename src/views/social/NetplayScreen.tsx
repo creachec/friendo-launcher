@@ -26,6 +26,7 @@ interface InviteTarget {
 }
 
 const PAGE_SIZE = 40;
+let netplayRoomEpoch = 0;
 
 /** A title is a hint, not a ROM identifier. Keep other versions accessible. */
 function GamePicker(p: {
@@ -102,10 +103,11 @@ export function NetplayScreen({ entry }: ScreenProps) {
   const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const mounted = useRef(true);
   const [pasted, setPasted] = useState<PlayInvite | null>(null);
   const [visibleCode, setVisibleCode] = useState<string | null>(null);
   const room = netplayRoom.value;
-  const emuGames = useMemo(() => libraryGames.value.filter((g) => g.provider === "emulator" && g.emulatorId?.trim()), [libraryGames.value]);
+  const emuGames = useMemo(() => libraryGames.value.filter((g) => g.provider === "emulator"), [libraryGames.value]);
   const invite = params.invite ? parsePlayInvite(params.invite) : pasted;
   const tsOk = Boolean(ts?.connected && ts.selfIp);
   const ready = checked && tsOk && !busy;
@@ -133,14 +135,21 @@ export function NetplayScreen({ entry }: ScreenProps) {
   };
 
   const refresh = () => run("Não foi possível verificar a conexão", async () => {
+    const epoch = ++netplayRoomEpoch;
     setChecked(false);
     setTs(null);
     const [status, current] = await Promise.all([api.detectTailscale(), api.getNetplayRoom()]);
-    netplayRoom.value = current;
-    setTs(status);
-    setChecked(true);
+    if (epoch === netplayRoomEpoch) netplayRoom.value = current;
+    if (mounted.current) {
+      setTs(status);
+      setChecked(true);
+    }
   });
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    mounted.current = true;
+    void refresh();
+    return () => { mounted.current = false; };
+  }, []);
 
   const shareCode = async (expected: NetplayRoom) => {
     const [raw, status] = await Promise.all([api.netplayInviteCode(), api.detectTailscale()]);
@@ -216,12 +225,15 @@ export function NetplayScreen({ entry }: ScreenProps) {
 
   const create = (g: GameRecord) => run("Não foi possível abrir a sala", async () => {
     const created = await api.createNetplayRoom(g.id);
+    netplayRoomEpoch++;
     netplayRoom.value = created;
     if (target && topScreen.peek().key === entry.key) confirmInvite(created, target);
   });
 
   const join = (code: PlayInvite, g: GameRecord) => run("Não foi possível entrar na sala", async () => {
-    netplayRoom.value = await api.joinNetplayRoom(code.full, g.id);
+    const joined = await api.joinNetplayRoom(code.full, g.id);
+    netplayRoomEpoch++;
+    netplayRoom.value = joined;
     setPasted(null);
   });
 
@@ -275,9 +287,10 @@ export function NetplayScreen({ entry }: ScreenProps) {
               </>
             )}
             <Button
-              id="np:leave" group="np-room" label="Sair da sala" icon={DoorOpen} disabled={busy || !checked}
+              id="np:leave" group="np-room" label="Sair da sala" icon={DoorOpen} disabled={busy}
               onConfirm={() => void run("Não foi possível sair da sala", async () => {
                 await api.leaveNetplayRoom();
+                netplayRoomEpoch++;
                 netplayRoom.value = null;
                 setVisibleCode(null);
               })}

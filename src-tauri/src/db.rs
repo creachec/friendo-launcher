@@ -565,10 +565,16 @@ impl Database {
     }
 
     pub fn save_chat_message(&self, msg: &DirectMessage) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let json = serde_json::to_string(msg)?;
+        // Preserve original rowid on updates so re-saving a message never reorders same-timestamp ties.
         conn.execute(
-            "INSERT OR REPLACE INTO chat_messages (id, channel_id, timestamp, payload_json) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO chat_messages (id, channel_id, timestamp, payload_json)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+               channel_id = excluded.channel_id,
+               timestamp = excluded.timestamp,
+               payload_json = excluded.payload_json",
             params![msg.id, msg.channel_id, msg.timestamp, json],
         )?;
         Ok(())
@@ -618,6 +624,10 @@ mod tests {
         let rows = db.list_chat_messages("a", 2).unwrap();
         assert_eq!(rows.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["next", "invite"]);
         assert!(rows[1].netplay_room_code.is_some());
+        // Re-saving an earlier same-timestamp message must keep the later message newest.
+        db.save_chat_message(&rows[0]).unwrap();
+        let latest = db.list_chat_messages("a", 1).unwrap();
+        assert_eq!(latest.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["invite"]);
         assert!(db.list_chat_messages("a", 0).unwrap().is_empty());
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp);
