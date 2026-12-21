@@ -110,6 +110,7 @@ Usados apenas quando o usuário ativa a integração correspondente.
 | Xbox DisplayCatalog | Metadados de jogos da Microsoft Store e Game Pass |
 | [Wikipedia](https://www.wikipedia.org) | Resumos editoriais dos jogos e artes públicas de fallback |
 | [Speedrun.com](https://www.speedrun.com) | Recordes mundiais de speedrun por jogo |
+| [LiveKit](https://livekit.io) e [Pion](https://pion.ly) | Transmissão do jogo (`friendo-stream.exe`; licenças em `friendo-stream-licenses.txt`) |
 | [Tailscale](https://tailscale.com) | Rede privada para o lobby de Netplay |
 | [FFmpeg](https://ffmpeg.org) | Processamento de vídeo e miniaturas |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Prévias musicais por jogo |
