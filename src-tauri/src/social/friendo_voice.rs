@@ -1052,6 +1052,7 @@ impl FriendoVoiceManager {
                             });
                             if let Some(code) = netplay_room_code.filter(|s| !s.is_empty()) {
                                 let game = netplay_game_title.unwrap_or("Friendo Play");
+                                body["allowed_mentions"] = serde_json::json!({ "parse": [] });
                                 body["embeds"] = serde_json::json!([{
                                     "title": format!("Convite Friendo Play — {game}"),
                                     "description": format!("Código da sala: **{code}**"),
@@ -1081,7 +1082,11 @@ impl FriendoVoiceManager {
             .file_name(filename)
             .mime_str("image/png")
             .context("mime inválido")?;
-        let payload = serde_json::json!({ "content": content }).to_string();
+        let mut payload_val = serde_json::json!({ "content": content });
+        if netplay_room_code.filter(|s| !s.is_empty()).is_some() {
+            payload_val["allowed_mentions"] = serde_json::json!({ "parse": [] });
+        }
+        let payload = payload_val.to_string();
         let form = reqwest::multipart::Form::new()
             .text("payload_json", payload)
             .part("files[0]", part);
