@@ -136,6 +136,29 @@ export interface SessionRecap {
   resumeMusicTimestampSec?: number | null;
 }
 
+export interface LocalSessionCursor {
+  endedAt: number;
+  sessionId: string;
+}
+
+export interface LocalSessionSummary extends LocalSessionCursor {
+  gameId: string;
+  gameTitle: string;
+  platformLabel: string;
+  startedAt: number;
+  durationMs: number;
+  trophyCount: number;
+  captureCount: number;
+}
+
+export interface LocalSessionPage {
+  sessions: LocalSessionSummary[];
+  nextCursor: LocalSessionCursor | null;
+  sessionCount: number;
+  durationMs: number;
+  gameCount: number;
+}
+
 export interface AchievementRecord {
   id: string;
   gameId: string;

@@ -51,6 +51,7 @@ import { EditMediaScreen } from "../views/games/EditMediaScreen";
 import { GamePage } from "../views/games/GamePage";
 import { ImageViewer } from "../views/games/ImageViewer";
 import { RecapScreen } from "../views/games/RecapScreen";
+import { SessionHistoryScreen } from "../views/games/SessionHistoryScreen";
 import { SearchScreen } from "../views/games/SearchScreen";
 import { KeyboardScreen } from "../views/system/KeyboardScreen";
 import { OnboardingScreen } from "../views/system/OnboardingScreen";
@@ -85,6 +86,7 @@ const SCREENS: ScreenRegistry = {
   search: SearchScreen,
   viewer: ImageViewer,
   recap: RecapScreen,
+  "session-history": SessionHistoryScreen,
   keyboard: KeyboardScreen,
   settings: SettingsScreen,
   onboarding: OnboardingScreen,
