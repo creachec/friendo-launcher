@@ -89,7 +89,8 @@ function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropP
   return (
     <div class={`wallpaper${live ? " live" : ""}`}>
       {live && settings.value.particlesEnabled && <span class="wallpaper-dust" />}
-      <FadeArt src={art} initial={base} delay={art === base ? 0 : 180} onError={() => { if (art !== base) setBroken(art); }} />
+      {/* Leaving the game screens drops the game art at once instead of fading it. */}
+      <FadeArt key={String(allowGameBackdrop)} src={art} initial={base} delay={art === base ? 0 : 180} onError={() => { if (art !== base) setBroken(art); }} />
       <HdrArt src={art} />
     </div>
   );

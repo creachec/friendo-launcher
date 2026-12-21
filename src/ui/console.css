@@ -102,6 +102,7 @@
 .wallpaper { overflow:hidden; isolation:isolate; background:var(--bg-deep); }
 .wallpaper > :is(img,canvas) { object-fit:cover; object-position:center 19%; }
 .wallpaper.live > :is(img,canvas) { animation:art-in 520ms var(--ease-out) both, drift 24s ease-in-out infinite alternate; }
+.wallpaper.live > img:not(.art-in) { animation:drift 24s ease-in-out infinite alternate; }
 @keyframes drift { from {transform:scale(1.002)} to {transform:scale(1.06) translate(-1%,.6%)} }
 .wallpaper::after { content:""; background:linear-gradient(0deg,#020808aa, #02080855 40%, #02080810 65%, #040e1ac9); }
 html[data-theme="lumen"] .wallpaper::after { background:linear-gradient(0deg,#030711e0,transparent 55%,#040816cf),linear-gradient(90deg,#050c20d1,#050c205e 34%,transparent 67%); }

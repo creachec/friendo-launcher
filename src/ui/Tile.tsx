@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
-import { useComputed } from "@preact/signals";
-import { useState } from "preact/hooks";
+import { computed } from "@preact/signals";
+import { useMemo, useState } from "preact/hooks";
 import { Bookmark, BadgeCheck, Star, Trophy } from "lucide-preact";
 import type { GameRecord } from "../types";
 import { useFocusable } from "../nav/focus";
@@ -52,11 +52,17 @@ export function Tile(p: TileProps) {
   const [failed, setFailed] = useState<string>();
   const g = p.game;
   // Computed per tile: a change elsewhere in the library redraws only the tile it touches.
-  const art = useComputed(() =>
-    resolveGameArtwork(g, resolvedTheme.value.manifest.tiles === "landscape" ? "banner" : "card")).value;
-  const rating = useComputed(() => gameRatings.value[g.id]).value;
-  const later = useComputed(() => playLaterIds.value.has(g.id)).value;
-  const done = useComputed(() => completedIds.value.has(g.id)).value;
+  // Rebuilt with the game record, which is a plain object: signals cannot see it change.
+  const view = useMemo(() => ({
+    art: computed(() => resolveGameArtwork(g, resolvedTheme.value.manifest.tiles === "landscape" ? "banner" : "card")),
+    rating: computed(() => gameRatings.value[g.id]),
+    later: computed(() => playLaterIds.value.has(g.id)),
+    done: computed(() => completedIds.value.has(g.id)),
+  }), [g]);
+  const art = view.art.value;
+  const rating = view.rating.value;
+  const later = view.later.value;
+  const done = view.done.value;
   const ach = achievements(g);
   const mastered = ach !== null && ach.total > 0 && ach.earned >= ach.total;
 

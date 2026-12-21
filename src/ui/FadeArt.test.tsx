@@ -64,6 +64,16 @@ describe("FadeArt: o fundo muda sem piscar", () => {
     expect(onSettled).toHaveBeenCalledExactlyOnceWith("/a.jpg");
   });
 
+  it("deixa opaca a imagem que ainda surgia quando chega a seguinte", async () => {
+    for (const src of ["/a.jpg", "/b.jpg"]) {
+      show(src);
+      act(() => { vi.advanceTimersByTime(100); });
+      await settle(src);
+    }
+    const images = [...root.querySelectorAll("img")];
+    expect(images.map((i) => [i.getAttribute("src"), i.className])).toEqual([["/a.jpg", ""], ["/b.jpg", "art-in"]]);
+  });
+
   it("numa navegação rápida só decodifica o jogo em que o usuário parou", () => {
     for (const src of ["/1.jpg", "/2.jpg", "/3.jpg"]) {
       show(src);

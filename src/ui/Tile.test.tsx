@@ -44,6 +44,15 @@ describe("capas", () => {
     expect(root.querySelectorAll(".tile-badge")).toHaveLength(1);
   });
 
+  it("mostra a capa nova quando o registro do jogo é trocado", () => {
+    const show = (boxArtPath: string) =>
+      act(() => render(<Tile id="a" game={game("a", { boxArtPath })} onConfirm={() => {}} />, root));
+    show("https://x.test/velha.jpg");
+    expect(root.querySelector("img")?.getAttribute("src")).toContain("velha");
+    show("https://x.test/nova.jpg");
+    expect(root.querySelector("img")?.getAttribute("src")).toContain("nova");
+  });
+
   it("não recalcula o tema nem a lista quando outro ajuste é salvo", () => {
     games.value = [game("a"), game("b")];
     const theme = resolvedTheme.value;

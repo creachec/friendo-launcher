@@ -79,5 +79,7 @@ export function FadeArt({ src, delay = 160, initial, onError, onSettled }: FadeA
     return () => window.clearTimeout(settle);
   }, [top?.id]);
 
-  return <>{layers.map((l) => <img key={l.id} class="art-in" src={l.src} alt="" decoding="sync" draggable={false} />)}</>;
+  // Only the newest picture is ever translucent: one caught mid-fade by the
+  // next becomes solid, or the background would show through both.
+  return <>{layers.map((l) => <img key={l.id} class={l === top ? "art-in" : undefined} src={l.src} alt="" decoding="sync" draggable={false} />)}</>;
 }
