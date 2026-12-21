@@ -42,6 +42,7 @@ import { pushToast, type ToastKind } from "../ui/toast";
 import { BootSplash } from "../views/BootSplash";
 import { Organizer } from "../views/games/Organizer";
 import { GameOptionsSheet } from "../views/games/GameOptionsSheet";
+import { GamePickerSheet } from "../views/games/GamePickerSheet";
 import { HomeScreen, homeSection } from "../views/games/HomeScreen";
 import { StandbyScreen } from "../views/games/StandbyScreen";
 import { AchievementsScreen } from "../views/games/Achievements";
@@ -75,6 +76,7 @@ const SCREENS: ScreenRegistry = {
   idle: IdleClock,
   standby: StandbyScreen,
   "game-options": GameOptionsSheet,
+  "game-picker": GamePickerSheet,
   organizer: Organizer,
   game: GamePage,
   "edit-media": EditMediaScreen,

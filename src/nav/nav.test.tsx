@@ -23,7 +23,7 @@ import {
 } from "./router";
 import { dispatchAction, ScreenKeyContext, useGlobalActions, useScreenActions } from "./dispatch";
 import { installInput, type RustGamepadEvent } from "./input";
-import { ensureFocus, focusById, focusedId, moveFocus, recoverFocus } from "./focus";
+import { adjustFocused, ensureFocus, focusById, focusedId, moveFocus, recoverFocus, useFocusable } from "./focus";
 import { SplitPage } from "../ui/Page";
 import { useState } from "preact/hooks";
 
@@ -236,6 +236,34 @@ describe("dispatch: only the top screen gets the controller", () => {
 });
 
 describe("input: exactly one gamepad source", () => {
+  it("does not carry pressed buttons across gamepad disconnection", () => {
+    const gamepads = Object.getOwnPropertyDescriptor(navigator, "getGamepads");
+    const buttons = [{ pressed: true, value: 1 }];
+    const pad = { id: "Wireless Controller", index: 0, connected: true, axes: [0, 0], buttons };
+    let connected = true;
+    Object.defineProperty(navigator, "getGamepads", { value: () => [connected ? pad : null], configurable: true });
+    let frame: FrameRequestCallback;
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { frame = cb; return 1; });
+    const actions: Action[] = [];
+    const teardown = installInput({ isTauri: false, onAction: action => actions.push(action), swapConfirmBack: () => false });
+    try {
+      frame!(10);
+      expect(actions).toEqual(["confirm"]);
+      connected = false;
+      frame!(20);
+      // The controller reconnects and A is pressed before the first poll.
+      connected = true;
+      frame!(30);
+      frame!(40);
+      expect(actions).toEqual(["confirm", "confirm"]);
+    } finally {
+      teardown();
+      raf.mockRestore();
+      if (gamepads) Object.defineProperty(navigator, "getGamepads", gamepads);
+      else Reflect.deleteProperty(navigator, "getGamepads");
+    }
+  });
+
   it("in Tauri reads the pad through the WebView while the window has focus, and Rust's copy only when it does not", async () => {
     // The Rust reader (gilrs on Windows.Gaming.Input) gets nothing while the
     // WebView2 window has focus: that window belongs to another process. So the
@@ -460,6 +488,44 @@ describe("input: exactly one gamepad source", () => {
     button.remove();
     field.remove();
     teardown();
+  });
+});
+
+describe("disabled controls", () => {
+  it("stops changing a control as soon as it is disabled, even before focus recovery", () => {
+    initRouter("home");
+    const key = topScreen.value.key;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const rects = vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
+      return [this.getBoundingClientRect()] as unknown as DOMRectList;
+    });
+    const adjust = vi.fn(() => true);
+    const options = vi.fn();
+    function TestControl({ disabled }: { disabled: boolean }) {
+      const { ref, props } = useFocusable<HTMLButtonElement>({ id: "slider", disabled, onAdjust: adjust, onOptions: options });
+      return <button ref={ref} {...props}>Volume</button>;
+    }
+    const show = (disabled: boolean) => act(() => render(<section data-screen-key={key}><TestControl disabled={disabled} /></section>, host));
+    const contextClick = (element: Element | null) => element?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    try {
+      show(false);
+      expect(focusById("slider")).toBe(true);
+      expect(adjustFocused("right")).toBe(true);
+      contextClick(host.querySelector("button"));
+      expect(adjust).toHaveBeenCalledExactlyOnceWith(1);
+      expect(options).toHaveBeenCalledTimes(1);
+      show(true);
+      expect(focusedId.value).toBe("slider");
+      expect(adjustFocused("left")).toBe(false);
+      contextClick(host.querySelector("button"));
+      expect(adjust).toHaveBeenCalledTimes(1);
+      expect(options).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => render(null, host));
+      host.remove();
+      rects.mockRestore();
+    }
   });
 });
 

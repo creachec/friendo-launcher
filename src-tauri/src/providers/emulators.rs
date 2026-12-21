@@ -1212,7 +1212,7 @@ fn build_rom_game_record(
     rec
 }
 
-fn pick_best_emulator<'a>(
+pub(crate) fn pick_best_emulator<'a>(
     platform_id: &str,
     emulators: &'a [EmulatorProfile],
 ) -> Option<&'a EmulatorProfile> {

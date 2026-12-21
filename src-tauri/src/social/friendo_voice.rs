@@ -119,6 +119,7 @@ pub struct SpacebarRelationship {
 pub struct SpacebarChannel {
     #[serde(deserialize_with = "null_as_default")]
     pub id: String,
+    pub guild_id: Option<String>,
     pub name: Option<String>,
     #[serde(rename = "type", deserialize_with = "null_as_default")]
     pub kind: i32,
@@ -126,6 +127,60 @@ pub struct SpacebarChannel {
     pub recipients: Vec<SpacebarUser>,
     #[serde(deserialize_with = "vec_lossy")]
     pub recipient_ids: Vec<String>,
+}
+
+// A local "dm:<user>" placeholder is not a Spacebar channel. Never publish a
+// private room address into an unverified channel returned by the DM endpoint.
+fn verified_dm_id(channel: SpacebarChannel, recipient: &str) -> Result<String> {
+    let matches = channel.recipients.iter().any(|u| u.id == recipient)
+        || channel.recipient_ids.iter().any(|id| id == recipient);
+    if channel.kind != 1 || !matches || !valid_voice_id(&channel.id) {
+        bail!("O Friendo Voice não confirmou a conversa privada com este amigo.");
+    }
+    Ok(channel.id)
+}
+
+fn valid_voice_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstDm {
+    owner_id: String,
+    friend_id: String,
+    channel_id: String,
+}
+
+// Spacebar opens the recipient's DM with CHANNEL_CREATE before MESSAGE_CREATE.
+// A message alone cannot prove this: the same friend can post in a shared room.
+fn bind_first_dm(
+    channel: &SpacebarChannel,
+    owner: &str,
+    active_user: Option<&str>,
+    friends: &mut HashMap<String, FriendEntry>,
+) -> Option<FirstDm> {
+    if active_user != Some(owner) || !valid_voice_id(owner)
+        || channel.kind != 1 || channel.guild_id.is_some() || !valid_voice_id(&channel.id)
+    {
+        return None;
+    }
+    let mut ids = channel.recipients.iter().map(|u| u.id.as_str())
+        .chain(channel.recipient_ids.iter().map(String::as_str));
+    let peer = ids.next()?;
+    if peer == owner || !valid_voice_id(peer) || ids.any(|other| other != peer) {
+        return None;
+    }
+    let friend = friends.get_mut(peer)?;
+    if friend.channel_id.is_some() {
+        return None;
+    }
+    friend.channel_id = Some(channel.id.clone());
+    Some(FirstDm {
+        owner_id: owner.to_owned(),
+        friend_id: peer.to_owned(),
+        channel_id: channel.id.clone(),
+    })
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -749,7 +804,7 @@ impl FriendoVoiceManager {
     /// Sends a message to a Spacebar DM/channel with optional Pictoverse PNG sketch
     /// (attempting Spacebar `/attachments` slot PUT first, then multipart fallback)
     /// and optional Netplay room invite metadata. Falls back to local SQLite persistence
-    /// when offline so chat & Pictoverse still work cleanly.
+    /// when offline for chat and Pictoverse only. Invitations require a server receipt.
     pub async fn send_message(
         &self,
         db: &Database,
@@ -758,7 +813,11 @@ impl FriendoVoiceManager {
         opts: &SendMessageOptions,
     ) -> Result<DirectMessage> {
         let mut final_content = opts.content.trim().to_string();
-        if let Some(code) = opts.netplay_room_code.as_deref().filter(|s| !s.trim().is_empty()) {
+        let invite = opts.netplay_room_code.as_deref().map(str::trim);
+        if let Some(code) = invite {
+            if code.is_empty() {
+                bail!("O código do convite está vazio.");
+            }
             let game_title = opts
                 .netplay_game_title
                 .as_deref()
@@ -774,10 +833,29 @@ impl FriendoVoiceManager {
 
         let now_ms = chrono::Utc::now().timestamp_millis();
         let token_opt = self.load_token(vault);
+        let sender_user_id = self
+            .current_user
+            .lock()
+            .ok()
+            .and_then(|u| u.as_ref().map(|x| x.id.clone()));
 
         if let Some(token) = token_opt {
             let base = normalize_api_base(&settings.friendo_voice_api_url);
             if !base.is_empty() {
+                let mut channel_id = opts.channel_id.clone();
+                if invite.is_some() {
+                    if let Some(recipient) = opts.channel_id.strip_prefix("dm:") {
+                        if !valid_voice_id(recipient) {
+                            bail!("Destinatário do convite inválido.");
+                        }
+                        // Do not create DMs while browsing or focusing a friend.
+                        let dm = self.open_dm_channel(&base, &token, recipient).await
+                            .context("Não foi possível abrir a conversa no Friendo Voice.")?;
+                        channel_id = verified_dm_id(dm, recipient)?;
+                    } else if !valid_voice_id(&channel_id) {
+                        bail!("Canal do convite inválido.");
+                    }
+                }
                 let sent_res = if let Some(data_url) = opts
                     .sketch_data_url
                     .as_deref()
@@ -787,7 +865,7 @@ impl FriendoVoiceManager {
                     self.send_message_with_sketch(
                         &base,
                         &token,
-                        &opts.channel_id,
+                        &channel_id,
                         &final_content,
                         png_bytes,
                         opts.netplay_room_code.as_deref(),
@@ -798,7 +876,7 @@ impl FriendoVoiceManager {
                     self.send_text_message(
                         &base,
                         &token,
-                        &opts.channel_id,
+                        &channel_id,
                         &final_content,
                         opts.netplay_room_code.as_deref(),
                         opts.netplay_game_title.as_deref(),
@@ -807,13 +885,43 @@ impl FriendoVoiceManager {
                 };
 
                 if let Ok(mut dm) = sent_res {
+                    if let Some(code) = invite {
+                        if dm.id.trim().is_empty()
+                            || dm.channel_id != channel_id
+                            || !dm.netplay_room_code.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(code))
+                        {
+                            bail!("Convite sem confirmação. Confira a conversa antes de reenviar.");
+                        }
+                        if let Some(recipient) = opts.channel_id.strip_prefix("dm:") {
+                            let active_user_id = self
+                                .current_user
+                                .lock()
+                                .ok()
+                                .and_then(|u| u.as_ref().map(|x| x.id.clone()));
+                            // Never write the resolved DM channel into another account's cache after an account switch.
+                            if sender_user_id.is_some() && active_user_id == sender_user_id {
+                                if let Ok(mut friends) = self.friends_cache.lock() {
+                                    if let Some(friend) = friends.get_mut(recipient) {
+                                        friend.channel_id = Some(channel_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if dm.sketch_data_url.is_none() {
                         dm.sketch_data_url = opts.sketch_data_url.clone();
                     }
                     let _ = db.save_chat_message(&dm);
                     return Ok(dm);
                 }
+                if invite.is_some() {
+                    bail!("Convite sem confirmação. Confira a conversa antes de reenviar.");
+                }
             }
+        }
+
+        if invite.is_some() {
+            bail!("Entre no Friendo Voice para enviar o convite ou copie o código da sala.");
         }
 
         // Graceful offline local persistence
@@ -858,6 +966,8 @@ impl FriendoVoiceManager {
         });
         if let Some(code) = netplay_room_code.filter(|s| !s.is_empty()) {
             let game = netplay_game_title.unwrap_or("Friendo Play");
+            // Imported game names are not instructions to ping users or roles.
+            body["allowed_mentions"] = serde_json::json!({ "parse": [] });
             body["embeds"] = serde_json::json!([{
                 "title": format!("Convite Friendo Play — {game}"),
                 "description": format!("Código da sala: **{code}**"),
@@ -955,6 +1065,7 @@ impl FriendoVoiceManager {
                             });
                             if let Some(code) = netplay_room_code.filter(|s| !s.is_empty()) {
                                 let game = netplay_game_title.unwrap_or("Friendo Play");
+                                body["allowed_mentions"] = serde_json::json!({ "parse": [] });
                                 body["embeds"] = serde_json::json!([{
                                     "title": format!("Convite Friendo Play — {game}"),
                                     "description": format!("Código da sala: **{code}**"),
@@ -984,7 +1095,11 @@ impl FriendoVoiceManager {
             .file_name(filename)
             .mime_str("image/png")
             .context("mime inválido")?;
-        let payload = serde_json::json!({ "content": content }).to_string();
+        let mut payload_val = serde_json::json!({ "content": content });
+        if netplay_room_code.filter(|s| !s.is_empty()).is_some() {
+            payload_val["allowed_mentions"] = serde_json::json!({ "parse": [] });
+        }
+        let payload = payload_val.to_string();
         let form = reqwest::multipart::Form::new()
             .text("payload_json", payload)
             .part("files[0]", part);
@@ -1356,6 +1471,7 @@ impl FriendoVoiceManager {
         // panicked at startup whenever a Friendo Voice login was saved.
         tauri::async_runtime::spawn(async move {
             let mut session_id: Option<String> = None;
+            let mut gateway_owner = String::new();
             let mut resume_url: Option<String> = None;
             let seq = Arc::new(AtomicI64::new(-1));
             let mut backoff_secs = 1u64;
@@ -1633,6 +1749,7 @@ impl FriendoVoiceManager {
                                                     Some(ready.session_id.clone())
                                                 };
                                                 resume_url = ready.resume_gateway_url.clone();
+                                                gateway_owner.clone_from(&ready.user.id);
                                                 *current_user_ref.lock().unwrap() = Some(ready.user.clone());
 
                                                 // Servers and who is in each voice room.
@@ -1712,6 +1829,18 @@ impl FriendoVoiceManager {
                                             ever_ready = true;
                                             connected_flag.store(true, Ordering::Relaxed);
                                         }
+                                        "CHANNEL_CREATE" => {
+                                            if let Ok(channel) = serde_json::from_value::<SpacebarChannel>(pkt.d) {
+                                                let active = current_user_ref.lock().ok()
+                                                    .and_then(|user| user.as_ref().map(|u| u.id.clone()));
+                                                let binding = friends_cache.lock().ok().and_then(|mut friends| {
+                                                    bind_first_dm(&channel, &gateway_owner, active.as_deref(), &mut friends)
+                                                });
+                                                if let (Some(handle), Some(dm)) = (app.as_ref(), binding) {
+                                                    let _ = handle.emit("social-dm", &dm);
+                                                }
+                                            }
+                                        }
                                         "MESSAGE_CREATE" => {
                                             if let Ok(raw_msg) = serde_json::from_value::<SpacebarMessage>(pkt.d) {
                                                 let dm = spacebar_msg_to_dm(raw_msg, &api_base);
@@ -1734,12 +1863,9 @@ impl FriendoVoiceManager {
                                                     } else {
                                                         "message"
                                                     };
-                                                    let body = if let Some(ref game) = dm.netplay_game_title {
-                                                        format!(
-                                                            "Convite Friendo Play: {} ({})",
-                                                            game,
-                                                            dm.netplay_room_code.as_deref().unwrap_or("")
-                                                        )
+                                                    let body = if dm.netplay_room_code.is_some() {
+                                                        // The full invitation belongs in the chat, not notification previews.
+                                                        "Você recebeu um convite para jogar no Friendo Play.".to_string()
                                                     } else if dm.sketch_data_url.is_some() && dm.content.is_empty() {
                                                         "Enviou um desenho no Pictoverse".to_string()
                                                     } else {
@@ -2019,6 +2145,7 @@ impl FriendoVoiceManager {
                     return;
                 }
                 if should_invalidate_resume {
+                    gateway_owner.clear();
                     session_id = None;
                     resume_url = None;
                     seq.store(-1, Ordering::Relaxed);
@@ -2913,6 +3040,82 @@ mod tests {
             guild_icon_url("https://x.io/api/v9", "g1", Some("abc")).as_deref(),
             Some("https://x.io/icons/g1/abc.png")
         );
+    }
+
+    #[test]
+    fn only_a_private_channel_for_one_known_peer_can_bind_the_first_dm() {
+        let friend: FriendEntry = serde_json::from_value(serde_json::json!({
+            "id": "42", "username": "ana", "displayName": "Ana", "presence": "online",
+            "chirperId": "test", "pinned": false
+        })).unwrap();
+        let mut friends = HashMap::from([(friend.id.clone(), friend)]);
+        let channel: SpacebarChannel = serde_json::from_value(serde_json::json!({
+            "id": "8", "type": 1, "recipients": [{ "id": "42" }]
+        })).unwrap();
+        for invalid in [
+            SpacebarChannel { kind: 3, ..channel.clone() },
+            SpacebarChannel { guild_id: Some("9".into()), ..channel.clone() },
+            SpacebarChannel { id: String::new(), ..channel.clone() },
+            SpacebarChannel { recipient_ids: vec!["43".into()], ..channel.clone() },
+            SpacebarChannel { recipients: vec![], recipient_ids: vec!["43".into()], ..channel.clone() },
+        ] {
+            assert!(bind_first_dm(&invalid, "84", Some("84"), &mut friends).is_none());
+        }
+        assert!(bind_first_dm(&channel, "84", None, &mut friends).is_none());
+        assert!(bind_first_dm(&channel, "84", Some("85"), &mut friends).is_none());
+        assert!(friends["42"].channel_id.is_none());
+        let binding = bind_first_dm(&channel, "84", Some("84"), &mut friends).unwrap();
+        assert_eq!(serde_json::to_value(binding).unwrap(), serde_json::json!({
+            "ownerId": "84", "friendId": "42", "channelId": "8"
+        }));
+        let later = SpacebarChannel { id: "9".into(), ..channel };
+        assert!(bind_first_dm(&later, "84", Some("84"), &mut friends).is_none());
+        assert_eq!(friends["42"].channel_id.as_deref(), Some("8"));
+    }
+
+    #[test]
+    fn private_invite_requires_the_requested_dm() {
+        let channel = SpacebarChannel {
+            id: "321".into(),
+            kind: 1,
+            recipient_ids: vec!["42".into()],
+            ..Default::default()
+        };
+        assert_eq!(verified_dm_id(channel.clone(), "42").unwrap(), "321");
+        assert!(verified_dm_id(channel.clone(), "43").is_err());
+        assert!(verified_dm_id(SpacebarChannel { kind: 3, ..channel.clone() }, "42").is_err());
+        assert!(verified_dm_id(SpacebarChannel { id: String::new(), ..channel.clone() }, "42").is_err());
+        let expanded = SpacebarChannel {
+            recipient_ids: Vec::new(),
+            recipients: vec![SpacebarUser { id: "42".into(), ..Default::default() }],
+            ..channel
+        };
+        assert_eq!(verified_dm_id(expanded, "42").unwrap(), "321");
+    }
+
+    #[tokio::test]
+    async fn offline_invite_is_not_saved_as_a_sent_message_but_chat_still_works() {
+        let tmp = std::env::temp_dir().join(format!("friendo_invite_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        let vault = SecretVault::new(tmp.clone());
+        let mgr = FriendoVoiceManager::new().unwrap();
+        let settings = ShellSettings::default();
+        let mut opts = SendMessageOptions {
+            channel_id: "dm:42".into(),
+            content: "Bora?".into(),
+            sketch_data_url: None,
+            netplay_room_code: Some("ABCD-1234@100.64.0.7:55435".into()),
+            netplay_game_title: Some("Teste".into()),
+        };
+        assert!(mgr.send_message(&db, &vault, &settings, &opts).await.is_err());
+        assert!(db.list_chat_messages("dm:42", 50).unwrap().is_empty());
+        opts.netplay_room_code = None;
+        opts.netplay_game_title = None;
+        let msg = mgr.send_message(&db, &vault, &settings, &opts).await.unwrap();
+        assert!(msg.id.starts_with("local_"));
+        assert_eq!(db.list_chat_messages("dm:42", 50).unwrap().len(), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

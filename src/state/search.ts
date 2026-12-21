@@ -14,11 +14,12 @@ function indexGame(g: GameRecord) {
   return { title, words, initials, compact: words.join(""), fields };
 }
 
-const index = new WeakMap<GameRecord, ReturnType<typeof indexGame>>();
+type SearchDoc = ReturnType<typeof indexGame>;
+const index = new WeakMap<GameRecord, SearchDoc>();
 
 // At most one insertion, deletion, substitution or adjacent key transposition.
 function closeWord(a: string, b: string): boolean {
-  if (a.length < 5 || Math.abs(a.length - b.length) > 1) return false;
+  if (Math.abs(a.length - b.length) > 1) return false;
   let i = 0;
   while (i < a.length && a[i] === b[i]) i++;
   if (a.length !== b.length) return a.slice(i + Number(a.length > b.length)) === b.slice(i + Number(b.length > a.length));
@@ -26,26 +27,55 @@ function closeWord(a: string, b: string): boolean {
     (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
 }
 
+// Create the locale comparator only when the first tie needs sorting.
+let compareKeys: Intl.Collator["compare"] | undefined;
+function bySortKey(a: GameRecord, b: GameRecord) {
+  compareKeys ??= new Intl.Collator("pt-BR").compare;
+  return compareKeys(a.sortKey, b.sortKey);
+}
+
+function matchRank(doc: SearchDoc, q: string, tokens: string[], compact: string): number | null {
+  if (doc.compact === compact) return 0;
+  if (doc.title.startsWith(q)) return 1;
+  if (compact.length > 1 && (doc.initials === compact || doc.compact.startsWith(compact))) return 2;
+
+  // Check each token once. Initials and typos are independent fallback paths:
+  // matching one word only by initials and another only by typo is not enough.
+  let allPrefixes = true;
+  let exact = true;
+  let fuzzy = true;
+  for (const t of tokens) {
+    if (doc.title.includes(t)) {
+      // fold() turns every word boundary into a single space.
+      allPrefixes &&= doc.title.startsWith(t) || doc.title.includes(" " + t);
+      continue;
+    }
+    allPrefixes = false;
+    if (doc.fields.includes(t)) continue;
+    exact &&= t.length > 1 && t === doc.initials;
+    fuzzy &&= t.length >= 5 && doc.words.some(w => closeWord(t, w));
+    if (!exact && !fuzzy) break;
+  }
+  if (allPrefixes) return 3;
+  // Compact substrings can span words even when neither fallback matched.
+  if (doc.compact.includes(compact)) return 4;
+  if (exact) return 5;
+  return fuzzy ? 6 : null;
+}
+
 export function searchGames(games: GameRecord[], query: string): GameRecord[] {
   const q = fold(query);
   if (!q) return [];
   const tokens = q.split(" ");
   const compact = tokens.join("");
-  const hits: [number, GameRecord][] = [];
+  // Seven relevance levels, with stable pt-BR ordering only within each level.
+  const byRank: GameRecord[][] = [[], [], [], [], [], [], []];
   for (const g of games) {
     let doc = index.get(g);
     if (!doc) { doc = indexGame(g); index.set(g, doc); }
-    const { title, words, fields, initials } = doc;
-    let rank = 0;
-    if (doc.compact === compact) rank = 0;
-    else if (title.startsWith(q)) rank = 1;
-    else if (compact.length > 1 && (initials === compact || doc.compact.startsWith(compact))) rank = 2;
-    else if (tokens.every(t => words.some(w => w.startsWith(t)))) rank = 3;
-    else if (doc.compact.includes(compact)) rank = 4;
-    else if (tokens.every(t => title.includes(t) || fields.includes(t) || (t.length > 1 && t === initials))) rank = 5;
-    else if (tokens.every(t => title.includes(t) || fields.includes(t) || words.some(w => closeWord(t,w)))) rank = 6;
-    else continue;
-    hits.push([rank,g]);
+    const rank = matchRank(doc, q, tokens, compact);
+    if (rank !== null) byRank[rank].push(g);
   }
-  return hits.sort(([a,x],[b,y]) => a-b || x.sortKey.localeCompare(y.sortKey,"pt-BR")).map(([,g]) => g);
+  for (const bucket of byRank) bucket.sort(bySortKey);
+  return byRank.flat();
 }

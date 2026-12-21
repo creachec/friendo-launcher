@@ -340,7 +340,7 @@ export function adjustFocused(dir: Direction): boolean {
   if (dir !== "left" && dir !== "right") return false;
   const el = focusedEl;
   const root = activeScreenRoot();
-  if (!el || !root || !root.contains(el)) return false;
+  if (!el || !root || !root.contains(el) || el.hasAttribute("data-disabled") || !isShown(el)) return false;
   const h = handlers.get(el)?.current;
   if (!h?.onAdjust) return false;
   return h.onAdjust(dir === "left" ? -1 : 1) === true;
@@ -401,7 +401,7 @@ export function useFocusable<T extends HTMLElement = HTMLElement>(opts: Focusabl
       }
     },
     onContextMenu: (e: MouseEvent) => {
-      if (handlerRef.current.onOptions) {
+      if (!opts.disabled && handlerRef.current.onOptions) {
         e.preventDefault();
         handlerRef.current.onOptions();
       }

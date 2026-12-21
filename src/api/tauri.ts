@@ -61,7 +61,8 @@ export interface TailscaleStatus {
   connected: boolean;
   selfIp: string | null;
   tailnetName: string | null;
-  peers: { name: string; ip: string; online: boolean }[];
+  /** The native detector only includes peers currently marked online. */
+  peers: NetplayRoom["peers"];
 }
 
 export interface UpdateCheckResult {
@@ -425,6 +426,11 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "create_netplay_room",
   "join_netplay_room",
   "launch_netplay_game",
+  "get_netplay_room",
+  "leave_netplay_room",
+  "netplay_invite_code",
+  "detect_tailscale",
+  "get_messages",
   "send_message",
   "set_secret",
   "search_game_artwork",

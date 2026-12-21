@@ -1,9 +1,10 @@
-import { signal } from "@preact/signals";
+import { computed, signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   Bell,
   ArrowDownAZ, Clock3, Grid2X2, ListFilter, Star,
   BookOpen,
+  Dices,
   Gamepad2,
   MonitorPlay,
   Volume2,
@@ -53,6 +54,7 @@ import { ActionRow } from "../../ui/form";
 import { Shelf, Tile } from "../../ui/Tile";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameDetails, openGameOptions, playGame, scanLibraries } from "./gameActions";
+import { openGamePicker } from "./GamePickerSheet";
 import { FACTORY_THEMES } from "../../theme/manifest";
 import { AchievementsOverview } from "./Achievements";
 import { MediaSection } from "../media/MediaScreens";
@@ -196,8 +198,12 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
     { id:"favorites", label:"Favoritos", icon:Star, count:games.filter(g => g.favorite).length },
     { id:"played", label:"Histórico", icon:Clock3, count:games.filter(g => lastPlayed(g) || playTime(g)).length },
   ] as const;
-  const list = filteredGames.value.filter(g => collection === "all" ||
-    (collection === "favorites" ? g.favorite : lastPlayed(g) || playTime(g)));
+  const selection = useMemo(() => {
+    if (collection === "all") return filteredGames;
+    return computed(() => filteredGames.value.filter(g =>
+      collection === "favorites" ? g.favorite : lastPlayed(g) || playTime(g)));
+  }, [collection]);
+  const list = selection.value;
   const store = source === "all" ? "Todas as lojas" : providerDisplayName(source);
   useLayoutEffect(() => {
     if (grid.current) grid.current.scrollTop = 0;
@@ -249,6 +255,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
       gameSortMode.value = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length].id;
     }}><ArrowDownAZ /><span>{sort.label}</span></Action>
     <Action id="flt:lists" name="Listas e armazenamento" run={() => pushScreen("organizer")}><LibraryBig /><span>Listas</span></Action>
+    {list.length > 0 && <Action id="flt:pick" name="Sortear jogo" run={() => openGamePicker(selection)}><Dices /><span>Sortear</span></Action>}
     <Action id="flt:size" name={compact ? "Aumentar capas" : "Diminuir capas"} run={() => setCompact(v => !v)}>
       <Grid2X2 /><span>{compact ? "Compacta" : "Padrão"}</span>
     </Action>
@@ -256,7 +263,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
   return <div class="console-library" data-compact={compact}>
     {tabs}
     <div class="collection-body">
-      <div class="collection-heading">
+      <div class="collection-heading" style={{ flexWrap: "wrap" }}>
         <h1>{lumen ? "Biblioteca de jogos" : "Meus jogos"}</h1>
         <span>{list.length} {list.length === 1 ? "jogo" : "jogos"}</span>
         {actions}
@@ -290,6 +297,7 @@ function Biblioteca() {
         <h1 class="t-section">Biblioteca</h1>
         <Button id="lib:lists" icon={LibraryBig} label="Listas e armazenamento" onConfirm={() => pushScreen("organizer")} />
         <Button id="lib:search" icon={Search} label="Buscar jogo" onConfirm={() => pushScreen("search")} />
+        {list.length > 0 && <Button id="lib:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(filteredGames)} />}
         <span class="t-caption t-num">{list.length} jogos</span>
       </div>
       <div class="section-head" role="toolbar" aria-label="Filtros">
