@@ -491,6 +491,34 @@ describe("input: exactly one gamepad source", () => {
   });
 });
 
+describe("focus cost", () => {
+  it("measures each focusable once per move and only the target when focusing by id", () => {
+    initRouter("home");
+    const screen = document.createElement("section");
+    screen.dataset.screenKey = topScreen.value.key;
+    screen.innerHTML = Array.from({ length: 40 }, (_, i) => `<button data-focus-id="t${i}" data-x="${i * 100}"></button>`).join("");
+    document.body.append(screen);
+    const box = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const left = Number(this.dataset.x ?? 0);
+      return { left, top: 0, width: 80, height: 80, right: left + 80, bottom: 80 } as DOMRect;
+    });
+    const shown = vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(() => [{}] as unknown as DOMRectList);
+    try {
+      expect(focusById("t5", { scroll: false })).toBe(true);
+      expect(shown).toHaveBeenCalledTimes(1);
+      shown.mockClear();
+      expect(moveFocus("right")).toBe(true);
+      expect(focusedId.value).toBe("t6");
+      // 40 items plus the check that the current one is still on screen.
+      expect(shown.mock.calls.length).toBeLessThanOrEqual(41);
+    } finally {
+      box.mockRestore();
+      shown.mockRestore();
+      screen.remove();
+    }
+  });
+});
+
 describe("disabled controls", () => {
   it("stops changing a control as soon as it is disabled, even before focus recovery", () => {
     initRouter("home");

@@ -1,9 +1,10 @@
 import type { ComponentChildren } from "preact";
+import { useComputed } from "@preact/signals";
 import { useState } from "preact/hooks";
 import { Bookmark, BadgeCheck, Star, Trophy } from "lucide-preact";
 import type { GameRecord } from "../types";
 import { useFocusable } from "../nav/focus";
-import { settings, resolveGameArtwork, resolvedTheme } from "../state/appStore";
+import { completedIds, gameRatings, playLaterIds, resolveGameArtwork, resolvedTheme } from "../state/appStore";
 import { achievements } from "../state/gameStats";
 
 export interface TileProps {
@@ -18,8 +19,23 @@ export interface TileProps {
   onFocus?: () => void;
 }
 
-function initials(title: string): string {
+function shortTitle(title: string): string {
   return title.length > 28 ? `${title.slice(0, 26)}…` : title;
+}
+
+/** Up to two letters for the cover of a game without art: "Tricky Towers" → "TT". */
+export function monogram(title: string): string {
+  const words = title.match(/[\p{L}\p{N}]+/gu) ?? [];
+  // Spread by code point: indexing would cut characters outside the basic plane in half.
+  const letters = words.length > 1 ? words.slice(0, 2).map((w) => [...w][0]) : [...(words[0] ?? "")].slice(0, 2);
+  return letters.join("").toUpperCase();
+}
+
+/** A stable hue per title, so covers without art are told apart at a glance. */
+export function titleHue(title: string): number {
+  let h = 0;
+  for (const c of title) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+  return h % 360;
 }
 
 /** A game cover. Its shape (square / 2:3 / 16:9) comes from the theme. */
@@ -34,12 +50,13 @@ export function Tile(p: TileProps) {
     onFocus: p.onFocus,
   });
   const [failed, setFailed] = useState<string>();
-  const landscape = resolvedTheme.value.manifest.tiles === "landscape";
-  const art = resolveGameArtwork(p.game, landscape ? "banner" : "card");
   const g = p.game;
-  const rating = settings.value.gameRatings[g.id];
-  const later = settings.value.playLater.includes(g.id);
-  const done = settings.value.completedGames.includes(g.id);
+  // Computed per tile: a change elsewhere in the library redraws only the tile it touches.
+  const art = useComputed(() =>
+    resolveGameArtwork(g, resolvedTheme.value.manifest.tiles === "landscape" ? "banner" : "card")).value;
+  const rating = useComputed(() => gameRatings.value[g.id]).value;
+  const later = useComputed(() => playLaterIds.value.has(g.id)).value;
+  const done = useComputed(() => completedIds.value.has(g.id)).value;
   const ach = achievements(g);
   const mastered = ach !== null && ach.total > 0 && ach.earned >= ach.total;
 
@@ -58,7 +75,9 @@ export function Tile(p: TileProps) {
         {art && failed !== art ? (
           <img src={art} alt="" loading="lazy" decoding="async" draggable={false} onError={() => setFailed(art)} />
         ) : (
-          <div class="tile-fallback" data-source={g.provider}><span>{initials(g.title)}</span></div>
+          <div class="tile-fallback" data-source={g.provider} style={{ "--hue": titleHue(g.title) }}>
+            <b aria-hidden="true">{monogram(g.title)}</b><span>{shortTitle(g.title)}</span>
+          </div>
         )}
       </div>
       {(g.favorite || mastered || rating || later || done) && (

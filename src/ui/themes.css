@@ -44,7 +44,7 @@ html[data-bg="video"][data-mode="light"] body {
 }
 /* Capas shows the focused game's art over the video: keep it dim. */
 html[data-theme="capas"] .bg-hero {
-  opacity: 0.32;
+  opacity: 0.6;
   filter: blur(6px) saturate(1.1);
   transform: scale(1.04);
 }

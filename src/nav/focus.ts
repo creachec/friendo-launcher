@@ -235,9 +235,7 @@ function clampTo(r: Rect, box: DOMRect): Rect {
   return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
 }
 
-function pickInScreen(root: HTMLElement, current: HTMLElement, dir: Direction): HTMLElement | null {
-  const others = collect(root).filter((el) => el !== current);
-  const from = rectOf(current);
+function pickInScreen(root: HTMLElement, current: HTMLElement, others: HTMLElement[], from: Rect, dir: Direction): HTMLElement | null {
   const region = regionOf(current);
   if (region) {
     const inside = others.filter((el) => region.contains(el));
@@ -260,13 +258,11 @@ export function moveFocus(dir: Direction): boolean {
   if (!current) return false;
   const others = collect(root).filter((el) => el !== current);
   const from = rectOf(current);
-  const pickedEl = pickInScreen(root, current, dir);
-  const picked = pickedEl ? { id: pickedEl } : null;
-  if (!picked) {
+  let target = pickInScreen(root, current, others, from, dir);
+  if (!target) {
     for (const fn of edgeListeners) fn(dir);
     return false;
   }
-  let target = picked.id;
   const toGroup = target.dataset.focusGroup;
   if (toGroup && toGroup !== current.dataset.focusGroup) {
     const rememberedId = groupMemory.get(`${root.dataset.screenKey}|${toGroup}`);
@@ -297,10 +293,13 @@ export function recoverFocus(): void {
 export function focusById(id: string, opts: FocusOptions = {}): boolean {
   const root = activeScreenRoot();
   if (!root) return false;
-  const el = collect(root).find((e) => e.dataset.focusId === id);
-  if (!el) return false;
-  focusElement(el, opts);
-  return true;
+  // Match the id first: measuring every tile to find one is what made this slow.
+  for (const el of root.querySelectorAll<HTMLElement>("[data-focus-id]")) {
+    if (el.dataset.focusId !== id || el.hasAttribute("data-disabled") || !isShown(el)) continue;
+    focusElement(el, opts);
+    return true;
+  }
+  return false;
 }
 
 /** Pre-set which item a group returns to (e.g. the dock returns to the open section). */

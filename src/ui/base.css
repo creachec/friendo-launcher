@@ -225,18 +225,25 @@ html[data-theme="palco"] .t-label {
 .bg-hero {
   position: absolute;
   inset: 0;
-  background-size: cover;
-  background-position: center 30%;
-  animation: hero-in 700ms var(--ease-out) both;
 }
-@keyframes hero-in {
+.bg-hero > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 30%;
+}
+/* The new art fades in over the old one, which stays opaque underneath. */
+.art-in {
+  animation: art-in 520ms var(--ease-out) both;
+}
+@keyframes art-in {
   from {
     opacity: 0;
-    transform: scale(1.04);
   }
   to {
     opacity: 1;
-    transform: scale(1);
   }
 }
 .bg-hero-scrim {
@@ -423,17 +430,32 @@ html[data-mode="dark"] .tile-art {
   position: absolute;
   inset: 0;
   display: grid;
-  place-items: center;
+  place-items: end start;
   padding: 1.25rem;
-  text-align: center;
+  text-align: left;
+  overflow: hidden;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
   font-size: 1.6rem;
   line-height: 1.1;
-  color: var(--text);
+  color: #ffffff;
   background:
-    radial-gradient(120% 90% at 20% 0%, var(--accent-soft), transparent 70%),
-    linear-gradient(160deg, var(--surface-strong), var(--bg-deep));
+    radial-gradient(120% 90% at 12% 0%, hsl(var(--hue, 210) 62% 58% / 0.5), transparent 62%),
+    linear-gradient(155deg, hsl(var(--hue, 210) 42% 30%), hsl(calc(var(--hue, 210) + 42) 46% 11%));
+}
+/* The monogram fills the cover behind the title, cropped like a poster. */
+.tile-fallback b {
+  position: absolute;
+  top: 0.02em;
+  right: -0.06em;
+  font-size: 9rem;
+  line-height: 0.9;
+  letter-spacing: -0.06em;
+  opacity: 0.2;
+}
+.tile-fallback span {
+  position: relative;
+  text-shadow: 0 0.08em 0.4em rgba(0, 0, 0, 0.5);
 }
 .tile-badges {
   max-width:calc(100% - 1.5rem);

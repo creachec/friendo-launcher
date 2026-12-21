@@ -32,6 +32,8 @@ import { pushScreen } from "../../nav/router";
 import { soundEngine } from "../../audio/soundEngine";
 import {
   appEntries,
+  compactLibrary,
+  type GameSortMode,
   favoriteGames,
   filteredGames,
   formatPlayTime,
@@ -42,7 +44,7 @@ import {
   providerDisplayName,
   recentGames,
   resolveGameArtwork,
-  resolvedTheme,
+  homeLayout,
   selectedProviderFilter,
   settings,
 } from "../../state/appStore";
@@ -176,10 +178,11 @@ function Inicio() {
 // ---------------------------------------------------------------------------
 // Biblioteca
 // ---------------------------------------------------------------------------
-const SORTS: Array<{ id: "recent" | "title" | "playtime" | "rating"; label: string }> = [
+const SORTS: Array<{ id: GameSortMode; label: string }> = [
   { id: "recent", label: "Recentes" },
   { id: "title", label: "A–Z" },
   { id: "playtime", label: "Tempo de jogo" },
+  { id: "achievements", label: "Conquistas" },
   { id: "rating", label: "Minha nota" },
 ];
 
@@ -187,7 +190,7 @@ type Collection = "all" | "favorites" | "played";
 
 function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (id: string) => void }) {
   const [collection, setCollection] = useState<Collection>("all");
-  const [compact, setCompact] = useState(false);
+  const compact = compactLibrary.value;
   const grid = useRef<HTMLDivElement>(null);
   const games = libraryGames.value;
   const sources = useMemo(() => ["all" as const, ...new Set(games.map(g => g.provider))], [games]);
@@ -256,7 +259,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
     }}><ArrowDownAZ /><span>{sort.label}</span></Action>
     <Action id="flt:lists" name="Listas e armazenamento" run={() => pushScreen("organizer")}><LibraryBig /><span>Listas</span></Action>
     {list.length > 0 && <Action id="flt:pick" name="Sortear jogo" run={() => openGamePicker(selection)}><Dices /><span>Sortear</span></Action>}
-    <Action id="flt:size" name={compact ? "Aumentar capas" : "Diminuir capas"} run={() => setCompact(v => !v)}>
+    <Action id="flt:size" name={compact ? "Aumentar capas" : "Diminuir capas"} run={() => { compactLibrary.value = !compact; }}>
       <Grid2X2 /><span>{compact ? "Compacta" : "Padrão"}</span>
     </Action>
   </div>;
@@ -471,7 +474,7 @@ const CONTENT: Record<string, () => preact.JSX.Element> = {
 // Home: the theme picks the layout (Grade + Dock or Barra Cruzada)
 // ---------------------------------------------------------------------------
 export function HomeScreen(props: ScreenProps) {
-  const layout = settings.value.layoutOverride || resolvedTheme.value.manifest.layout;
+  const layout = homeLayout.value;
   if (layout === "barra-cruzada") return <CrossBarHome {...props} />;
   if (layout === "bolhas") return <BubbleHome {...props} />;
   return <GridDockHome {...props} layout={layout} />;

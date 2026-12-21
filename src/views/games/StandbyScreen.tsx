@@ -15,12 +15,16 @@ export function StandbyScreen(_: ScreenProps) {
   const [now, setNow] = useState(Date.now());
   const [stream, setStream] = useState<api.GameStreamState>({ live: false, audio: false });
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    // Nobody sees the clock behind the game: tick only while the window is on screen.
+    const tick = () => { if (!document.hidden) setNow(Date.now()); };
+    const t = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
     void api.getGameStream().then(setStream);
     let unsub: (() => void) | undefined;
     void api.subscribeEvent<api.GameStreamState>("game-stream-state", setStream).then((u) => (unsub = u));
     return () => {
       window.clearInterval(t);
+      document.removeEventListener("visibilitychange", tick);
       unsub?.();
     };
   }, []);

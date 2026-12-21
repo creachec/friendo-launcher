@@ -38,7 +38,7 @@
 .ps-caption { max-width:calc(100vw - var(--indent) - var(--edge) - 11vw); }
 .ps-caption b { flex:none; }
 .ps-caption span { text-overflow:ellipsis; overflow:hidden; }
-.pad-slot .tile .tile-fallback { display:flex; align-items:center; justify-content:center; overflow:hidden; }
+.pad-slot .tile .tile-fallback { text-align:center; display:flex; align-items:center; justify-content:center; overflow:hidden; }
 .pad-slot .tile .tile-fallback span { overflow:hidden; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; }
 .xb-main .pad-slot[data-current="true"] .tile-fallback { padding-bottom:2.1vw; }
 .pad-slot[data-current="true"] .tile:not([data-focused]) .tile-art { box-shadow:0 .4rem 1.5rem #0004; }
@@ -176,7 +176,7 @@ html:is([data-layout="orbita"],[data-layout="lumen"]) .tv .console-home .tile[da
 .tv .hints { max-width:calc(100% - 2 * var(--pad-x)); }
 .tv .screen[data-screen-id="home"].screen-enter { animation:none; }
 .xb-home .collection-grid .tile { aspect-ratio:3/4; }
-.collection-grid .tile-fallback { display:flex; align-items:center; justify-content:center; padding:2.9rem .6rem; }
+.collection-grid .tile-fallback { display:flex; align-items:center; justify-content:center; text-align:center; padding:2.9rem .6rem; }
 .collection-grid .tile-fallback span { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
 .collection-grid .tile-fallback::after {
   content:attr(data-source); position:absolute; bottom:.75rem; left:0; right:0; text-transform:uppercase;
