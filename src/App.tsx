@@ -5,6 +5,7 @@ import "./ui/remap.css";
 import "./ui/themes.css";
 import "./ui/console.css";
 import "./ui/collections.css";
+import "./ui/nuke.css";
 
 // Each native window parses only its own UI and shared dependencies.
 export async function loadWindow() {

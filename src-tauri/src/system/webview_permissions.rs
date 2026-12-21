@@ -74,6 +74,35 @@ pub fn focus_webview(window: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 pub fn focus_webview(_window: &tauri::WebviewWindow) {}
 
+/// Asks WebView2 to give back what it only keeps as cache (decoded covers, video
+/// memory of closed scenes) while a game runs, or to work normally again. The
+/// page keeps running; older WebView2 runtimes without the setting ignore it.
+/// `wanted` is asked on the main thread, right before the change, so a late
+/// request never outlives the game it was made for.
+#[cfg(windows)]
+pub fn save_memory(window: &tauri::WebviewWindow, on: bool, wanted: impl FnOnce() -> bool + Send + 'static) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+
+    let _ = window.with_webview(move |webview| unsafe {
+        if !wanted() {
+            return;
+        }
+        if let Ok(core) = webview.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>()) {
+            let _ = core.SetMemoryUsageTargetLevel(if on {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            });
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn save_memory(_window: &tauri::WebviewWindow, _on: bool, _wanted: impl FnOnce() -> bool + Send + 'static) {}
+
 #[cfg(test)]
 mod tests {
     use super::is_launcher_page;

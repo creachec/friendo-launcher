@@ -53,8 +53,9 @@ Criados para o Friendo Launcher e distribuídos sob a **Licença MIT** do projet
 
 | Item | Onde fica |
 |---|---|
-| [Partituras, síntese de efeitos e oito trilhas de menu](scripts/audio/README.md) | `public/sounds/friendo/` |
+| [Partituras, síntese de efeitos e nove trilhas de menu](scripts/audio/README.md) | `public/sounds/friendo/` |
 | Papéis de parede dos temas Órbita e Lúmen | `public/themes/orbita.webp` e `public/themes/lumen.webp` |
+| Cena 3D do tema Nuke e suas quatro imagens | `src/theme/webgl/nuke/` e `public/themes/nuke-*.webp` |
 | Ícone do Friendo Launcher | `src-tauri/icons/` |
 
 ---

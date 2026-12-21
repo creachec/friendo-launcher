@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { BUILTIN_THEME_PRESETS } from "./presets";
 import {
@@ -6,6 +7,7 @@ import {
   CRISTAL,
   FACTORY_THEMES,
   FLIPERAMA,
+  NUKE,
   ONDA,
   PALCO,
   applyTheme,
@@ -13,13 +15,14 @@ import {
   resolveTheme,
   themeCssVars,
   themeDataAttributes,
+  themePicture,
 } from "./manifest";
 
 const OPTS = { safeAreaPercent: 5, reduceMotion: false };
 
 describe("theme manifest v2", () => {
   it("ships Cristal (light) and Palco (dark) with different layouts of the same grid", () => {
-    expect(FACTORY_THEMES.map((t) => t.id)).toEqual(["cristal", "palco", "onda", "bolhas", "capas", "fliperama", "orbita", "lumen"]);
+    expect(FACTORY_THEMES.map((t) => t.id)).toEqual(["cristal", "palco", "onda", "bolhas", "capas", "fliperama", "orbita", "lumen", "nuke"]);
     expect(CRISTAL.palettes[0].isLight).toBe(true);
     expect(PALCO.palettes[0].isLight).toBe(false);
     // A theme changes more than colour.
@@ -66,6 +69,14 @@ describe("theme manifest v2", () => {
     // The bubbles theme can be put on Capas and back.
     const b = resolveTheme("bolhas", undefined);
     expect(themeDataAttributes(b, { ...OPTS, layoutOverride: "capas" })["data-layout"]).toBe("capas");
+  });
+
+  it("ships Nuke with its own scene, no blur over it and a picture per palette", () => {
+    const attrs = themeDataAttributes(resolveTheme("nuke", "nuke-uranio"), OPTS);
+    expect(attrs).toMatchObject({ "data-layout": "nuke", "data-bg": "nuke", "data-surface": "solid" });
+    expect(NUKE.shape.blur).toBe("0px");
+    for (const p of NUKE.palettes) expect(existsSync(`public${themePicture(NUKE, p.id)}`), p.id).toBe(true);
+    expect(themePicture(PALCO)).toBeNull();
   });
 
   it("maps every legacy preset to a variant of the theme with the same lightness", () => {

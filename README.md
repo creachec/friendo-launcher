@@ -34,7 +34,7 @@ Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápi
 | **Feito para** | TV e controle, com suporte total a teclado e mouse |
 | **Tecnologia** | Tauri v2 (Rust + WebView2) · Preact · HDR unificado (CSS/cICP/Display P3) · SQLite WAL |
 | **Lojas e emuladores** | Descoberta automática, sem configuração manual |
-| **Visual** | 8 temas completos e 6 layouts, com sons e animações próprios |
+| **Visual** | 9 temas completos e 7 layouts, com sons e animações próprios |
 | **Privacidade** | Biblioteca local, sem telemetria e sem contas obrigatórias; busca automática de metadados ativa por padrão via proxy compartilhado |
 
 ---
@@ -61,7 +61,7 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Troca de A/B** opcional, no estilo Nintendo.
 - **Remapeamento de botões e atalhos com o Guide** em **Ajustes › Controle**, com troca automática de conflitos, atualização dos glifos e verificação de 10 s ao mudar Confirmar/Voltar.
 - **Área segura para TV** calibrável de 0 a 10%.
-- **HDR unificado nos 8 temas**, inclusive Cristal: PNGs de 16 bits cICP (BT.2020/PQ), Display-P3 e controle de luminância via CSS, com fallback automático para SDR.
+- **HDR unificado nos 9 temas**, inclusive Cristal: PNGs de 16 bits cICP (BT.2020/PQ), Display-P3 e controle de luminância via CSS, com fallback automático para SDR.
 - **Controle desde a inicialização**: XInput nativo e foco imediato no WebView2, sem exigir clique prévio do mouse.
 
 ### 📚 Organização da biblioteca
@@ -92,7 +92,7 @@ Tudo opcional e local-first:
 | Área | O que tem |
 |---|---|
 | **Conquistas** | Steam + RetroAchievements unificados (hash `rcheevos`, modo hardcore) |
-| **Música** | Player local com letras `.lrc` sincronizadas e controle pelo SMTC do Windows; 8 trilhas originais de menu e 115 efeitos sonoros no conjunto dos temas |
+| **Música** | Player local com letras `.lrc` sincronizadas e controle pelo SMTC do Windows; 9 trilhas originais de menu e 122 efeitos sonoros no conjunto dos temas |
 | **Prévias** | Trilhas de prévia por jogo |
 | **Galeria** | Capturas e vídeos com miniaturas HDR e editor de recorte |
 | **Notícias** | Leitor de feeds RSS de games |
@@ -134,7 +134,9 @@ Oito temas completos, apoiados em seis layouts. Cada tema muda **layout, propor�
 
 <br />
 
-Além dos oito temas nativos, o Friendo importa temas em `.zip` compatíveis com o formato `COLOR.txt`.
+O tema **Nuke** desenha uma explosão 3D em tempo real atrás da fila de jogos, com quatro cores. O fundo "Automático" gasta menos, o modo "Desempenho" usa uma imagem parada, e tudo é desligado quando um jogo abre.
+
+Além dos nove temas nativos, o Friendo importa temas em `.zip` compatíveis com o formato `COLOR.txt`.
 
 </details>
 
@@ -145,6 +147,10 @@ Além dos oito temas nativos, o Friendo importa temas em `.zip` compatíveis com
 | Tema **Lúmen** (home de console) | Tema **Órbita** (mapa estelar + faixa inferior) |
 |---|---|
 | ![Tema Lúmen](./docs/screenshots/lumen.png) | ![Tema Órbita](./docs/screenshots/orbita.png) |
+
+<p align="center">
+  <img src="./docs/screenshots/nuke.png" alt="Tema Nuke: explosão 3D em tempo real atrás da fila de jogos" width="78%" />
+</p>
 
 <p align="center">
   <img src="./docs/screenshots/onboarding.png" alt="Assistente de configuração inicial" width="78%" />

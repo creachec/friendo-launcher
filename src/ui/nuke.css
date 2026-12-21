@@ -1,0 +1,99 @@
+/* Nuke: the live detonation (src/theme/webgl/nuke) and the home built around it.
+   No backdrop blur here on purpose: blurring a moving scene costs more than the scene. */
+
+/* ---------- Scene ---------- */
+.nuke-sky, .nuke-still, .nuke-canvas { position:absolute; inset:0; width:100%; height:100%; }
+.nuke-sky { overflow:hidden; background:radial-gradient(60% 70% at 70% 52%, var(--art-a), var(--bg) 62%, var(--bg-deep)); }
+.nuke-sky[data-aside="false"] { background-image:radial-gradient(60% 70% at 50% 52%, var(--art-a), var(--bg) 62%, var(--bg-deep)); }
+/* Painted with the blast on the right, so it only stands in where the scene does the same. */
+.nuke-still { background:center / cover no-repeat; }
+.nuke-sky[data-aside="false"] .nuke-still { display:none; }
+.nuke-canvas { display:block; opacity:0; transition:opacity 700ms linear; }
+.nuke-canvas[data-shown="true"] { opacity:1; }
+
+/* Text needs calm behind it everywhere except on Início. */
+html[data-bg="nuke"] .screen:not([data-screen-id="home"],[data-screen-id="standby"]),
+html[data-bg="nuke"] .home:has(> .home-content:not([data-section="inicio"])) { background-color:color-mix(in srgb, var(--bg-deep) 76%, transparent); }
+html[data-bg="nuke"] .screen[data-screen-id="viewer"] { background:#000; }
+
+/* ---------- Home ---------- */
+.home-nuke::before {
+  content:""; position:absolute; inset:0; pointer-events:none;
+  background:linear-gradient(90deg, color-mix(in srgb,var(--bg-deep) 82%,transparent), transparent 52%),
+    linear-gradient(0deg, color-mix(in srgb,var(--bg-deep) 74%,transparent), transparent 34%);
+}
+.home-nuke > * { position:relative; }
+.home-nuke .home-content[data-section="inicio"] { overflow:hidden; padding:0; -webkit-mask-image:none; mask-image:none; }
+
+.nuke-home { position:relative; height:100%; display:grid; grid-template-rows:minmax(0,1fr) auto auto auto; }
+.nuke-info { align-self:end; padding:0 var(--pad-x); max-width:58rem; animation:nuke-lock 300ms var(--ease-out) backwards; }
+@keyframes nuke-lock { from { opacity:0; transform:translateX(-1.2rem); clip-path:inset(-20% 100% -20% -20%); } to { opacity:1; transform:none; clip-path:inset(-20%); } }
+.nuke-tag { display:flex; align-items:center; gap:.9rem; white-space:nowrap; }
+.nuke-tag b { color:var(--accent); }
+.nuke-tag i { width:1.6rem; height:2px; background:var(--accent); opacity:.7; }
+.nuke-title {
+  margin:.5rem 0 .9rem; font:700 5.6rem/1.04 var(--font-display); text-transform:uppercase; letter-spacing:-.012em;
+  text-wrap:balance; text-shadow:0 .2rem 2.4rem #000a;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+}
+.nuke-title[data-long="true"] { font-size:4.2rem; }
+.nuke-logo { display:block; max-width:34rem; max-height:8.6rem; margin:.9rem 0 1.2rem; object-fit:contain; object-position:left bottom; filter:drop-shadow(0 0 .9rem #ffffff4d) drop-shadow(0 .3rem 1.4rem #000c); }
+
+.nuke-gauges { display:flex; align-items:center; gap:2.6rem; margin:0; }
+.nuke-gauges > div { position:relative; padding-left:1.1rem; border-left:.2rem solid color-mix(in srgb,var(--accent) 75%,transparent); }
+.nuke-gauges dt { font:600 1.25rem/1.2 var(--font-label); letter-spacing:.1em; text-transform:uppercase; color:var(--text-dim); }
+.nuke-gauges dd { margin:.15rem 0 0; font:700 2.1rem/1.1 var(--font-label); font-variant-numeric:tabular-nums; letter-spacing:.02em; }
+.nuke-gauges small { font-size:1.45rem; color:var(--text-dim); }
+.nuke-gauges .nuke-ach { display:flex; align-items:center; gap:1rem; padding:0; border:0; }
+.nuke-ach svg { width:4.4rem; height:4.4rem; transform:rotate(-90deg); fill:none; stroke-width:3.4; }
+.nuke-ach circle { stroke:color-mix(in srgb,var(--text) 18%,transparent); }
+.nuke-ach circle.on { stroke:var(--accent); }
+
+.nuke-actions { padding:1.4rem var(--pad-x) 0; }
+.home-nuke .btn { font-family:var(--font-label); font-size:1.6rem; letter-spacing:.08em; text-transform:uppercase; clip-path:none; }
+
+/* The queue: one point of view placed over the blast, so every cover walks towards it. */
+.nuke-line { position:relative; height:21.5rem; margin-top:1.7rem; perspective:64rem; perspective-origin:82rem 8%; }
+.nuke-slot {
+  position:absolute; left:var(--pad-x); bottom:3.4rem; width:11.6rem; transform-origin:50% 100%;
+  transition:transform 380ms var(--ease-out), opacity 300ms linear; cursor:pointer;
+}
+.nuke-slot .tile { --tile-w:11.6rem; width:100%; transform:none; }
+.nuke-slot:not([data-current="true"]) .tile { pointer-events:none; }
+.nuke-slot::after { content:""; position:absolute; inset:0; border-radius:var(--r-tile); background:var(--bg-deep); opacity:var(--shade,0); pointer-events:none; transition:opacity 300ms linear; }
+.nuke-slot .tile-title { display:none; }
+.nuke-slot .tile-art { box-shadow:0 1rem 2.4rem #000b; -webkit-box-reflect:below .3rem linear-gradient(transparent 76%, #fff3); }
+.nuke-slot[data-current="true"] .tile-art { box-shadow:0 0 0 1px color-mix(in srgb,var(--focus) 45%,transparent), 0 1rem 3rem #000c; }
+.tv .nuke-slot .tile[data-focused] { transform:none; outline:none; }
+.tv .nuke-slot .tile[data-focused] .tile-art { box-shadow:0 0 0 .28rem var(--focus), 0 0 3.4rem .2rem var(--glow); }
+
+.nuke-scale { height:.25rem; margin:0 var(--pad-x) 1.5rem; background:color-mix(in srgb,var(--text) 14%,transparent); }
+.nuke-scale span { display:block; height:100%; background:linear-gradient(90deg,var(--art-a),var(--accent) 60%,var(--focus)); transform-origin:0 50%; transition:transform 300ms var(--ease-out); }
+
+/* Launch: the shock wave takes the interface with it. */
+.nuke-home[data-blasting="true"] .nuke-slot { animation:nuke-scatter 700ms 600ms cubic-bezier(.3,0,.8,.4) both; }
+.nuke-home[data-blasting="true"] .nuke-slot[data-current="true"] { animation:nuke-ignite 1300ms var(--ease-out) both; }
+.nuke-home[data-blasting="true"] :is(.nuke-info,.nuke-actions,.nuke-scale) { animation:nuke-out 420ms 560ms linear both; }
+@keyframes nuke-scatter { to { opacity:0; transform:translate3d(-14rem,-9rem,34rem) rotateY(60deg) rotateZ(-14deg); } }
+@keyframes nuke-ignite { 45% { opacity:1; transform:translate3d(0,-.6rem,3rem); } 100% { opacity:0; transform:translate3d(6rem,-3rem,22rem); } }
+@keyframes nuke-out { to { opacity:0; } }
+
+/* ---------- Instruments: top bar and dock ---------- */
+html[data-theme="nuke"] .clock { font-family:var(--font-label); font-size:2.3rem; letter-spacing:.06em; }
+html[data-theme="nuke"] .avatar { border-radius:.35rem; background:var(--accent); color:var(--accent-text); }
+html[data-theme="nuke"] .dock-row { padding-bottom:calc(var(--pad-y) + var(--hints-band)); }
+html[data-theme="nuke"] .dock { gap:.2rem; padding:0; background:color-mix(in srgb,var(--bg-deep) 62%,transparent); border:0; border-radius:.35rem; box-shadow:none; }
+html[data-theme="nuke"] .dock-item {
+  flex-direction:row; gap:.8rem; width:auto; padding:.7rem 1.5rem; border-radius:.35rem; border-bottom:.2rem solid transparent;
+}
+html[data-theme="nuke"] .dock-bubble { width:2rem; height:2rem; background:none; border:0; border-radius:0; box-shadow:none; }
+html[data-theme="nuke"] .dock-bubble::after { display:none; }
+html[data-theme="nuke"] .dock-bubble svg { width:1.9rem; height:1.9rem; }
+html[data-theme="nuke"] .dock-label { opacity:.82; font:600 1.45rem/1.3 var(--font-label); letter-spacing:.07em; text-transform:uppercase; }
+html[data-theme="nuke"] .dock-item[aria-current="page"] { border-bottom-color:var(--accent); }
+html[data-theme="nuke"] .dock-item[aria-current="page"] .dock-bubble { background:none; color:var(--accent); }
+html[data-theme="nuke"] .dock-item[aria-current="page"] .dock-label { opacity:1; }
+html[data-theme="nuke"] .dock-item[data-focused] { transform:none; background:var(--accent); color:var(--accent-text); border-bottom-color:var(--focus); box-shadow:0 0 2.4rem var(--glow); }
+html[data-theme="nuke"] .dock-item[data-focused] .dock-bubble { color:inherit; box-shadow:none; }
+html[data-theme="nuke"] .dock-item[data-focused] .dock-label { opacity:1; }
+html[data-theme="nuke"] :is(.t-hero,.t-section) { text-transform:uppercase; letter-spacing:.005em; }

@@ -1,3 +1,4 @@
+import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { favoriteGames, recentGames, resolveGameArtwork } from "../state/appStore";
 import { FadeArt } from "./FadeArt";
@@ -5,8 +6,8 @@ import { HdrArt, hdrStatus } from "./HdrSurface";
 import { topScreen } from "../nav/router";
 import { BackgroundStage } from "../theme/webgl/BackgroundStage";
 import type { ResolvedTheme } from "../theme/manifest";
-import { legacyPresetFor } from "../theme/manifest";
-import { settings, standbyActive } from "../state/appStore";
+import { legacyPresetFor, themePicture } from "../theme/manifest";
+import { launchedAt, settings, standbyActive } from "../state/appStore";
 
 const BUBBLES = [
   { left: "8%", top: "62%", size: 9, delay: 0 },
@@ -64,6 +65,40 @@ export interface BackdropProps {
   heroUrl?: string | null;
   /** False on non-game menus (Ajustes, Onboarding, Contas, Mídia...) so game art never bleeds behind them. */
   allowGameBackdrop?: boolean;
+  /** The home screen's first section is open, alone or under an overlay. */
+  onStart?: boolean;
+  onHome?: boolean;
+}
+
+type NukeModule = typeof import("../theme/webgl/nuke/NukeStage");
+const nukeModule = signal<NukeModule | null>(null);
+
+/** Nuke's scene is its own download: the other themes never load it. */
+function NukeSky({ theme, ...stage }: { theme: ResolvedTheme } & Omit<Parameters<NukeModule["NukeStage"]>[0], "palette">) {
+  useEffect(() => {
+    if (nukeModule.value) return;
+    import("../theme/webgl/nuke/NukeStage").then((m) => (nukeModule.value = m), () => {});
+  }, []);
+  const Stage = nukeModule.value?.NukeStage;
+  return (
+    <div class="nuke-sky" data-aside={stage.aside}>
+      <div class="nuke-still" style={{ backgroundImage: `url("${themePicture(theme.manifest, theme.palette.id)}")` }} />
+      {Stage && <Stage palette={theme.palette} {...stage} />}
+    </div>
+  );
+}
+
+/** How long the detonation may go on after the game took over. */
+const FINALE_MS = 1300;
+function useFinale(enabled: boolean): boolean {
+  const at = launchedAt.value;
+  const [over, setOver] = useState(at);
+  useEffect(() => {
+    if (!at) return;
+    const timer = window.setTimeout(() => setOver(at), FINALE_MS);
+    return () => window.clearTimeout(timer);
+  }, [at]);
+  return enabled && at !== over;
 }
 
 function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropProps & { live: boolean }) {
@@ -97,7 +132,7 @@ function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropP
 }
 
 /** The background is part of the theme: streaks, WebGL silk, CRT... */
-export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropProps) {
+export function Backdrop({ theme, heroUrl, allowGameBackdrop = true, onStart = false, onHome = false }: BackdropProps) {
   const s = settings.value;
   const [hidden, setHidden] = useState(document.hidden);
   const [settled, setSettled] = useState(false);
@@ -107,20 +142,33 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true }: BackdropP
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
   const kind = theme.manifest.background.kind;
-  const idle = hidden || standbyActive.value || ["viewer", "stream", "idle"].includes(topScreen.value.id);
-  const live = !s.reduceMotion && s.performanceMode !== "performance" && !idle;
+  const moving = !s.reduceMotion && s.performanceMode !== "performance";
+  const finale = useFinale(kind === "nuke" && moving);
+  const idle = hidden || (standbyActive.value && !finale) || ["viewer", "stream", "idle"].includes(topScreen.value.id);
+  const live = moving && !idle;
   useEffect(() => {
     if (!heroUrl || idle) setSettled(false);
   }, [heroUrl, idle]);
   if (idle) return <div class="bg-layer" aria-hidden="true" />;
   const video = kind === "video" ? theme.palette.video : undefined;
-  const hero = allowGameBackdrop && kind !== "wallpaper" && theme.manifest.background.heroArt ? heroUrl : null;
+  // On its home screen Nuke is the picture; the game page still gets the game's art.
+  const hero = allowGameBackdrop && kind !== "wallpaper" && !(kind === "nuke" && (onHome || finale)) && theme.manifest.background.heroArt ? heroUrl : null;
   // The silk keeps drawing until the art really covers it, then stops costing anything.
   const covered = kind === "silk" && Boolean(hero) && settled;
   return (
     <div class="bg-layer" aria-hidden="true">
       {kind === "wallpaper" ? (
         <Wallpaper theme={theme} heroUrl={allowGameBackdrop ? heroUrl : null} allowGameBackdrop={allowGameBackdrop} live={live && topScreen.value.id === "home"} />
+      ) : kind === "nuke" ? (
+        <NukeSky
+          theme={theme}
+          mode={s.performanceMode}
+          still={!moving}
+          paused={Boolean(hero) && settled}
+          aside={onStart}
+          embers={s.particlesEnabled}
+          wideGamut={hdrStatus.value === "extended"}
+        />
       ) : video ? (
         live && (
           <VideoBackground
