@@ -50,7 +50,7 @@ import {
   updateSettingsPatch,
   voiceCall,
 } from "../../state/appStore";
-import { FACTORY_THEMES, type ThemeManifest } from "../../theme/manifest";
+import { FACTORY_THEMES, themePicture, type ThemeManifest } from "../../theme/manifest";
 import { ActionRow, FormSection, PickerRow, SliderRow, TextRow, ToggleRow } from "../../ui/form";
 import { useHints } from "../../ui/hints";
 import { askText } from "../../ui/keyboard";
@@ -88,6 +88,7 @@ function fail(title: string) {
 function ThemeCard(p: { theme: ThemeManifest; active: boolean }) {
   const t = p.theme;
   const pal = t.palettes.find((x) => x.id === t.defaultPalette) ?? t.palettes[0];
+  const picture = themePicture(t);
   const { ref, props } = useFocusable<HTMLButtonElement>({
     id: `theme:${t.id}`,
     group: "themes",
@@ -95,7 +96,7 @@ function ThemeCard(p: { theme: ThemeManifest; active: boolean }) {
   });
   return (
     <button ref={ref} {...props} type="button" class="theme-card" aria-pressed={p.active} data-hint-confirm={p.active ? "Em uso" : "Usar tema"}>
-      <span class="theme-preview" data-preview={t.id} style={{ background: t.background.kind === "wallpaper" ? `url(/themes/${t.id}.webp) center / cover` : `linear-gradient(135deg, ${pal.artA}, ${pal.bg} 60%, ${pal.artB})` }}>
+      <span class="theme-preview" data-preview={t.id} style={{ background: picture ? `url(${picture}) center / cover` : `linear-gradient(135deg, ${pal.artA}, ${pal.bg} 60%, ${pal.artB})` }}>
         {t.layout === "barra-cruzada" ? (
           // Cross bar: a row of category marks with a column of items under the open one.
           <span class="tp-xb">
@@ -166,7 +167,7 @@ function Aparencia() {
         <PickerRow
           id="ap:layout"
           label="Layout da tela inicial"
-          value={(s.layoutOverride || "") as "" | "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen"}
+          value={(s.layoutOverride || "") as "" | "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen" | "nuke"}
           options={[
             { id: "", label: "Do tema" },
             { id: "grade-dock", label: "Grade + Dock" },
@@ -175,6 +176,7 @@ function Aparencia() {
             { id: "capas", label: "Capas grandes" },
             { id: "orbita", label: "Órbita · Xbox Series" },
             { id: "lumen", label: "Lúmen · PS5" },
+            { id: "nuke", label: "Nuke · Reator" },
           ]}
           onChange={(v) => set({ layoutOverride: v })}
         />
@@ -185,7 +187,7 @@ function Aparencia() {
             { id: "theme", label: "Somente o tema" },
           ]} onChange={(v) => set({ wallpaperMode: v })} />
         )}
-        {(["streaks", "wallpaper", "wave"].includes(manifest.background.kind) || (manifest.background.kind === "video" && !palette.video)) && (
+        {(["streaks", "wallpaper", "wave", "nuke"].includes(manifest.background.kind) || (manifest.background.kind === "video" && !palette.video)) && (
           <ToggleRow id="ap:particles" label="Partículas no fundo" value={s.particlesEnabled} onChange={(v) => set({ particlesEnabled: v })} />
         )}
         <ToggleRow id="ap:motion" label="Movimento reduzido" desc="Menos animações e transições" value={s.reduceMotion} onChange={(v) => set({ reduceMotion: v })} />

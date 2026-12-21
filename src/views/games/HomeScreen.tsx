@@ -64,6 +64,7 @@ import { FriendsPlayingShelf, VoiceSection } from "../social/SocialScreens";
 import { CrossBarHome } from "./CrossBarHome";
 import { Action, ConsoleFrame, ConsoleHome, Welcome, consoleTab, stepConsoleTab } from "./ConsoleHome";
 import { BubbleHome } from "./BubbleHome";
+import { NukeInicio } from "./NukeHome";
 import { achievementPct, lastPlayed, playTime } from "../../state/gameStats";
 
 export const HOME_SECTIONS: DockSection[] = [
@@ -483,6 +484,7 @@ export function HomeScreen(props: ScreenProps) {
 /** Grade + Dock: top bar + section + dock. */
 function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
   const covers = layout === "capas";
+  const nuke = layout === "nuke";
   const consoleLayout = layout === "orbita" || layout === "lumen";
   const section = homeSection.value;
   const contentRef = useRef<HTMLDivElement>(null);
@@ -589,9 +591,9 @@ function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
         </main>}
     </ConsoleFrame>;
   }
-  const Content = covers && section === "inicio" ? CoverInicio : (CONTENT[section] ?? Inicio);
+  const Content = section === "inicio" && covers ? CoverInicio : section === "inicio" && nuke && !empty ? NukeInicio : (CONTENT[section] ?? Inicio);
   return (
-    <div class={covers ? "home home-covers" : "home"}>
+    <div class={`home${covers ? " home-covers" : nuke ? " home-nuke" : ""}`}>
       <TopBar
         onOpenProfile={() => pushScreen("profile")}
         onOpenFriends={() => pushScreen("friends")}

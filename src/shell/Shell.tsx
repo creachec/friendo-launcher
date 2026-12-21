@@ -425,6 +425,8 @@ export function Shell() {
 
   const selected = stageGame.value;
   const screenId = topScreen.value.id;
+  // What the user sees behind an overlay still counts as the open screen.
+  const baseId = screenStack.value.filter((e) => !e.overlay).at(-1)?.id;
   const showGameHero =
     (screenId === "home" && (homeSection.value === "inicio" || homeSection.value === "biblioteca")) ||
     ["game", "game-options", "edit-media", "standby", "recap"].includes(screenId);
@@ -451,7 +453,8 @@ export function Shell() {
       {hydrated.value && (
         <>
           <GameThemePlayer enabled={ready && showGameHero && !playingMedia && !overlayOpen.value && !windowHidden.value} />
-          <Backdrop theme={theme} heroUrl={heroUrl} allowGameBackdrop={showGameHero} />
+          <Backdrop theme={theme} heroUrl={heroUrl} allowGameBackdrop={showGameHero}
+            onHome={baseId === "home"} onStart={baseId === "home" && homeSection.value === "inicio"} />
           <Outlet screens={SCREENS} />
           <HintBar />
           <Toasts />

@@ -39,7 +39,7 @@ def check():
         for i in range(1,count+1):
             limits[f"{name}_{i}"] = .88
     for name in ("boot_3 boot_vita launch_chime bubble_launch enter profile_tab omo_welcome "
-                 "notif_banner notif_chat chat_send nav_friend error_popup overlay_pause peel_fast").split():
+                 "notif_banner notif_chat chat_send nav_friend error_popup overlay_pause peel_fast nuke_launch").split():
         limits[name] = 2.62
     for name,limit in limits.items():
         x = read(OUT/(name+".ogg"))

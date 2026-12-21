@@ -10,12 +10,12 @@ import { BUILTIN_THEME_PRESETS, hexToRgba } from "./presets";
 // and Palco (dark ones).
 // ============================================================================
 
-export type LayoutKind = "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen";
-export const LAYOUTS: LayoutKind[] = ["grade-dock", "barra-cruzada", "bolhas", "capas", "orbita", "lumen"];
+export type LayoutKind = "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen" | "nuke";
+export const LAYOUTS: LayoutKind[] = ["grade-dock", "barra-cruzada", "bolhas", "capas", "orbita", "lumen", "nuke"];
 export type TileShape = "square" | "portrait" | "landscape";
 export type FocusStyle = "ring" | "glow" | "underline";
 export type SurfaceKind = "glass" | "solid";
-export type BackgroundKind = "streaks" | "silk" | "wave" | "crt" | "video" | "wallpaper";
+export type BackgroundKind = "streaks" | "silk" | "wave" | "crt" | "video" | "wallpaper" | "nuke";
 export type MotionKind = "spring" | "fade";
 export type IconStyle = "rounded" | "line";
 
@@ -559,7 +559,56 @@ export const LUMEN: ThemeManifest = {
   shape: { radiusTile: "1.4rem", radiusPanel: "1.5rem", radiusPill: "999px", surface: "glass", blur: "1rem", shadow: "0 1rem 2rem #02091655" },
   focusStyle: "glow", background: { kind: "wallpaper", heroArt: true },
 };
-export const FACTORY_THEMES: ThemeManifest[] = [CRISTAL, PALCO, ONDA, BOLHAS, CAPAS, FLIPERAMA, ORBITA, LUMEN];
+
+// Nuke: a live 3D detonation over a reactor floor (src/theme/webgl/nuke). The
+// scene reads bg and the three art colours; the interface keeps blur off,
+// because blurring a moving picture costs more than drawing it.
+type Hex = string;
+function fission(id: string, name: string, [bg, deep, mid, hot]: [Hex, Hex, Hex, Hex], ui: Pick<ThemePalette, "accent" | "accentText" | "focus" | "text" | "textDim">): ThemePalette {
+  return {
+    id, name, isLight: false, bg, bgDeep: "#020202",
+    surface: hexToRgba(bg, 0.68), surfaceStrong: hexToRgba(bg, 0.93), border: hexToRgba(hot, 0.2),
+    glow: hexToRgba(mid, 0.55), artA: deep, artB: mid, artC: hot, particle: hot, ...ui,
+  };
+}
+export const NUKE: ThemeManifest = {
+  id: "nuke",
+  name: "Nuke",
+  description: "Explosão 3D ao vivo sobre um piso de reator. Desliga inteira quando o jogo abre.",
+  layout: "nuke",
+  tiles: "portrait",
+  palettes: [
+    fission("nuke-fissao", "Fissão", ["#0a0604", "#8a1c06", "#ff6a13", "#ffe2a8"],
+      { accent: "#ff7a1a", accentText: "#160600", focus: "#ffd08a", text: "#fff4e6", textDim: "#dcc3ab" }),
+    fission("nuke-cherenkov", "Cherenkov", ["#02060d", "#0a34a0", "#1e9bff", "#d8f4ff"],
+      { accent: "#39b6ff", accentText: "#001221", focus: "#c9efff", text: "#f0f9ff", textDim: "#adc8de" }),
+    fission("nuke-uranio", "Urânio", ["#030803", "#12621a", "#62e02a", "#efffc4"],
+      { accent: "#9cf23c", accentText: "#0a1600", focus: "#e6ffa8", text: "#f6ffe9", textDim: "#bcd3ab" }),
+    fission("nuke-fusao", "Fusão", ["#08030c", "#5a0a86", "#f03ab8", "#ffe0f4"],
+      { accent: "#ff5fc8", accentText: "#1f0016", focus: "#ffd3f0", text: "#fff1fb", textDim: "#d8b8d6" }),
+  ],
+  defaultPalette: "nuke-fissao",
+  typography: {
+    display: '"Antonio", "Bahnschrift Condensed", "Arial Narrow", sans-serif',
+    body: '"Segoe UI Variable Text", "Segoe UI", sans-serif',
+    label: '"Antonio", "Bahnschrift", "Segoe UI", sans-serif',
+    displayWeight: 700,
+    displayStyle: "normal",
+    labelCase: "uppercase",
+    labelTracking: "0.16em",
+  },
+  shape: { radiusTile: "0.35rem", radiusPanel: "0.5rem", radiusPill: "0.35rem", surface: "solid", blur: "0px", shadow: "0 1.2rem 3rem rgba(0, 0, 0, 0.6)" },
+  focusStyle: "glow",
+  background: { kind: "nuke", heroArt: true },
+  sounds: "nuke",
+  icons: "line",
+  motion: "spring",
+  boot: "curtain",
+};
+export const FACTORY_THEMES: ThemeManifest[] = [CRISTAL, PALCO, ONDA, BOLHAS, CAPAS, FLIPERAMA, ORBITA, LUMEN, NUKE];
+/** Picture that stands for a theme (theme cards, and Nuke until its scene is ready). */
+export const themePicture = (t: ThemeManifest, palette = t.defaultPalette): string | null =>
+  t.background.kind === "wallpaper" ? `/themes/${t.id}.webp` : t.background.kind === "nuke" ? `/themes/${palette}.webp` : null;
 
 export interface ResolvedTheme {
   manifest: ThemeManifest;

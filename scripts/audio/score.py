@@ -52,6 +52,8 @@ SCORES = [
      "pika h-ck n-gd piha","chip","tine","pixel",1.5),
     ("bubble","Sol na janela",88,5,"Gref Dseb Gfbe GgDa eGDs Gref Gref GgDa",
      "ka-h ed-o n-b- kahf","glass","wood","brush",2.4),
+    ("nuke","Massa crítica",90,-6,"bbGG eebf bbDs GAbb eeGG ssbf bbGA eGbb",
+     "m-j- a-mo j-ne m-a-","bow","tine","fission",4.2),
 ]
 
 # Sixteenth-note drum patterns. Offbeat ghost strokes vary over the form.
@@ -64,6 +66,7 @@ BEATS = {
     "tide": ([0],[10],[6,14],.025),
     "wide": ([0],[],[],0),
     "drift": ([],[],[],0),
+    "fission": ([0,3,10],[8],[2,6,11,14],0),
 }
 
 
@@ -111,6 +114,14 @@ def arrange(score):
                    (.29 if quiet else .18)*rand(.77,1),p,.49)
         if style=="drift" or (style=="wide" and bar<8):
             r.play("bow",bass+12,start,4*b+.21,.24,0,.32)
+        if style=="fission":
+            r.play("bow",bass+12,start,4*b+.3,.2,-.2,.4)
+            r.play("bow",bass+19,start+.02,4*b+.3,.09,.35,.5)
+            # The counter: stray clicks that crowd together as the energy rises.
+            for _ in range(int(3+9*energy)):
+                t = clock(.02)
+                tick = breath(r.rng,t,1800,7600)*exp(-420*t)
+                r.add(start+4*b*rand(0,1),tick*gate(t,.0004,.006),.05*rand(.4,1),rand(-.8,.8),.5)
         # Muted electric bass, with an octave or fifth pickup.
         r.play("bass",bass,start+.014,(3.9 if quiet else 2.18)*b,.39+.13*energy,0,.036)
         if not quiet and energy > .45:
@@ -127,11 +138,12 @@ def arrange(score):
                     r.play("tine" if style!="brush" else "nylon",note,
                            start+beat*b+.014*j+rand(-.009,.009),b*(1.8 if k==0 else .68),
                            (.155 if not k else .096)*rand(.8,1.1),-.36+.17*j,.24)
-        if style in ("tide","skip","pixel","drift","wide") or (style=="pulse" and 8<=bar<16):
+        if style in ("tide","skip","pixel","drift","wide","fission") or (style=="pulse" and 8<=bar<16):
             pattern = {"tide":[0,2,3,1,2,4],"skip":[0,3,2,4],"pixel":[1,2,3,4,2,1,3,2],
-                       "drift":[0,2,4],"wide":[0,3,2],"pulse":[0,2,3,4]}[style]
+                       "drift":[0,2,4],"wide":[0,3,2],"pulse":[0,2,3,4],
+                       "fission":[0,0,2,0,1,0,3,2]}[style]
             kind = {"tide":"nylon","skip":"wood","pixel":"chip","drift":"felt",
-                    "wide":"steel","pulse":"porcelain"}[style]
+                    "wide":"steel","pulse":"porcelain","fission":"reactor"}[style]
             for j,idx in enumerate(pattern):
                 if j and (energy<.45 or (bar*3+j)%7==2):
                     continue

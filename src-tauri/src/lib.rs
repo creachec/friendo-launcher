@@ -500,6 +500,9 @@ async fn launch_game(
     Ok(session)
 }
 
+/// The Nuke background finishes its detonation 1.3 s after the launch press.
+const MEMORY_SAVING_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// `standby-changed` carries the active session, or `null` when it ended.
 fn game_running_after_standby_event(payload: &str) -> Option<bool> {
     match serde_json::from_str::<serde_json::Value>(payload) {
@@ -2714,10 +2717,28 @@ pub fn run() {
                 let what = event.payload().trim().trim_matches('"').to_string();
                 tauri::async_runtime::spawn(run_guide_capture(chord_handle.clone(), what));
             });
+            let memory_handle = handle.clone();
             app.listen_any("standby-changed", move |event| {
-                if game_running_after_standby_event(event.payload()) == Some(false) {
-                    system::hud_focus::release();
-                    flag_on_end.store(false, Ordering::Relaxed);
+                match game_running_after_standby_event(event.payload()) {
+                    Some(false) => {
+                        system::hud_focus::release();
+                        flag_on_end.store(false, Ordering::Relaxed);
+                        if let Some(w) = memory_handle.get_webview_window("main") {
+                            system::webview_permissions::save_memory(&w, false, || true);
+                        }
+                    }
+                    Some(true) => {
+                        // After the menu has closed its scene: only then is there memory to return.
+                        let h = memory_handle.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(MEMORY_SAVING_DELAY);
+                            if let Some(w) = h.get_webview_window("main") {
+                                let playing = move || h.state::<AppState>().sessions.get_active_session().is_some();
+                                system::webview_permissions::save_memory(&w, true, playing);
+                            }
+                        });
+                    }
+                    None => {}
                 }
             });
 

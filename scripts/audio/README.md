@@ -12,6 +12,7 @@ A partitura, os instrumentos, os ruídos de contato e os gestos estão nestes sc
 | Capas | Última sessão | 72 | Cordas com arco e piano |
 | Fliperama | Crédito extra | 104 | Pulsos digitais e teclas |
 | Cristal | Sol na janela | 88 | Vidro e madeira |
+| Nuke | Massa crítica | 90 | Sintetizador grave, cordas com arco e contador |
 
 Cada faixa tem 32 compassos. As caudas de notas, ecos e reverberação atravessam a emenda. A frase Fá♯, Lá, Mi, Ré acompanha a abertura, com ataques aos 650 e 1450 ms. As seis ações de navegação de cada tema compartilham o material sonoro da respectiva faixa.
 
@@ -25,6 +26,6 @@ python -B scripts/audio/cues.py
 python -B scripts/audio/check.py
 ```
 
-Para recriar uma faixa específica, passe o nome do arquivo sem extensão, por exemplo `python -B scripts/audio/score.py orbit`. A semente de síntese é estável. Versões dos codificadores podem alterar os bytes finais. Confira a intensidade integrada das trilhas com EBU R128 e teste as transições em `src/audio/soundEngine.test.ts`.
+Para recriar uma faixa específica, passe o nome do arquivo sem extensão, por exemplo `python -B scripts/audio/score.py orbit`. Para refazer só os efeitos de um tema, passe o nome do pacote: `python -B scripts/audio/cues.py nuke`. A semente de síntese é estável. Versões dos codificadores podem alterar os bytes finais. Confira a intensidade integrada das trilhas com EBU R128 e teste as transições em `src/audio/soundEngine.test.ts`.
 
 Os nomes internos conservam compatibilidade com o aplicativo. Os arquivos de música das capas dos jogos ficam fora deste pacote.

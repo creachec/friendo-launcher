@@ -1,4 +1,5 @@
 """Foley, interaction gestures, earcons and miniature characters for Friendo."""
+import sys
 import numpy as np
 import soundfile as sf
 from studio import OUT, SR, TAU, Room, band, breath, clock, gate, sin, exp, hz
@@ -13,6 +14,7 @@ SURFACES = {
     "covers": ("felt", -4, 645, "covers_tick covers_select covers_back covers_tab covers_open covers_close"),
     "bubble": ("glass", 5, 1750, "crystal_tick crystal_select crystal_back nav_page_swipe nav_open crystal_close"),
     "chiptune": ("chip", -7, 945, "pixel_tick pixel_select pixel_back pixel_tab pixel_open pixel_close"),
+    "nuke": ("reactor", -8, 262, "nuke_tick nuke_select nuke_back nuke_tab nuke_open nuke_close"),
 }
 
 
@@ -50,8 +52,10 @@ def swoop(r, start, duration, low, high, gain, pan=0, air=.22):
     r.add(start,y*sin(np.pi*u)**1.65,gain,pan,.15)
 
 
-def navigation():
+def navigation(only=()):
     for pack,(kind,shift,body,names) in SURFACES.items():
+        if only and pack not in only:
+            continue
         for idx,name in enumerate(names.split()):
             duration = [.062,.238,.186,.109,.325,.237][idx]
             r = room(name,duration)
@@ -77,10 +81,33 @@ def navigation():
                     swoop(r,.009,.084,890 if down else 390,310 if down else 1060,.4,air=.03)
                 if idx>=4:
                     swoop(r,0,.153,370 if down else 115,125 if down else 370,.39,.07,.43)
+                if pack=="nuke":
+                    # A relay closes under the note.
+                    contact(r,.022,148,.66,.12)
+                    swoop(r,.004,.12,96 if not down else 170,58,.62,air=.5)
                 if pack=="covers":
                     contact(r,.031,1630,.39,-.37)
                     contact(r,.057,812,.24,.29)
             save(r,name,[.136,.149,.142,.144,.142,.13][idx],.23)
+
+
+def detonation():
+    """Nuke launches a game: the core charges, holds its breath and goes off."""
+    r = room("nuke_launch",2.2)
+    swoop(r,0,.92,70,1180,.34,-.2,.5)
+    swoop(r,.05,.86,105,590,.3,.24,.2)
+    for i in range(9):
+        contact(r,.52*(1-(1-i/9)**1.8)+.02,900+170*i,.2+.03*i,-.4+.1*i)
+    t = clock(1.6)
+    phase = TAU*np.cumsum(38+128*exp(-9*t))/SR
+    boom = np.tanh(2.1*sin(phase))*exp(-2.5*t)
+    boom += .72*breath(r.rng,t,70,620)*exp(-4.2*t) + .2*breath(r.rng,t,900,5200)*exp(-11*t)
+    r.add(.6,boom*gate(t,.002,.3),1.15,0,.42)
+    for i,n in enumerate([30,37,42,49]):
+        r.play("reactor",n,.6+.006*i,1.5,.42,-.3+.2*i,.5)
+    for i,n in enumerate([78,85,90]):
+        r.play("glass",n,.74+.11*i,1.1,.1,.5-.4*i,.7)
+    save(r,"nuke_launch",.165,1.5)
 
 
 def signatures():
@@ -179,6 +206,10 @@ def chirpers():
 
 
 if __name__ == "__main__":
-    navigation()
-    signatures()
-    chirpers()
+    packs = sys.argv[1:]
+    navigation(packs)
+    if not packs or "nuke" in packs:
+        detonation()
+    if not packs:
+        signatures()
+        chirpers()

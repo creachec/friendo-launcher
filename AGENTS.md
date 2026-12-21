@@ -19,7 +19,7 @@ Este documento orienta tanto agentes de IA quanto o **CodeRabbit** (`reviews.beh
 3. **Resiliência Windows:** ao ler arquivos externos (LevelDB/WebView2, Steam, bancos de outros apps), usar leitura compartilhada (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`) e evitar `unwrap()`/`expect()` fora de testes. Scanners de jogos/ROMs devem suportar múltiplos discos (`C:`–`Z:`).
 4. **UI 10-foot, temas claros e HDR:**
    - Nunca aplicar mudanças destrutivas ou trocar tema apenas no `onFocus`; confirmar no `onConfirm`.
-  - Manter HDR disponível nos oito temas, inclusive **Cristal** (`isLight`), com luminância calibrada e contraste alto nos glifos; preservar fallback SDR.
+  - Manter HDR disponível nos nove temas, inclusive **Cristal** (`isLight`), com luminância calibrada e contraste alto nos glifos; preservar fallback SDR.
 
   - Não reintroduzir swapchains WebGPU `rgba16float` para arte ou foco.
 

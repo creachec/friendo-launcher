@@ -346,8 +346,8 @@ let pendingSave: Promise<ShellSettings> | undefined;
 
 export async function updateSettingsPatch(patch: Partial<ShellSettings>): Promise<ShellSettings> {
   // Onboarding, the quick menu and Settings must activate the same console layout.
-  if (patch.themeId && patch.themeId !== settings.value.themeId && ["orbita", "lumen"].includes(patch.themeId)) {
-    patch = { layoutOverride: "", wallpaperMode: patch.themeId === "lumen" ? "focus" : "dynamic", ...patch };
+  if (patch.themeId && patch.themeId !== settings.value.themeId && ["orbita", "lumen", "nuke"].includes(patch.themeId)) {
+    patch = { layoutOverride: "", ...(patch.themeId !== "nuke" && { wallpaperMode: patch.themeId === "lumen" ? "focus" : "dynamic" }), ...patch };
   }
   savedSettings ??= settings.value;
   const next: ShellSettings = { ...settings.value, ...patch };
@@ -457,11 +457,15 @@ export async function syncLibraryMediaAfterScan(force = false): Promise<void> {
   }
 }
 
+/** `performance.now()` of the last launch press; the Nuke background detonates on it. */
+export const launchedAt = signal(0);
+
 export async function launchGameWithHandoff(gameId: string): Promise<ActiveGameSession | null> {
   const game = games.value.find((g) => g.id === gameId);
   if (!game) return null;
 
   soundEngine.playLaunch();
+  launchedAt.value = performance.now();
   const rememberedSec = settings.value.allowMusicDuringStandby
     ? undefined
     : soundEngine.fadeOutAndRememberPosition();

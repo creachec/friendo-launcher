@@ -57,6 +57,11 @@ def voice(kind, note, length, rng):
     if kind == "chip":
         x = sum(sin(k*p) / k for k in (1, 3, 5, 7) if f*k < 15500)
         return x * (.43+.57*exp(-12*t)) * gate(t,.004,.055)
+    if kind == "reactor":
+        # Two detuned stacks whose upper partials close first, like a filter shutting.
+        x = sum(sin(k*p*d + k) / k * exp(-(1.1+.8*k)*t)
+                for d in (.9965, 1.0035) for k in range(1, 10) if f*k < 9500)
+        return np.tanh(.95*x) * gate(t,.003,.09)
     if kind == "tine":
         x = sin(p + (.09 + .82*exp(-t*13))*sin(2.001*p)) + .09*sin(4.01*p)*exp(-9*t)
         x += .24*sin(p*1.003+.6)
