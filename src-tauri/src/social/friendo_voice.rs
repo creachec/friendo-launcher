@@ -833,6 +833,11 @@ impl FriendoVoiceManager {
 
         let now_ms = chrono::Utc::now().timestamp_millis();
         let token_opt = self.load_token(vault);
+        let sender_user_id = self
+            .current_user
+            .lock()
+            .ok()
+            .and_then(|u| u.as_ref().map(|x| x.id.clone()));
 
         if let Some(token) = token_opt {
             let base = normalize_api_base(&settings.friendo_voice_api_url);
@@ -888,9 +893,17 @@ impl FriendoVoiceManager {
                             bail!("Convite sem confirmação. Confira a conversa antes de reenviar.");
                         }
                         if let Some(recipient) = opts.channel_id.strip_prefix("dm:") {
-                            if let Ok(mut friends) = self.friends_cache.lock() {
-                                if let Some(friend) = friends.get_mut(recipient) {
-                                    friend.channel_id = Some(channel_id);
+                            let active_user_id = self
+                                .current_user
+                                .lock()
+                                .ok()
+                                .and_then(|u| u.as_ref().map(|x| x.id.clone()));
+                            // Never write the resolved DM channel into another account's cache after an account switch.
+                            if sender_user_id.is_some() && active_user_id == sender_user_id {
+                                if let Ok(mut friends) = self.friends_cache.lock() {
+                                    if let Some(friend) = friends.get_mut(recipient) {
+                                        friend.channel_id = Some(channel_id);
+                                    }
                                 }
                             }
                         }

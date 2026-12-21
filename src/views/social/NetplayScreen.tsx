@@ -4,6 +4,7 @@ import type { GameRecord, NetplayRoom } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { useScreenActions } from "../../nav/dispatch";
+import { useFocusable } from "../../nav/focus";
 import { topScreen } from "../../nav/router";
 import { activeSession, friends, libraryGames, netplayRoom, profile, resolveGameArtwork } from "../../state/appStore";
 import { fold, searchGames } from "../../state/search";
@@ -27,6 +28,37 @@ interface InviteTarget {
 
 const PAGE_SIZE = 40;
 let netplayRoomEpoch = 0;
+
+/** Focusable fallback when WebView2 blocks automatic clipboard writes. */
+function InviteCodeFallback({ code }: { code: string }) {
+  const codeRef = useRef<HTMLElement>(null);
+  const { ref, props } = useFocusable<HTMLElement>({
+    id: "np:code",
+    group: "np-room",
+    onConfirm: () => {
+      const el = codeRef.current;
+      if (!el) return;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    },
+  });
+  return (
+    <code
+      ref={(el) => {
+        codeRef.current = el;
+        ref(el);
+      }}
+      {...props}
+      class="np-invite-code"
+      data-hint-confirm="Selecionar código"
+    >
+      {code}
+    </code>
+  );
+}
 
 /** A title is a hint, not a ROM identifier. Keep other versions accessible. */
 function GamePicker(p: {
@@ -296,7 +328,7 @@ export function NetplayScreen({ entry }: ScreenProps) {
               })}
             />
           </div>
-          {hosting && visibleCode && <code class="np-invite-code">{visibleCode}</code>}
+          {hosting && visibleCode && <InviteCodeFallback code={visibleCode} />}
         </section>
         <div class="stat-row">
           <span class="stat"><span class="stat-num">{room.emulatorId || "—"}</span>emulador</span>

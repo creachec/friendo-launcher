@@ -164,6 +164,9 @@ it("oferece o código para cópia manual quando o WebView nega a área de transf
   expect(root.textContent).not.toContain(code);
   await click("np:copy");
   expect(root.textContent).toContain(code);
+  expect(root.querySelector('[data-focus-id="np:code"]')?.textContent).toBe(code);
+  await click("np:code");
+  expect(window.getSelection()?.toString()).toBe(code);
   expect(toasts.peek()[0].kind).toBe("info");
 });
 

@@ -1756,8 +1756,18 @@ html[data-calibrate] .tv::after {
   flex-wrap: wrap;
 }
 .np-invite-code {
+  display: inline-block;
+  margin-top: 0.75rem;
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.5rem;
   user-select: text;
   overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.np-invite-code[data-focused],
+.np-invite-code:focus-visible {
+  outline: 0.2rem solid var(--focus);
+  outline-offset: 0.15rem;
 }
 .np-cover-mini {
   width: 3rem;
