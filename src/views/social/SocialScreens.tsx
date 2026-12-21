@@ -4,6 +4,7 @@ import type { ComponentChildren } from "preact";
 import {
   Bell,
   CheckCheck,
+  Clock3,
   Gamepad2,
   Hash,
   HeadphoneOff,
@@ -919,6 +920,7 @@ export function ProfileScreen({ entry }: ScreenProps) {
           </section>
           <FormSection title="Status">
             <ActionRow id="pf:trophies" icon={Trophy} label="Troféus, jogos e atividade" onConfirm={() => pushScreen("achievements")} />
+            <ActionRow id="pf:history" icon={Clock3} label="Minhas sessões neste PC" onConfirm={() => pushScreen("session-history", {}, { single: false })} />
             <TextRow id="pf:status" label="Recado" value={p.customStatus} placeholder="O que você está fazendo?" onChange={(v) => void save({ status: v.trim() })} />
             <PickerRow id="pf:presence" label="Presença" value={p.presence} options={PRESENCES} onChange={(v) => void save({ presence: v })} />
             {!p.connectedFriendoVoice && <ActionRow id="pf:login" icon={LogIn} label="Entrar no Friendo Voice" onConfirm={() => pushScreen("settings", { section: "contas" })} />}

@@ -81,6 +81,7 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Modo Gamer** (opcional): libera RAM e processos e pode pausar o WSL.
 - **HUD sobre o jogo** pelo botão `Guide` ou `Alt+Shift+G`: relógio, volume do jogo e do sistema, conquistas, capturas, gravação e repetição instantânea (NVIDIA App, AMD Adrenalin e Xbox Game Bar), além de pausa opcional para jogos offline.
 - **Resumo da Sessão**: uma tela com o que rolou, assim que você fecha o jogo.
+- **Minhas sessões**: histórico local com filtro por período, duração e acesso às capturas ainda disponíveis na Galeria. Abra em **Perfil › Minhas sessões neste PC**, em **Atividade › Minhas sessões neste PC** ou em **Opções do jogo › Histórico de sessões**. Não exige conta nem mistura dados do Friendo Voice.
 - **Capturas HDR nativas** via D3D11/DXGI, com notificação imediata e gravação em segundo plano (AVIF HDR10 ou PNG como fallback SDR).
 - **Boot e bandeja**: tela de loading desde o primeiro quadro, inicialização independente da sincronização social e música pausada ao ocultar a janela na bandeja, quando disponível.
 

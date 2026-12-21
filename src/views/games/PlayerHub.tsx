@@ -527,6 +527,20 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
         </>
       ) : tab === "Atividade" ? (
         <>
+          <Action
+            id="local-sessions"
+            group="sessions"
+            style="ph-game"
+            hint="Abrir histórico local"
+            run={() => pushScreen("session-history", {}, { single: false })}
+          >
+            <Clock3 />
+            <span class="ph-title">
+              <b>Minhas sessões neste PC</b>
+              <small>Filtrar por período e ver capturas salvas pelo launcher</small>
+            </span>
+            <ChevronRight />
+          </Action>
           <div class="ph-metrics">
             <Metric caption={voice ? "Friendo · 14 dias" : "Neste PC · 14 dias"}>
               {history ? duration(days.total) : "—"}

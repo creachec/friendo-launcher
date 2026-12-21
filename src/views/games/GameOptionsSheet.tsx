@@ -1,6 +1,6 @@
-import { Bookmark, BadgeCheck, SlidersHorizontal, Star, EyeOff, Eye, Heart, HeartOff, Image, Info, Play } from "lucide-preact";
+import { Bookmark, BadgeCheck, Clock3, SlidersHorizontal, Star, EyeOff, Eye, Heart, HeartOff, Image, Info, Play } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
-import { closeScreen } from "../../nav/router";
+import { closeScreen, pushScreen } from "../../nav/router";
 import { games, saveGameRecord, toggleFavoriteGame, settings, updateSettingsPatch } from "../../state/appStore";
 import { supportsOptions } from "../../state/organizer";
 import { askText } from "../../ui/keyboard";
@@ -76,6 +76,10 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
           onConfirm={() => void toggleFavoriteGame(game.id)}
         />
         {game.provider !== "windows_app" && <>
+          <MenuRow id="go:history" icon={Clock3} label="Histórico de sessões" onConfirm={() => {
+            close();
+            pushScreen("session-history", { gameId: game.id, gameTitle: game.title }, { single: false });
+          }} />
           <MenuRow id="go:later" icon={Bookmark} label={later ? "Tirar de Jogar depois" : "Jogar depois"}
             value={later ? "Na fila" : undefined}
             onConfirm={() => void updateSettingsPatch({ playLater: later ? s.playLater.filter(id => id !== game.id) : [...s.playLater,game.id] })} />

@@ -249,6 +249,39 @@ pub struct SessionRecap {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalSessionCursor {
+    pub ended_at: i64,
+    pub session_id: String,
+}
+
+// The list doesn't send file paths, screenshots, trophy metadata or data from
+// connected accounts to the frontend. Captures are loaded only on request.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSessionSummary {
+    pub session_id: String,
+    pub game_id: String,
+    pub game_title: String,
+    pub platform_label: String,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub duration_ms: u64,
+    pub trophy_count: usize,
+    pub capture_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSessionPage {
+    pub sessions: Vec<LocalSessionSummary>,
+    pub next_cursor: Option<LocalSessionCursor>,
+    pub session_count: u64,
+    pub duration_ms: u64,
+    pub game_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AchievementRecord {
     pub id: String,
     pub game_id: String,

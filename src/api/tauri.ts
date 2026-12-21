@@ -24,6 +24,9 @@ import type {
   GuildSummary,
   LibraryRoot,
   LibraryScanResult,
+  LocalSessionCursor,
+  LocalSessionPage,
+  LocalSessionSummary,
   LyricsLine,
   MediaGalleryItem,
   ModoGamerStatus,
@@ -408,6 +411,8 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "set_system_mute",
   "launch_game",
   "force_end_session",
+  "list_local_sessions",
+  "local_session_captures",
   "end_game",
   "nvidia_replay",
   "nvidia_replay_available",
@@ -464,6 +469,8 @@ let memSettings: ShellSettings = createDefaultShellSettings();
 let memSecrets: string[] = [];
 let memGames: GameRecord[] = [];
 let memActiveSession: ActiveGameSession | null = null;
+let memSessionSequence = 0;
+const memSessionRecaps: LocalSessionSummary[] = [];
 let memCustomThemes: ThemePreset[] = [];
 let memRssFeeds: RssFeed[] = [...DEFAULT_RSS_FEEDS];
 let memNetplayRoom: NetplayRoom | null = null;
@@ -695,7 +702,7 @@ export function launchGame(
   return safeInvoke("launch_game", { gameId, musicTimestampSec }, () => {
     const game = memGames.find((g) => g.id === gameId);
     const session: ActiveGameSession = {
-      sessionId: `sess-${Date.now()}`,
+      sessionId: `sess-${Date.now()}-${String(++memSessionSequence).padStart(8, "0")}`,
       gameId,
       gameTitle: game?.title ?? gameId,
       provider: game?.provider ?? "manual",
@@ -733,7 +740,7 @@ export function forceEndSession(): Promise<SessionRecap | null> {
       sessionId: memActiveSession.sessionId,
       gameId: memActiveSession.gameId,
       gameTitle: memActiveSession.gameTitle,
-      platformLabel: memActiveSession.platformId,
+      platformLabel: memGames.find((g) => g.id === memActiveSession?.gameId)?.platformLabel ?? memActiveSession.platformId,
       startedAt: memActiveSession.startedAt,
       endedAt,
       durationMs,
@@ -744,8 +751,38 @@ export function forceEndSession(): Promise<SessionRecap | null> {
       resumeMusicTimestampSec: null,
     };
     memActiveSession = null;
+    const { sessionId, gameId, gameTitle, platformLabel, startedAt } = recap;
+    memSessionRecaps.push({ sessionId, gameId, gameTitle, platformLabel, startedAt, endedAt, durationMs, trophyCount: 0, captureCount: 0 });
     return recap;
   });
+}
+
+/** Read-only history of games recorded by this launcher, never an online profile. */
+export function listLocalSessions(query: { gameId?: string; endedSince?: number | null; before?: LocalSessionCursor | null } = {}): Promise<LocalSessionPage> {
+  const { gameId = null, endedSince = null, before = null } = query;
+  return safeInvoke("list_local_sessions", { gameId, endedSince, before }, () => {
+    const known = new Map(memGames.map((g) => [g.id, g]));
+    const matches = memSessionRecaps.filter((s) => {
+      const game = known.get(s.gameId);
+      return (!gameId || s.gameId === gameId) && (endedSince === null || s.endedAt >= endedSince) &&
+        game?.provider !== "windows_app" && (!game?.hidden || memSettings.showHiddenGames);
+    }).sort((a, b) => b.endedAt - a.endedAt || (a.sessionId > b.sessionId ? -1 : a.sessionId < b.sessionId ? 1 : 0));
+    const page = matches.filter((s) => !before || s.endedAt < before.endedAt ||
+      (s.endedAt === before.endedAt && s.sessionId < before.sessionId));
+    const sessions = page.slice(0, 30);
+    const last = page.length > 30 ? sessions.at(-1) : null;
+    return {
+      sessions,
+      nextCursor: last ? { endedAt: last.endedAt, sessionId: last.sessionId } : null,
+      sessionCount: matches.length,
+      durationMs: matches.reduce((sum, s) => sum + s.durationMs, 0),
+      gameCount: new Set(matches.map((s) => s.gameId)).size,
+    };
+  });
+}
+
+export function localSessionCaptures(sessionId: string): Promise<string[]> {
+  return safeInvoke("local_session_captures", { sessionId }, () => []);
 }
 
 export function toggleQuickOverlay(): Promise<boolean> {

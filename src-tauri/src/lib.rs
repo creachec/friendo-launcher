@@ -510,6 +510,47 @@ fn game_running_after_standby_event(payload: &str) -> Option<bool> {
 }
 
 #[tauri::command]
+async fn list_local_sessions(
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+    ended_since: Option<i64>,
+    before: Option<LocalSessionCursor>,
+) -> Result<LocalSessionPage, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let show_hidden = db.get_settings().show_hidden_games;
+        db.local_session_page(game_id.as_deref(), ended_since, before.as_ref(), show_hidden).map_err(err_str)
+    }).await.map_err(err_str)?
+}
+
+/// Read only captures still in the launcher's configured gallery. The renderer
+/// supplies a session ID, not a file path or a directory to grant access to.
+#[tauri::command]
+async fn local_session_captures(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Vec<String>, String> {
+    let db = state.db.clone();
+    let captures = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let settings = db.get_settings();
+        let paths = db.session_capture_paths(&session_id, settings.show_hidden_games).map_err(err_str)?;
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let root = capture::friendo_screenshots_root(&settings.screenshots_folder);
+        let mut seen = std::collections::HashSet::new();
+        Ok(paths.into_iter().filter(|p| {
+            capture::checked_capture(&root, std::path::Path::new(p))
+                .map(|checked| seen.insert(checked))
+                .unwrap_or(false)
+        }).collect())
+    }).await.map_err(err_str)??;
+    allow_asset_files(&app, &captures);
+    Ok(captures)
+}
+
+#[tauri::command]
 fn get_active_session(state: State<'_, AppState>) -> Option<ActiveGameSession> {
     let active = state.sessions.get_active_session();
     state
@@ -2778,6 +2819,8 @@ pub fn run() {
             fetch_game_insights,
             launch_game,
             get_active_session,
+            list_local_sessions,
+            local_session_captures,
             force_end_session,
             end_game,
             game_volume,

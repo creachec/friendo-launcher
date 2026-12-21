@@ -97,6 +97,9 @@ impl Database {
                 recap_json TEXT NOT NULL
             );
 
+            CREATE INDEX IF NOT EXISTS idx_sessions_ended ON play_sessions(ended_at DESC, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_game_ended ON play_sessions(game_id, ended_at DESC, id DESC);
+
             CREATE TABLE IF NOT EXISTS achievements (
                 id TEXT PRIMARY KEY,
                 game_id TEXT NOT NULL,
@@ -436,6 +439,80 @@ impl Database {
         Ok(out)
     }
 
+    /// Completed sessions recorded by this launcher; no remote profile data.
+    pub fn local_session_page(
+        &self,
+        game_id: Option<&str>,
+        ended_since: Option<i64>,
+        before: Option<&LocalSessionCursor>,
+        show_hidden: bool,
+    ) -> Result<LocalSessionPage> {
+        const PAGE_SIZE: usize = 30;
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let template = "FROM play_sessions AS s LEFT JOIN games AS g ON g.id = s.game_id
+            WHERE s.ended_at >= ?1 AND (?3 OR g.hidden IS NOT 1)
+              AND g.provider IS NOT 'windows_app'";
+        let game_filter = if game_id.is_some() { "s.game_id = ?2" } else { "?2 IS NULL" };
+        let scope = format!("{template} AND {game_filter}");
+        let since = ended_since.unwrap_or(i64::MIN);
+
+        let (session_count, duration_ms, game_count) = conn.query_row(
+            &format!("SELECT COUNT(*), COALESCE(SUM(MAX(s.duration_ms, 0)), 0), COUNT(DISTINCT s.game_id) {scope}"),
+            params![since, game_id, show_hidden],
+            |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?, r.get::<_, u64>(2)?)),
+        )?;
+        let (before_at, before_id) = before
+            .map(|c| (c.ended_at, c.session_id.as_str())).unwrap_or((i64::MAX, ""));
+        let mut stmt = conn.prepare(&format!(
+            "SELECT s.id, s.game_id, s.started_at, s.ended_at, s.duration_ms, s.recap_json, g.title
+             {scope} AND (s.ended_at, s.id) < (?4, ?5)
+             ORDER BY s.ended_at DESC, s.id DESC LIMIT ?6"
+        ))?;
+        let rows = stmt.query_map(
+            params![since, game_id, show_hidden, before_at, before_id, (PAGE_SIZE + 1) as i64],
+            |r| {
+                let raw: String = r.get(5)?;
+                let recap = serde_json::from_str::<SessionRecap>(&raw).ok();
+                let current_title: Option<String> = r.get(6)?;
+                Ok(LocalSessionSummary {
+                    session_id: r.get(0)?,
+                    game_id: r.get(1)?,
+                    started_at: r.get(2)?,
+                    ended_at: r.get(3)?,
+                    duration_ms: r.get::<_, i64>(4)?.max(0) as u64,
+                    game_title: recap.as_ref().map(|v| v.game_title.clone()).or(current_title)
+                        .unwrap_or_else(|| "Jogo".into()),
+                    platform_label: recap.as_ref().map(|v| v.platform_label.clone()).unwrap_or_default(),
+                    trophy_count: recap.as_ref().map_or(0, |v| v.trophies_earned.len()),
+                    capture_count: recap.as_ref().map_or(0, |v| v.new_screenshots.len()),
+                })
+            },
+        )?;
+        let mut sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let next_cursor = if sessions.len() > PAGE_SIZE {
+            sessions.truncate(PAGE_SIZE);
+            sessions.last().map(|s| LocalSessionCursor {
+                ended_at: s.ended_at,
+                session_id: s.session_id.clone(),
+            })
+        } else {
+            None
+        };
+        Ok(LocalSessionPage { sessions, next_cursor, session_count, duration_ms, game_count })
+    }
+
+    pub fn session_capture_paths(&self, session_id: &str, show_hidden: bool) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let json: Option<String> = conn.query_row(
+            "SELECT s.recap_json FROM play_sessions AS s LEFT JOIN games AS g ON g.id = s.game_id
+             WHERE s.id = ?1 AND (?2 OR g.hidden IS NOT 1) AND g.provider IS NOT 'windows_app'",
+            params![session_id, show_hidden],
+            |r| r.get(0),
+        ).optional()?;
+        let Some(json) = json else { return Ok(Vec::new()); };
+        Ok(serde_json::from_str::<SessionRecap>(&json)?.new_screenshots)
+    }
+
     pub fn upsert_achievements(&self, game_id: &str, items: &[AchievementRecord]) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction()?;
@@ -600,6 +677,92 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved_session(id: &str, game_id: &str, ended_at: i64) -> SessionRecap {
+        SessionRecap {
+            session_id: id.into(),
+            game_id: game_id.into(),
+            game_title: format!("Título {game_id}"),
+            platform_label: "Emulador".into(),
+            hero_path: None,
+            box_art_path: None,
+            started_at: ended_at - 1000,
+            ended_at,
+            duration_ms: 1_000,
+            total_play_time_ms: 5_000,
+            trophies_earned: Vec::new(),
+            new_screenshots: vec![format!("capture-{id}.png")],
+            missed_alerts_count: 0,
+            resume_music_timestamp_sec: None,
+        }
+    }
+
+    #[test]
+    fn local_history_uses_tie_breaking_cursor_and_exact_totals() {
+        let tmp = std::env::temp_dir().join(format!("friendo_history_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        for i in 0..35 {
+            db.record_session(&saved_session(&format!("s-{i:02}"), "game-a", 10_000)).unwrap();
+        }
+        db.record_session(&saved_session("older", "game-b", 9_000)).unwrap();
+        let page = db.local_session_page(None, Some(10_000), None, false).unwrap();
+        assert_eq!(page.session_count, 35);
+        assert_eq!(page.duration_ms, 35_000);
+        assert_eq!(page.game_count, 1);
+        assert_eq!(page.sessions.len(), 30);
+        assert_eq!(page.sessions[0].session_id, "s-34");
+        assert_eq!(page.sessions[0].capture_count, 1);
+        assert_eq!(page.next_cursor.as_ref().unwrap().session_id, "s-05");
+
+        // A new session before the already-read first page cannot duplicate a
+        // row or hide a row when using the original continuation.
+        db.record_session(&saved_session("new", "game-b", 11_000)).unwrap();
+        let next = db.local_session_page(None, Some(10_000), page.next_cursor.as_ref(), false).unwrap();
+        assert_eq!(next.sessions.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(),
+            vec!["s-04", "s-03", "s-02", "s-01", "s-00"]);
+        assert!(next.next_cursor.is_none());
+        assert_eq!(next.session_count, 36);
+        assert_eq!(next.game_count, 2);
+
+        let filtered = db.local_session_page(Some("game-b"), None, None, false).unwrap();
+        assert_eq!(filtered.sessions.len(), 2);
+        assert_eq!(filtered.sessions[1].session_id, "older");
+        assert_eq!(filtered.duration_ms, 2_000);
+        assert_eq!(db.session_capture_paths("s-34", false).unwrap(), vec!["capture-s-34.png".to_string()]);
+        assert!(db.session_capture_paths("missing", false).unwrap().is_empty());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn local_history_respects_hidden_games_excludes_apps_and_keeps_removed_titles() {
+        let tmp = std::env::temp_dir().join(format!("friendo_history_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        db.save_game_exact(&GameRecord {
+            id: "hidden".into(), provider_game_id: "hidden".into(), hidden: true,
+            ..Default::default()
+        }).unwrap();
+        db.save_game_exact(&GameRecord {
+            id: "app".into(), provider_game_id: "app".into(), provider: GameProviderId::WindowsApp,
+            ..Default::default()
+        }).unwrap();
+        for (id, at) in [("hidden", 1_001), ("app", 1_002), ("old-game", 1_003)] {
+            db.record_session(&saved_session(id, id, at)).unwrap();
+        }
+        let visible = db.local_session_page(None, None, None, false).unwrap();
+        assert_eq!(visible.sessions.len(), 1);
+        assert_eq!(visible.sessions[0].game_title, "Título old-game");
+        assert_eq!(visible.session_count, 1);
+        let including_hidden = db.local_session_page(None, None, None, true).unwrap();
+        assert_eq!(including_hidden.sessions.len(), 2);
+        assert_eq!(including_hidden.sessions[1].game_id, "hidden");
+        assert!(db.session_capture_paths("hidden", false).unwrap().is_empty());
+        assert!(!db.session_capture_paths("hidden", true).unwrap().is_empty());
+        assert!(db.session_capture_paths("app", true).unwrap().is_empty());
+        assert!(db.local_session_page(Some("hidden"), None, None, false).unwrap().sessions.is_empty());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn offline_chat_keeps_recent_invites_in_chronological_order() {
