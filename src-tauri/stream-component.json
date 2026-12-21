@@ -1,0 +1,13 @@
+{
+  "tag": "stream-component-1",
+  "files": [
+    {
+      "asset": "friendo-stream-x86_64-pc-windows-msvc.exe",
+      "sha256": "396903fc0e189b8a35b0014cb1bacb72c960f5719f870fdc5ddada45f4274641"
+    },
+    {
+      "asset": "friendo-stream-licenses.txt",
+      "sha256": "0921b6715eb150b951bcbbf4c123109d994d4ac051ffdc5aa8ad4f4d571ebdda"
+    }
+  ]
+}

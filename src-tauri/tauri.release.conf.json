@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/friendo-stream"],
+    "resources": {
+      "binaries/friendo-stream-licenses.txt": "friendo-stream-licenses.txt"
+    }
+  }
+}

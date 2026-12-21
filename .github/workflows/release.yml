@@ -71,6 +71,10 @@ jobs:
           pnpm test
           if ($LASTEXITCODE -ne 0) { throw "pnpm test failed" }
 
+      - name: Download game streaming component
+        shell: pwsh
+        run: ./scripts/fetch-stream.ps1
+
       - name: Build Windows NSIS installer
         id: build
         shell: pwsh
@@ -80,14 +84,24 @@ jobs:
         run: |
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
             "signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-            pnpm tauri build --bundles nsis
+            pnpm tauri build --bundles nsis --config src-tauri/tauri.release.conf.json
           } else {
             Write-Host "TAURI_SIGNING_PRIVATE_KEY not configured yet; building installer with updater plugin enabled (detached .sig can be uploaded after build)."
             "signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
             $noSigCfg = Join-Path $env:TEMP "tauri-no-sig.json"
             '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Path $noSigCfg -Encoding utf8
-            pnpm tauri build --bundles nsis --config $noSigCfg
+            pnpm tauri build --bundles nsis --config src-tauri/tauri.release.conf.json --config $noSigCfg
           }
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed" }
+
+      - name: Check that the installer carries the streaming component
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Instalador NSIS não encontrado" }
+          $files = 7z l $exe.FullName | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "7z could not read the installer" }
+          if ($files -notmatch "friendo-stream\.exe") { throw "friendo-stream.exe ficou fora do instalador" }
 
       - name: Package installer, ZIP, checksums and updater manifest
         shell: pwsh
