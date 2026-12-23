@@ -17,6 +17,7 @@ import {
   pickBestIgdbGame,
   pickBestSteamGridGame,
   pickBestTrailer,
+  igdbPlayModes,
 } from "./scoring.ts";
 
 function jsonRes(body: unknown, status = 200): Response {
@@ -320,7 +321,7 @@ test("GET /v1/metadata merges SteamGridDB + IGDB, caches internally with no-stor
   // Edge cache entry uses Worker's own origin and carries internal max-age TTL.
   const storedEntries = [...cache.stored.entries()];
   assert.equal(storedEntries.length, 1);
-  assert.ok(storedEntries[0][0].startsWith("https://proxy.test/__cache/v1/metadata?"));
+  assert.ok(storedEntries[0][0].startsWith("https://proxy.test/__cache/v2/metadata?"));
   assert.equal(storedEntries[0][1].headers.get("Cache-Control"), "public, max-age=604800");
 
   const sgdbCallsAfterFirst = sgdbHostCalls;
@@ -605,4 +606,14 @@ test("rate limiting preserves active limits at capacity, and kill-switch + valid
     { PROXY_DISABLED: "true" },
   );
   assert.equal(disabledRes.status, 503);
+});
+test("igdbPlayModes maps IGDB modes to the launcher's play-mode tags", () => {
+  const out = igdbPlayModes({
+    id: 1,
+    game_modes: [{ name: "Single player" }, { name: "Co-operative" }, { name: "Split screen" }],
+    multiplayer_modes: [{ offlinecoop: true, offlinecoopmax: 4, onlinecoop: true, splitscreen: true }, { offlinemax: 2 }],
+  });
+  assert.deepEqual(out.playModes, ["single", "coop", "coop_local", "coop_online", "shared_screen", "pvp_local"]);
+  assert.equal(out.maxLocalPlayers, 4);
+  assert.deepEqual(igdbPlayModes({ id: 2 }), { playModes: [], maxLocalPlayers: null });
 });

@@ -119,6 +119,13 @@ pub struct GameRecord {
     pub platform_achievements_earned: Option<u32>,
     pub platform_achievements_total: Option<u32>,
     pub platform_synced_at: Option<i64>,
+    /// How the game can be played (`scrapers::play_modes` tags: `single`, `coop_local`,
+    /// `shared_screen`, `pvp_online`, `controller`...). Empty = not known yet.
+    pub play_modes: Vec<String>,
+    /// Most players on one machine, when IGDB knows it (Steam doesn't say).
+    pub max_local_players: Option<u8>,
+    /// When the play modes were last looked up (so the background fill asks once).
+    pub play_modes_checked_at: Option<i64>,
 }
 
 impl Default for GameRecord {
@@ -181,6 +188,9 @@ impl Default for GameRecord {
             platform_achievements_earned: None,
             platform_achievements_total: None,
             platform_synced_at: None,
+            play_modes: Vec::new(),
+            max_local_players: None,
+            play_modes_checked_at: None,
         }
     }
 }
@@ -665,6 +675,12 @@ pub struct SmartList {
     pub state: String,
     pub min_rating: u8,
     pub favorites: bool,
+    /// Organizer play-mode filter id (`couch`, `coop_online`, `single`...); empty = any.
+    pub mode: String,
+    /// Least players on one machine (0 = any).
+    pub players: u8,
+    /// Only games with full controller support.
+    pub controller: bool,
 }
 
 /// Persisted as one JSON blob: `#[serde(default)]` fills missing fields from `Default` and

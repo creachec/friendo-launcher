@@ -8,6 +8,7 @@ import {
   pickBestTrailer,
   pickIgdbRating,
   type ArtworkSlot,
+  igdbPlayModes,
   type IgdbGameCandidate,
   type SteamGridGameCandidate,
 } from "./scoring.ts";
@@ -70,6 +71,8 @@ export interface IgdbResult {
   screenshots: string[];
   trailerUrl: string | null;
   igdbRating: number | null;
+  playModes: string[];
+  maxLocalPlayers: number | null;
   artworkChoices: {
     cover: ArtworkChoice[];
     hero: ArtworkChoice[];
@@ -378,7 +381,9 @@ async function queryIgdbGames(
     "fields name,summary,storyline,game_type.type,total_rating,total_rating_count,aggregated_rating,rating,first_release_date," +
     "cover.image_id,artworks.image_id,artworks.width,artworks.height,screenshots.image_id," +
     "genres.name,involved_companies.developer,involved_companies.publisher,involved_companies.company.name," +
-    "platforms.name,platforms.abbreviation,videos.name,videos.video_id; " +
+    "platforms.name,platforms.abbreviation,videos.name,videos.video_id," +
+    "game_modes.name,multiplayer_modes.offlinecoop,multiplayer_modes.offlinecoopmax,multiplayer_modes.offlinemax," +
+    "multiplayer_modes.onlinecoop,multiplayer_modes.onlinemax,multiplayer_modes.splitscreen; " +
     "limit 10;";
 
   let retriedAuth = false;
@@ -441,6 +446,8 @@ export async function fetchIgdbMetadata(
     screenshots: [],
     trailerUrl: null,
     igdbRating: null,
+    playModes: [],
+    maxLocalPlayers: null,
     artworkChoices: { cover: [], hero: [], banner: [] },
     failed: false,
   };
@@ -542,6 +549,7 @@ export async function fetchIgdbMetadata(
     screenshots,
     trailerUrl: pickBestTrailer(best.videos),
     igdbRating: pickIgdbRating(best),
+    ...igdbPlayModes(best),
     artworkChoices: {
       cover: coverChoices,
       hero: heroChoices,

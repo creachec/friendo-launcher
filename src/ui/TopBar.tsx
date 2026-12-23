@@ -6,6 +6,7 @@ import { useFocusable } from "../nav/focus";
 import { friends, profile, settings, unreadNotificationCount } from "../state/appStore";
 import { iconStroke } from "./controls";
 import { Glyph } from "./Glyph";
+import { PadBattery } from "./PadBattery";
 
 export function useClock(): Date {
   const [now, setNow] = useState(() => new Date());
@@ -70,6 +71,7 @@ export function TopBar(p: TopBarProps) {
         <Bell strokeWidth={iconStroke()} />
         {unread > 0 && <span class="badge-count">{unread > 99 ? "99+" : unread}</span>}
       </TopItem>
+      <PadBattery />
       <span class="clock" aria-label="Hora">
         {now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
       </span>

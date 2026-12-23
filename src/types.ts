@@ -32,6 +32,12 @@ export interface SmartList {
   state: string;
   minRating: number;
   favorites: boolean;
+  /** Play-mode filter id from `PLAY_MODE_FILTERS` (`couch`, `coop_online`...); "" = any. */
+  mode?: string;
+  /** Least players on one machine; 0 = any. */
+  players?: number;
+  /** Only games with full controller support. */
+  controller?: boolean;
 }
 
 export interface GameRecord {
@@ -93,6 +99,11 @@ export interface GameRecord {
   platformAchievementsEarned?: number | null;
   platformAchievementsTotal?: number | null;
   platformSyncedAt?: number | null;
+  /** How it can be played: `single`, `coop_local`, `shared_screen`, `pvp_online`, `controller`... (see `state/playModes.ts`). */
+  playModes?: string[];
+  /** Most players on one machine, when IGDB knows it. */
+  maxLocalPlayers?: number | null;
+  playModesCheckedAt?: number | null;
 }
 
 export interface LibraryScanResult {

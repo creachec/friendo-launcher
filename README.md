@@ -59,6 +59,7 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Foco espacial unificado**: navegue por qualquer tela só com o direcional.
 - **Glifos automáticos** de Xbox, PlayStation e Nintendo, conforme o controle conectado.
 - **Troca de A/B** opcional, no estilo Nintendo.
+- **Bateria do controle** na barra do topo e no HUD, com aviso quando um controle sem fio fica com bateria fraca (inclusive por cima do jogo).
 - **Remapeamento de botões e atalhos com o Guide** em **Ajustes › Controle**, com troca automática de conflitos, atualização dos glifos e verificação de 10 s ao mudar Confirmar/Voltar.
 - **Área segura para TV** calibrável de 0 a 10%.
 - **HDR unificado nos 9 temas**, inclusive Cristal: PNGs de 16 bits cICP (BT.2020/PQ), Display-P3 e controle de luminância via CSS, com fallback automático para SDR.
@@ -68,7 +69,8 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 
 - **Favoritos**, fila **Jogar depois** e status **Zerados**.
 - **Avaliação pessoal** de 1 a 5 estrelas.
-- **Coleções automáticas** por loja, gênero, progresso, nota e favoritos.
+- **Coleções automáticas** por loja, gênero, progresso, nota, favoritos e **modo de jogo** (co-op no sofá, tela dividida, competitivo local ou online, Remote Play Together, para jogar sozinho), número de pessoas e suporte completo a controle.
+- **No sofá**: lista pronta com os jogos para jogar junto na mesma TV. Os modos vêm da loja Steam e do IGDB e aparecem na ficha do jogo.
 - **Opções de inicialização** por jogo.
 - **Busca instantânea** tolerante a erros de digitação (botão `Y`).
 - **Armazenamento**: tamanho de instalação de cada jogo e espaço livre por unidade de disco.

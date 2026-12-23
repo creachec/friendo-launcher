@@ -33,6 +33,9 @@ pub struct ProxyMetadataResponse {
     pub screenshots: Vec<String>,
     pub trailer_url: Option<String>,
     pub igdb_rating: Option<u8>,
+    /// `scrapers::play_modes` tags (sent by proxy versions that know them).
+    pub play_modes: Vec<String>,
+    pub max_local_players: Option<u8>,
     pub sources_used: Vec<String>,
     #[serde(skip)]
     pub degraded: bool,
@@ -245,6 +248,7 @@ fn clean_opt_media(opt: &Option<String>) -> Option<String> {
 
 /// Applies sanitized proxy metadata into `game` without overwriting existing user/local values.
 pub fn apply_proxy_metadata(game: &mut GameRecord, resp: &ProxyMetadataResponse) {
+    super::play_modes::merge_into(game, &resp.play_modes, resp.max_local_players);
     if game.box_art_path.is_none() {
         game.box_art_path = clean_opt_media(&resp.box_art_url);
     }

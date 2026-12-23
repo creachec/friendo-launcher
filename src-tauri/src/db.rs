@@ -234,6 +234,15 @@ impl Database {
                 merged.achievements_unlocked = merged.achievements_unlocked.max(old.achievements_unlocked);
                 merged.achievements_total = merged.achievements_total.max(old.achievements_total);
                 merged.mastered_hardcore = merged.mastered_hardcore || old.mastered_hardcore;
+                if merged.play_modes.is_empty() {
+                    merged.play_modes = old.play_modes;
+                }
+                if merged.max_local_players.is_none() {
+                    merged.max_local_players = old.max_local_players;
+                }
+                if merged.play_modes_checked_at.is_none() {
+                    merged.play_modes_checked_at = old.play_modes_checked_at;
+                }
                 merged.added_at = old.added_at;
             }
         }
@@ -266,6 +275,60 @@ impl Database {
             ],
         )?;
         Ok(())
+    }
+
+    /// Writes looked-up play modes onto the latest stored record, under one lock, so a
+    /// favourite, art or rating saved meanwhile is never overwritten. Known modes are kept
+    /// when the lookup found none. Returns false when the game no longer exists.
+    pub fn set_play_modes(
+        &self,
+        game_id: &str,
+        modes: &[String],
+        max_local_players: Option<u8>,
+        checked_at: i64,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let raw: Option<String> = conn
+            .query_row("SELECT payload_json FROM games WHERE id = ?1", params![game_id], |r| r.get(0))
+            .optional()?;
+        let Some(raw) = raw else { return Ok(false) };
+        let mut game: GameRecord = serde_json::from_str(&raw)?;
+        if !modes.is_empty() {
+            game.play_modes = modes.to_vec();
+        }
+        if max_local_players.is_some() {
+            game.max_local_players = max_local_players;
+        }
+        game.play_modes_checked_at = Some(checked_at);
+        conn.execute(
+            "UPDATE games SET payload_json = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&game)?, game_id],
+        )?;
+        Ok(true)
+    }
+
+    /// Forgets every play-mode lookup so the next fill asks again (modes already known stay).
+    pub fn reset_play_modes_checked(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rows: Vec<(String, String)> = {
+            let mut stmt = conn.prepare("SELECT id, payload_json FROM games")?;
+            let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.flatten().collect()
+        };
+        let tx = conn.unchecked_transaction()?;
+        let mut n = 0;
+        {
+            let mut update = tx.prepare("UPDATE games SET payload_json = ?1 WHERE id = ?2")?;
+            for (id, raw) in rows {
+                let Ok(mut game) = serde_json::from_str::<GameRecord>(&raw) else { continue };
+                if game.play_modes_checked_at.take().is_some() {
+                    update.execute(params![serde_json::to_string(&game)?, id])?;
+                    n += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(n)
     }
 
     pub fn save_game_exact(&self, game: &GameRecord) -> Result<()> {
@@ -355,6 +418,15 @@ impl Database {
         }
         if current.igdb_rating.is_none() {
             current.igdb_rating = scraped.igdb_rating;
+        }
+        if current.play_modes.is_empty() && !scraped.play_modes.is_empty() {
+            current.play_modes = scraped.play_modes.clone();
+        }
+        if current.max_local_players.is_none() {
+            current.max_local_players = scraped.max_local_players;
+        }
+        if scraped.play_modes_checked_at.is_some() {
+            current.play_modes_checked_at = scraped.play_modes_checked_at;
         }
         if mark_scraped {
             current.scrape_state = "scraped".into();

@@ -689,6 +689,33 @@ html[data-input="pointer"] .hint:hover {
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
 }
+/* Controller battery: quiet next to the clock, the accent colour only when low. */
+.pad-battery {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--text-dim);
+}
+.pad-battery svg {
+  width: 2rem;
+  height: 2rem;
+}
+.pad-battery-slot {
+  font-size: 1rem;
+  font-weight: 800;
+}
+.pad-battery.is-low {
+  color: var(--accent);
+}
+.pad-battery[data-level="empty"] svg {
+  animation: pad-battery-pulse 1.6s var(--ease, ease-in-out) infinite;
+}
+@keyframes pad-battery-pulse {
+  50% { opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pad-battery[data-level="empty"] svg { animation: none; }
+}
 html[data-theme="palco"] .clock {
   font-family: var(--font-label);
   font-size: 2.25rem;

@@ -28,6 +28,7 @@ import {
   runLibraryScan,
   syncPlatformStats,
   fillMissingArt,
+  fillPlayModes,
   sessionRecap,
   settings,
   updateSettingsPatch,
@@ -69,6 +70,7 @@ import { IdleClock } from "../views/system/IdleClock";
 import { PowerMenu } from "../views/system/PowerMenu";
 import { Outlet, type ScreenRegistry } from "./Outlet";
 import { stageGame } from "./stage";
+import { startControllerBattery } from "../input/battery";
 
 const SCREENS: ScreenRegistry = {
   home: HomeScreen,
@@ -250,7 +252,8 @@ export function Shell() {
         else if (await api.refreshLocalInstalls().catch(() => 0)) games.value = await api.listGames();
       }
       if (api.isTauriRuntime()) void syncPlatformStats(true);
-      if (api.isTauriRuntime()) void fillMissingArt();
+      // Art first (it may learn play modes on the way), then the modes still missing.
+      if (api.isTauriRuntime()) void fillMissingArt().finally(() => void fillPlayModes());
     })();
 
     void api
@@ -316,6 +319,7 @@ export function Shell() {
     }).then((u) => unsubs.push(u));
     // Friendo Voice live: messages, presence, voice rooms.
     unsubs.push(startSocialLive());
+    unsubs.push(startControllerBattery());
     return () => unsubs.forEach((u) => u());
   }, []);
 

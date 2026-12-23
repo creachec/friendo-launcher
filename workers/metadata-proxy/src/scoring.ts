@@ -31,6 +31,49 @@ export interface IgdbGameCandidate {
   involved_companies?: IgdbCompanyLink[];
   platforms?: Array<{ name?: string; abbreviation?: string }>;
   videos?: Array<{ name?: string; video_id?: string }>;
+  game_modes?: Array<{ name?: string }>;
+  multiplayer_modes?: IgdbMultiplayerMode[];
+}
+
+export interface IgdbMultiplayerMode {
+  offlinecoop?: boolean;
+  offlinecoopmax?: number;
+  offlinemax?: number;
+  onlinecoop?: boolean;
+  onlinemax?: number;
+  splitscreen?: boolean;
+}
+
+/** Same tags and order as the launcher's `scrapers/play_modes.rs`. */
+export const PLAY_MODE_TAGS = [
+  "single", "multiplayer", "coop", "coop_local", "coop_online", "shared_screen",
+  "pvp", "pvp_local", "pvp_online", "mmo", "remote_play", "controller",
+] as const;
+
+/** IGDB `game_modes` + `multiplayer_modes` → play-mode tags and most players on one machine. */
+export function igdbPlayModes(game: IgdbGameCandidate): { playModes: string[]; maxLocalPlayers: number | null } {
+  const tags = new Set<string>();
+  for (const m of game.game_modes ?? []) {
+    const name = (m.name ?? "").toLowerCase();
+    if (name.includes("single")) tags.add("single");
+    else if (name.includes("massively") || name.includes("mmo")) tags.add("mmo");
+    else if (name.includes("co-op") || name.includes("cooperative")) tags.add("coop");
+    else if (name.includes("split")) tags.add("shared_screen");
+    else if (name.includes("multiplayer") || name.includes("battle royale")) tags.add("multiplayer");
+  }
+  let maxLocal: number | null = null;
+  for (const m of game.multiplayer_modes ?? []) {
+    if (m.offlinecoop) tags.add("coop_local");
+    if (m.onlinecoop) tags.add("coop_online");
+    if (m.splitscreen) tags.add("shared_screen");
+    const local = Math.max(m.offlinecoopmax ?? 0, m.offlinemax ?? 0);
+    if (local > 1) {
+      maxLocal = Math.max(maxLocal ?? 0, Math.min(64, local));
+      if (!m.offlinecoop) tags.add("pvp_local");
+    }
+    if ((m.onlinemax ?? 0) > 1 && !m.onlinecoop) tags.add("pvp_online");
+  }
+  return { playModes: PLAY_MODE_TAGS.filter((t) => tags.has(t)), maxLocalPlayers: maxLocal };
 }
 
 const ALLOWED_MEDIA_HOSTS = new Set([

@@ -141,6 +141,50 @@ fn allow_game_assets(app: &AppHandle, games: &[GameRecord]) {
     }
 }
 
+static PLAY_MODES_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Looks up play modes (co-op, split screen, online...) for games that don't have
+/// them yet. `refresh` asks again for every game (e.g. after the proxy learned modes).
+#[tauri::command]
+async fn fill_play_modes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    refresh: Option<bool>,
+) -> Result<usize, String> {
+    if PLAY_MODES_RUNNING.swap(true, Ordering::SeqCst) {
+        return Ok(0); // a fill is already running; its result reloads the library
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            PLAY_MODES_RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _done = Done;
+    let (db, vault) = (state.db.clone(), state.vault.clone());
+    let limit = if refresh.unwrap_or(false) {
+        let db = db.clone();
+        tokio::task::spawn_blocking(move || db.reset_play_modes_checked())
+            .await
+            .map_err(err_str)?
+            .map_err(err_str)?;
+        2000
+    } else {
+        250
+    };
+    let changed = scrapers::fill_play_modes(&db, &vault, limit).await.map_err(err_str)?;
+    if changed > 0 {
+        let _ = app.emit("library-art-updated", changed);
+    }
+    Ok(changed)
+}
+
+/// Last battery reading of the connected XInput pads (empty when none).
+#[tauri::command]
+fn get_controller_battery() -> Vec<input::battery::ControllerBattery> {
+    input::battery::latest()
+}
+
 #[tauri::command]
 async fn refresh_local_installs(state: State<'_, AppState>) -> Result<usize, String> {
     let db = state.db.clone();
@@ -2682,6 +2726,8 @@ pub fn run() {
                 game_running_flag.clone(),
                 initial_chord_map,
             );
+            // Controller battery: gauge in the top bar/HUD and a warning when it runs low.
+            input::battery::start(handle.clone());
             let hud_visible = gp_service.overlay_flag();
             if let Ok(mut guard) = app.state::<AppState>().gamepad_service.lock() {
                 *guard = Some(gp_service);
@@ -2815,6 +2861,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_controller_battery,
+            fill_play_modes,
             refresh_local_installs,
             scan_library,
             list_games,
