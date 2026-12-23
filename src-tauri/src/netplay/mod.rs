@@ -105,6 +105,8 @@ pub async fn detect_tailscale_status() -> TailscaleStatus {
     for bin in &candidates {
         let mut cmd = tokio::process::Command::new(bin);
         cmd.args(["status", "--json"]);
+        // If the timeout below fires, dropping the future must also end a hung tailscale.exe.
+        cmd.kill_on_drop(true);
         #[cfg(windows)]
         {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;

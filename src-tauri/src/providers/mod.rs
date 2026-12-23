@@ -129,8 +129,16 @@ pub async fn scan_all_providers(
 
     // Upsert all discovered records into SQLite
     let mut by_provider: HashMap<String, usize> = HashMap::new();
-    for game in &discovered {
-        if let Err(e) = db.upsert_game(game) {
+    let failed: HashMap<usize, anyhow::Error> = match db.upsert_games(&discovered) {
+        Ok(list) => list.into_iter().collect(),
+        Err(e) => {
+            // The transaction itself failed: nothing was saved.
+            warnings.push(format!("Falha ao salvar a biblioteca: {e}"));
+            (0..discovered.len()).map(|i| (i, anyhow::anyhow!("transação falhou"))).collect()
+        }
+    };
+    for (i, game) in discovered.iter().enumerate() {
+        if let Some(e) = failed.get(&i) {
             warnings.push(format!("Falha ao salvar {}: {e}", game.title));
             continue;
         }

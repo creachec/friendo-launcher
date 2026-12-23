@@ -41,7 +41,7 @@ import { iconStroke } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameOptions, playGame, scanLibraries } from "./gameActions";
 import { homeSection } from "./HomeScreen";
-import { achievementPct, playTime } from "../../state/gameStats";
+import { achievementPct, lastPlayed, playTime } from "../../state/gameStats";
 
 // ============================================================================
 // Barra Cruzada (layout of the Onda theme): categories in a horizontal bar,
@@ -105,7 +105,8 @@ function itemsFor(category: string): XbItem[] {
   switch (category) {
     case "inicio": {
       const list = [...libraryGames.value].sort(
-        (a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0) || a.sortKey.localeCompare(b.sortKey),
+        // `lastPlayed` also counts play in Steam and other stores, like the other layouts.
+        (a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || a.sortKey.localeCompare(b.sortKey),
       );
       if (list.length === 0) {
         return [
@@ -133,6 +134,8 @@ function itemsFor(category: string): XbItem[] {
       const summaries = [...achievements.value].filter((s) => s.total > 0).sort((a, b) => b.completionPct - a.completionPct);
       const unlocked = summaries.reduce((n, s) => n + s.unlocked, 0);
       const total = summaries.reduce((n, s) => n + s.total, 0);
+      // One lookup table instead of a full library scan per summary.
+      const gamesById = new Map(libraryGames.value.map((g) => [g.id, g] as const));
       return [
         {
           id: "xb:ach:all",
@@ -143,7 +146,7 @@ function itemsFor(category: string): XbItem[] {
           onConfirm: () => pushScreen("achievements"),
         },
         ...summaries.map((s) => {
-          const g = libraryGames.value.find((x) => x.id === s.gameId);
+          const g = gamesById.get(s.gameId);
           return {
             id: `xb:ach:${s.gameId}`,
             title: s.gameTitle,

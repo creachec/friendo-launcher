@@ -2946,10 +2946,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while running Friendo Launcher")
-        .run(|_, event| {
+        .run(|app, event| {
             // Never leave a game paused by the HUD when the launcher closes.
             if let tauri::RunEvent::Exit = event {
                 system::hud_focus::release();
+                // Never leave background apps (OneDrive, Teams...) frozen by Modo Gamer either.
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.sessions.modo_gamer.restore();
+                }
                 system::single_instance::release();
             }
         });

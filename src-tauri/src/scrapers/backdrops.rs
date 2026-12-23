@@ -76,6 +76,20 @@ fn original(html: &str) -> Option<String> {
 fn wide(w: u32, h: u32) -> bool {
     w >= 1280 && h >= 720 && w <= 5120 && h <= 2880 && (1.35..=3.4).contains(&(w as f32 / h as f32))
 }
+/// Network failures that may succeed on the next try (no connection, timeout, 5xx, 429).
+fn is_transient(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+            e.is_timeout()
+                || e.is_connect()
+                || e.is_request()
+                || e.status().is_some_and(|s| {
+                    s.is_server_error() || s == reqwest::StatusCode::TOO_MANY_REQUESTS
+                })
+        })
+    })
+}
+
 async fn bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
     let mut response = client.get(url).send().await?.error_for_status()?;
     let mut data = Vec::new();
@@ -231,7 +245,10 @@ async fn cached(data: &Path, url: &str) -> Result<Option<String>> {
         fs::create_dir_all(&dir).await?;
         if let Err(err) = download(url, &file).await {
             tracing::debug!("Fundo HD indisponível: {err}");
-            let _ = fs::write(miss, []).await;
+            // Offline, timeouts and server hiccups must not hide the art for 6 hours.
+            if !is_transient(&err) {
+                let _ = fs::write(miss, []).await;
+            }
             return Ok(None);
         }
         let _ = fs::remove_file(miss).await;
@@ -243,6 +260,12 @@ async fn cached(data: &Path, url: &str) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_and_size_failures_are_not_transient() {
+        assert!(!is_transient(&anyhow::anyhow!("Formato inesperado")));
+        assert!(!is_transient(&anyhow::anyhow!("Resolução insuficiente")));
+    }
     #[test]
     fn never_replace_custom_art() {
         let mut g = GameRecord {

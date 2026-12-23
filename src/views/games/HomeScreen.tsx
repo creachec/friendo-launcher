@@ -142,7 +142,8 @@ function Inicio() {
   const favorites = favoriteGames.value;
   const added = useMemo(
     () => [...all].sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0)).slice(0, 15),
-    [games.value],
+    // `all` (not `games`) so toggling hidden games refreshes this shelf too.
+    [all],
   );
   const cont = recent[0] ?? all[0] ?? null;
 

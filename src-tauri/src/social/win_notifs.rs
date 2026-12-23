@@ -126,7 +126,7 @@ impl NotificationHub {
             notif.body.trim()
         );
         let allowed = {
-            let mut guard = self.limiter.lock().unwrap();
+            let mut guard = self.limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.check_and_record(&dedup_key, notif.timestamp)
         };
 

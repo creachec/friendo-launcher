@@ -34,7 +34,7 @@ impl DiscordRpcManager {
     }
 
     pub fn set_enabled(&self, enabled: bool) {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.enabled = enabled;
         if !enabled {
             Self::disconnect_locked(&mut guard);
@@ -42,7 +42,7 @@ impl DiscordRpcManager {
     }
 
     pub fn set_client_id(&self, client_id: impl Into<String>) {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let next = client_id.into();
         if !next.trim().is_empty() && next != guard.client_id {
             Self::disconnect_locked(&mut guard);
@@ -51,7 +51,7 @@ impl DiscordRpcManager {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.inner.lock().unwrap().connected
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).connected
     }
 
     fn ensure_connected_locked(inner: &mut DiscordRpcInner) -> bool {
@@ -95,7 +95,7 @@ impl DiscordRpcManager {
         let details_owned = details.trim().to_string();
         let start = start_ts.unwrap_or_else(|| chrono::Utc::now().timestamp());
 
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !Self::ensure_connected_locked(&mut guard) {
             return false;
         }
@@ -144,7 +144,7 @@ impl DiscordRpcManager {
         let track_owned = track.trim().to_string();
         let artist_owned = artist.trim().to_string();
 
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !Self::ensure_connected_locked(&mut guard) {
             return false;
         }
@@ -177,7 +177,7 @@ impl DiscordRpcManager {
             status.trim().to_string()
         };
 
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !Self::ensure_connected_locked(&mut guard) {
             return false;
         }
@@ -201,14 +201,14 @@ impl DiscordRpcManager {
     }
 
     pub fn clear(&self) {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(client) = guard.client.as_mut() {
             let _ = client.clear_activity();
         }
     }
 
     pub fn disconnect(&self) {
-        let mut guard = self.inner.lock().unwrap();
+        let mut guard = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::disconnect_locked(&mut guard);
     }
 }

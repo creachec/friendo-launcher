@@ -127,7 +127,7 @@ impl GamepadService {
     }
 
     pub fn last_device_kind(&self) -> String {
-        self.last_device_kind.lock().unwrap().clone()
+        self.last_device_kind.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     pub fn toggle_overlay(&self, app: &tauri::AppHandle) -> bool {
@@ -660,7 +660,7 @@ fn run_gamepad_loop(
                 }
                 if current_device_kind != kind {
                     current_device_kind = kind.to_string();
-                    *last_device_kind.lock().unwrap() = current_device_kind.clone();
+                    *last_device_kind.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = current_device_kind.clone();
                 }
                 current_gamepad_name = gp.name().to_string();
 

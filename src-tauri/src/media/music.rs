@@ -172,8 +172,14 @@ fn stable_hash(input: &str) -> String {
 /// Parses standard LRC synced lyrics (`[mm:ss.xx]`, `[mm:ss.xxx]`, `[mm:ss]`,
 /// multiple timestamps per line, and `[offset:±ms]` header) into sorted `Vec<LyricsLine>`.
 pub fn parse_lrc(lrc: &str) -> Vec<LyricsLine> {
-    let ts_re = Regex::new(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]").expect("valid lrc regex");
-    let offset_re = Regex::new(r"(?i)\[offset:\s*([+-]?\d+)\s*\]").expect("valid offset regex");
+    static TS_RE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]").ok()
+    });
+    static OFFSET_RE: std::sync::LazyLock<Option<Regex>> =
+        std::sync::LazyLock::new(|| Regex::new(r"(?i)\[offset:\s*([+-]?\d+)\s*\]").ok());
+    let (Some(ts_re), Some(offset_re)) = (TS_RE.as_ref(), OFFSET_RE.as_ref()) else {
+        return Vec::new();
+    };
 
     let mut offset_sec = 0.0f64;
     if let Some(caps) = offset_re.captures(lrc) {

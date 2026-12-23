@@ -150,7 +150,11 @@ export class SoundEngine {
   private lastNav = -Infinity;
   private tickStep = 0;
   private serial = 0;
-  private fadeTimer?: number;
+  /**
+   * Handoff fades, one per element. The music player and the menu BGM fade independently, so
+   * resuming one must not cancel the other's fade-in (that left the music playing at volume 0).
+   */
+  private fades = new Map<HTMLMediaElement, number>();
   private bgmVolume = 0.35;
   private bgmEnabled = false;
   private buffers = new Map<string, Promise<AudioBuffer | null>>();
@@ -205,9 +209,31 @@ export class SoundEngine {
     return this.sfxVolume * .8 * EFFECT_LEVEL;
   }
 
-  private clearFade(): void {
-    if (this.fadeTimer !== undefined) window.clearInterval(this.fadeTimer);
-    this.fadeTimer = undefined;
+  /** Stops the handoff fade on `el`, or on every element when `el` is omitted. */
+  private clearFade(el?: HTMLMediaElement | null): void {
+    for (const [target, timer] of [...this.fades]) {
+      if (el && target !== el) continue;
+      window.clearInterval(timer);
+      this.fades.delete(target);
+    }
+  }
+
+  /** Runs `tick` every `everyMs` on `el` until it returns true, then calls `done`. */
+  private startFade(
+    el: HTMLMediaElement,
+    everyMs: number,
+    tick: (step: number) => boolean,
+    done: () => void = () => {},
+  ): void {
+    this.clearFade(el);
+    let step = 0;
+    const timer = window.setInterval(() => {
+      step += 1;
+      if (!tick(step)) return;
+      this.clearFade(el);
+      done();
+    }, everyMs);
+    this.fades.set(el, timer);
   }
 
   public setVolumes(sfx: number, bgm: number): void {
@@ -623,7 +649,6 @@ export class SoundEngine {
    * Smoothly fades out BGM / active music element and remembers exact playback second!
    */
   public fadeOutAndRememberPosition(externalAudioEl?: HTMLAudioElement | null): number {
-    this.clearFade();
     this.deferredMenuUrl = externalAudioEl ? null : (this.nextMenu?.url ?? this.deferredMenuUrl);
     this.cancelMenuChange();
     this.isStandbyMuted = true;
@@ -634,17 +659,20 @@ export class SoundEngine {
     if (targetAudio) {
       savedSec = targetAudio.currentTime || 0;
       this.rememberedPositionSec = savedSec;
+      this.clearFade(targetAudio);
       const startVol = targetAudio.volume;
-      let step = 0;
-      this.fadeTimer = window.setInterval(() => {
-        step += 1;
-        targetAudio.volume = Math.max(0, startVol * (1 - step / 8));
-        if (step >= 8) {
-          this.clearFade();
+      this.startFade(
+        targetAudio,
+        35,
+        (step) => {
+          targetAudio.volume = Math.max(0, startVol * (1 - step / 8));
+          return step >= 8;
+        },
+        () => {
           targetAudio.pause();
           targetAudio.volume = startVol;
-        }
-      }, 35);
+        },
+      );
     }
 
     return savedSec;
@@ -655,7 +683,6 @@ export class SoundEngine {
    * Restores exact remembered second and fades back in cleanly!
    */
   public resumeExactPosition(externalAudioEl?: HTMLAudioElement | null, overrideSec?: number | null): void {
-    this.clearFade();
     this.isStandbyMuted = false;
     const pendingUrl = externalAudioEl ? null : this.deferredMenuUrl;
     if (!externalAudioEl) this.deferredMenuUrl = null;
@@ -664,18 +691,20 @@ export class SoundEngine {
 
     if (targetAudio && resumeSec !== null && resumeSec >= 0) {
       try {
+        // Only this element's fade: the music player and the menu BGM resume independently.
+        this.clearFade(targetAudio);
         targetAudio.currentTime = resumeSec;
         const targetVol = externalAudioEl ? targetAudio.volume : this.ambientGain();
         targetAudio.volume = 0;
         void targetAudio.play().catch(() => {});
-        let step = 0;
-        this.fadeTimer = window.setInterval(() => {
-          step += 1;
-          targetAudio.volume = Math.min(targetVol, targetVol * (step / 10));
-          if (step >= 10) {
-            this.clearFade();
-          }
-        }, 40);
+        this.startFade(
+          targetAudio,
+          40,
+          (step) => {
+            targetAudio.volume = Math.min(targetVol, targetVol * (step / 10));
+            return step >= 10;
+          },
+        );
       } catch {
         // ignore seek errors
       }
