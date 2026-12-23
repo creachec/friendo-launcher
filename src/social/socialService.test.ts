@@ -1,9 +1,9 @@
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { messagesByChannel, profile } from "../state/appStore";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { messagesByChannel, profile, voiceCall } from "../state/appStore";
 import type { DirectMessage } from "../types";
-import { loadMessages, send, startSocialLive } from "./socialService";
+import { currentRoom, joinRoom, leaveRoom, loadMessages, send, startSocialLive, voiceAudio } from "./socialService";
 
 const originalProfile = profile.peek();
 const invite: DirectMessage = {
@@ -119,4 +119,200 @@ it("preserva convite já presente no cache quando chega eco ao vivo durante reca
   reload.finish([older]);
   await reload.result;
   expect(messagesByChannel.peek()["8"]).toEqual([older, invite]);
+});
+
+describe("salas de voz sem vazamento de microfone em saída e troca rápida", () => {
+  interface FakeRoomRecord {
+    token: string;
+    connected: boolean;
+    mic: boolean;
+    disconnected: boolean;
+  }
+
+  let rooms: FakeRoomRecord[] = [];
+  let holdConnect: ((token: string) => Promise<void>) | null = null;
+  let holdDisconnect: ((token: string) => Promise<void>) | null = null;
+
+  beforeEach(() => {
+    rooms = [];
+    holdConnect = null;
+    holdDisconnect = null;
+    vi.doMock("livekit-client", () => {
+      class FakeRoom {
+        rec: FakeRoomRecord;
+        localParticipant = {
+          setMicrophoneEnabled: async (on: boolean) => {
+            this.rec.mic = on;
+          },
+        };
+        constructor() {
+          this.rec = { token: "", connected: false, mic: false, disconnected: false };
+          rooms.push(this.rec);
+        }
+        on() {
+          return this;
+        }
+        async connect(_url: string, token: string) {
+          this.rec.token = token;
+          if (holdConnect) await holdConnect(token);
+          this.rec.connected = true;
+        }
+        async disconnect() {
+          if (holdDisconnect) await holdDisconnect(this.rec.token);
+          this.rec.disconnected = true;
+          this.rec.mic = false;
+        }
+      }
+      return {
+        Room: FakeRoom,
+        RoomEvent: {
+          TrackSubscribed: "TrackSubscribed",
+          TrackUnsubscribed: "TrackUnsubscribed",
+          ActiveSpeakersChanged: "ActiveSpeakersChanged",
+          Disconnected: "Disconnected",
+        },
+      };
+    });
+  });
+
+  afterEach(async () => {
+    ipc.mockResolvedValue({ connected: false, muted: false, deafened: false, participants: [] });
+    await leaveRoom();
+    voiceCall.value = { connected: false, muted: false, deafened: false, participants: [] };
+    vi.doUnmock("livekit-client");
+  });
+
+  const makeJoin = (id: string, name: string, token: string) => ({
+    call: { connected: true, muted: false, deafened: false, roomName: id, channelName: name, participants: [] },
+    livekit: { url: "wss://voice.example", token },
+  });
+
+  it("não abre o microfone se o usuário sair antes de join_voice_channel responder", async () => {
+    let finishJoin!: (v: unknown) => void;
+    ipc.mockImplementation((cmd: string) => {
+      if (cmd === "join_voice_channel") return new Promise((r) => { finishJoin = r; });
+      if (cmd === "leave_voice_channel") return Promise.resolve({ connected: false, muted: false, deafened: false, participants: [] });
+      return Promise.resolve(null);
+    });
+
+    const joining = joinRoom({ id: "chA", name: "Sala A", guildId: "g1" });
+    // Let joinRoom pass disconnectAudio() so join_voice_channel is actually in flight on IPC.
+    await Promise.resolve();
+    await leaveRoom();
+    finishJoin(makeJoin("chA", "Sala A", "tokA"));
+    await joining;
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(currentRoom.value).toBeNull();
+    expect(voiceAudio.value).toBe("off");
+    expect(rooms.some((r) => r.mic && !r.disconnected)).toBe(false);
+  });
+
+  it("descarta a resposta atrasada e mantém apenas um microfone aberto na troca rápida de sala", async () => {
+    let finishA!: (v: unknown) => void;
+    let finishB!: (v: unknown) => void;
+    ipc.mockImplementation((cmd: string, args?: { channelId?: string }) => {
+      if (cmd === "join_voice_channel" && args?.channelId === "ch1") return new Promise((r) => { finishA = r; });
+      if (cmd === "join_voice_channel" && args?.channelId === "ch2") return new Promise((r) => { finishB = r; });
+      if (cmd === "leave_voice_channel") return Promise.resolve({ connected: false, muted: false, deafened: false, participants: [] });
+      return Promise.resolve(null);
+    });
+
+    const p1 = joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
+    await Promise.resolve();
+    const p2 = joinRoom({ id: "ch2", name: "Sala 2", guildId: "g1" });
+    await Promise.resolve();
+    finishB(makeJoin("ch2", "Sala 2", "tok2"));
+    await p2;
+    await new Promise((r) => setTimeout(r, 15));
+    // Stale response from Sala 1 arrives after Sala 2 is already live.
+    finishA(makeJoin("ch1", "Sala 1", "tok1"));
+    await p1;
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(currentRoom.value?.channelId).toBe("ch2");
+    expect(voiceAudio.value).toBe("on");
+    const open = rooms.filter((r) => r.mic && !r.disconnected);
+    expect(open).toHaveLength(1);
+    expect(open[0].token).toBe("tok2");
+  });
+
+  it("desconecta a sala anterior ao trocar depois de já estar conectado no LiveKit", async () => {
+    ipc.mockImplementation((cmd: string, args?: { channelId?: string; channelName?: string }) => {
+      if (cmd === "join_voice_channel") {
+        return Promise.resolve(makeJoin(args?.channelId ?? "", args?.channelName ?? "", `tok_${args?.channelId}`));
+      }
+      if (cmd === "leave_voice_channel") return Promise.resolve({ connected: false, muted: false, deafened: false, participants: [] });
+      return Promise.resolve(null);
+    });
+
+    await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
+    await new Promise((r) => setTimeout(r, 15));
+    await joinRoom({ id: "ch2", name: "Sala 2", guildId: "g1" });
+    await new Promise((r) => setTimeout(r, 15));
+
+    const open = rooms.filter((r) => r.mic && !r.disconnected);
+    expect(open).toHaveLength(1);
+    expect(open[0].token).toBe("tok_ch2");
+    expect(rooms.find((r) => r.token === "tok_ch1")?.disconnected).toBe(true);
+  });
+
+  it("cancela conexão em andamento quando o overlay desconecta antes do LiveKit terminar", async () => {
+    let releaseLk!: () => void;
+    holdConnect = () => new Promise<void>((r) => { releaseLk = r; });
+    ipc.mockImplementation((cmd: string) => {
+      if (cmd === "join_voice_channel") return Promise.resolve(makeJoin("ch1", "Sala 1", "tok_slow"));
+      return Promise.resolve({ connected: false, muted: false, deafened: false, participants: [] });
+    });
+
+    await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(voiceAudio.value).toBe("connecting");
+
+    // In-game HUD leaves while LiveKit room.connect() is still pending (room === null).
+    await emit("social-voice-state", { connected: false, muted: false, deafened: false, participants: [] });
+    releaseLk();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(currentRoom.value).toBeNull();
+    expect(voiceAudio.value).toBe("off");
+    expect(rooms.every((r) => r.disconnected && !r.mic)).toBe(true);
+  });
+
+  it("não envia leave_voice_channel obsoleto se o usuário entrar noutra sala durante um disconnect lento", async () => {
+    let releaseDisc!: () => void;
+    let leaveCalls = 0;
+    ipc.mockImplementation((cmd: string, args?: { channelId?: string; channelName?: string }) => {
+      if (cmd === "join_voice_channel") {
+        return Promise.resolve(makeJoin(args?.channelId ?? "", args?.channelName ?? "", `tok_${args?.channelId}`));
+      }
+      if (cmd === "leave_voice_channel") {
+        leaveCalls += 1;
+        return Promise.resolve({ connected: false, muted: false, deafened: false, participants: [] });
+      }
+      return Promise.resolve(null);
+    });
+
+    await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
+    await new Promise((r) => setTimeout(r, 15));
+
+    holdDisconnect = (tok) => (tok === "tok_ch1" ? new Promise<void>((r) => { releaseDisc = r; }) : Promise.resolve());
+    const leaving = leaveRoom();
+    await Promise.resolve();
+    const joiningB = joinRoom({ id: "ch2", name: "Sala 2", guildId: "g1" });
+    await joiningB;
+    await new Promise((r) => setTimeout(r, 15));
+
+    releaseDisc();
+    await leaving;
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(leaveCalls).toBe(0);
+    expect(currentRoom.value?.channelId).toBe("ch2");
+    expect(voiceAudio.value).toBe("on");
+    const open = rooms.filter((r) => r.mic && !r.disconnected);
+    expect(open).toHaveLength(1);
+    expect(open[0].token).toBe("tok_ch2");
+    holdDisconnect = null;
+  });
 });

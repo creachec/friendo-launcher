@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::Emitter;
@@ -577,6 +577,8 @@ pub struct FriendoVoiceManager {
     voice_state: Arc<Mutex<VoiceCallState>>,
     active_voice_guild_id: Arc<Mutex<Option<String>>>,
     active_voice_channel_id: Arc<Mutex<Option<String>>>,
+    /// Bumped on every join/leave/logout: discards a `join_voice_channel` whose token fetch finished after a leave or newer join.
+    voice_op_gen: AtomicU64,
     /// Who is in which voice room (channel id → members), from READY + VOICE_STATE_UPDATE.
     voice_rooms: Arc<Mutex<HashMap<String, Vec<RoomPresence>>>>,
     /// Servers from READY (fallback when the REST list fails).
@@ -600,6 +602,7 @@ impl FriendoVoiceManager {
             voice_state: Arc::new(Mutex::new(VoiceCallState::default())),
             active_voice_guild_id: Arc::new(Mutex::new(None)),
             active_voice_channel_id: Arc::new(Mutex::new(None)),
+            voice_op_gen: AtomicU64::new(0),
             voice_rooms: Arc::new(Mutex::new(HashMap::new())),
             guild_cache: Arc::new(Mutex::new(Vec::new())),
             user_names: Arc::new(Mutex::new(HashMap::new())),
@@ -678,6 +681,7 @@ impl FriendoVoiceManager {
     }
 
     pub fn logout(&self, vault: &SecretVault) -> Result<()> {
+        self.voice_op_gen.fetch_add(1, Ordering::SeqCst);
         self.stop_gateway();
         vault.set_secret(VAULT_TOKEN_KEY, "")?;
         *self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -1189,6 +1193,7 @@ impl FriendoVoiceManager {
         channel_name: &str,
         guild_id: Option<&str>,
     ) -> Result<(VoiceCallState, Option<VoiceTokenResponse>)> {
+        let op = self.voice_op_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let token_resp = if let Some(token) = self.load_token(vault) {
             self.fetch_voice_token(&settings.friendo_voice_media_url, &token, channel_id, Some("voice"))
                 .await
@@ -1196,24 +1201,30 @@ impl FriendoVoiceManager {
         } else {
             None
         };
+        if self.voice_op_gen.load(Ordering::SeqCst) != op {
+            return Ok((self.voice_state(), None));
+        }
 
         let self_name = self
             .current_user
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(SpacebarUser::display_name)
             .unwrap_or_else(|| settings.profile_display_name.clone());
         let self_id = self
             .current_user
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|u| u.id.clone())
             .unwrap_or_else(|| "local_self".into());
 
         let state = {
             let mut vs = self.voice_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if vs.room_name.as_deref() != Some(channel_id) {
+                vs.participants.clear();
+            }
             vs.connected = true;
             vs.room_name = Some(channel_id.to_string());
             vs.channel_name = Some(channel_name.to_string());
@@ -1245,6 +1256,7 @@ impl FriendoVoiceManager {
     }
 
     pub fn leave_voice_channel(&self) -> VoiceCallState {
+        self.voice_op_gen.fetch_add(1, Ordering::SeqCst);
         let guild_id = self.active_voice_guild_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         *self.active_voice_channel_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
@@ -3203,6 +3215,75 @@ mod tests {
         assert_eq!(s2.token, "legacy_token_0987654321");
         assert_eq!(s2.email.as_deref(), Some("legacy@example.com"));
         assert_eq!(s2.api_url, DEFAULT_SPACEBAR_API);
+    }
+
+    #[test]
+    fn stale_join_after_leave_never_overwrites_state_or_sends_voice_state() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let (got_req_tx, got_req_rx) = tokio::sync::oneshot::channel::<()>();
+
+            // Fake media server that holds the token response until leave_voice_channel runs.
+            let server = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = got_req_tx.send(());
+                    let _ = release_rx.await;
+                    let body = r#"{"token":"tok_late","url":"wss://voice.example"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            let tmp = std::env::temp_dir().join(format!("friendo_fv_race_{}", uuid::Uuid::new_v4()));
+            let vault = SecretVault::new(tmp.clone());
+            vault.set_secret(VAULT_TOKEN_KEY, "test_token").unwrap();
+            let mut settings = ShellSettings::default();
+            settings.friendo_voice_media_url = format!("http://{addr}");
+
+            let mgr = Arc::new(FriendoVoiceManager::new().unwrap());
+            let (gw_tx, mut gw_rx) = mpsc::unbounded_channel::<GatewayCommand>();
+            *mgr.gateway_tx.lock().unwrap() = Some(gw_tx);
+
+            let mgr_join = Arc::clone(&mgr);
+            let join_task = tokio::spawn(async move {
+                mgr_join
+                    .join_voice_channel(&vault, &settings, "ch_old", "Sala Antiga", Some("g1"))
+                    .await
+            });
+
+            got_req_rx.await.unwrap();
+            let left = mgr.leave_voice_channel();
+            assert!(!left.connected);
+            let _ = release_tx.send(());
+
+            let (state, token) = join_task.await.unwrap().unwrap();
+            assert!(!state.connected, "stale join must not re-mark voice state connected");
+            assert!(token.is_none(), "stale join must not return a LiveKit token");
+            assert!(!mgr.voice_state().connected);
+            assert!(mgr.active_voice_channel_id.lock().unwrap().is_none());
+
+            // Only the leave VoiceState(None) should have been queued on the gateway, never ch_old.
+            let mut sent_channels = Vec::new();
+            while let Ok(cmd) = gw_rx.try_recv() {
+                if let GatewayCommand::VoiceState { channel_id, .. } = cmd {
+                    sent_channels.push(channel_id);
+                }
+            }
+            assert_eq!(sent_channels, vec![None]);
+
+            let _ = server.await;
+            let _ = std::fs::remove_dir_all(&tmp);
+        });
     }
 
     #[test]

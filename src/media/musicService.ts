@@ -55,6 +55,8 @@ export function playTrack(track: MusicTrack, list?: MusicTrack[]): void {
   durationSec.value = track.durationSec;
   a.src = api.toAssetUrl(track.filePath) ?? track.filePath;
   a.currentTime = 0;
+  soundEngine.cancelFade(a);
+  a.volume = Math.max(0, Math.min(1, settings.peek().musicVolume));
   // The launcher's ambient music would fight the song.
   soundEngine.stopAmbientBgm();
   void a.play().catch(() => {});
@@ -114,7 +116,9 @@ export function seekBy(deltaSec: number): void {
 }
 
 export function stopMusic(): void {
+  pausedForGame = false;
   if (!audio) return;
+  soundEngine.cancelFade(audio);
   audio.pause();
   audio.removeAttribute("src");
   currentTrack.value = null;
@@ -138,9 +142,20 @@ export async function smtcAction(cmd: api.SmtcCommandKind): Promise<void> {
 }
 
 // Volume follows the settings.
+let lastMusicVolume = settings.peek().musicVolume;
 effect(() => {
-  const v = settings.value.musicVolume;
-  if (audio) audio.volume = Math.max(0, Math.min(1, v));
+  const v = Math.max(0, Math.min(1, settings.value.musicVolume));
+  const changed = v !== lastMusicVolume;
+  lastMusicVolume = v;
+  if (!audio) return;
+  if (changed) {
+    // Changing volume during a standby fade-out must still finish pausing the track
+    // while keeping the remembered position and new target volume for resume.
+    const mustStayPaused = Boolean(activeSession.peek()) && !settings.peek().allowMusicDuringStandby && pausedForGame;
+    soundEngine.cancelFade(audio, mustStayPaused);
+    if (mustStayPaused) audio.pause();
+  }
+  audio.volume = v;
 });
 
 // A game starts: fade out and remember the position (unless the user wants

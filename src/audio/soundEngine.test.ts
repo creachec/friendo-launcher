@@ -236,6 +236,72 @@ describe("quiet mix across all windows", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("keeps the music player fading back in even when stopAmbientBgm, setVolumes or blend run", async () => {
+    vi.useFakeTimers();
+    class FakeAudio extends EventTarget {
+      volume = .75;
+      currentTime = 42;
+      paused = false;
+      pause = vi.fn(() => { this.paused = true; });
+      play = vi.fn(async () => { this.paused = false; });
+      removeAttribute = vi.fn();
+      load = vi.fn();
+    }
+    vi.stubGlobal("Audio", FakeAudio);
+    const engine = new SoundEngine();
+    engine.setVolumes(1, .8);
+    // Player stopped ambient BGM before the game, so customBgmAudio is null.
+    engine.stopAmbientBgm();
+    const music = new FakeAudio();
+
+    engine.fadeOutAndRememberPosition(music as unknown as HTMLAudioElement);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(music.paused).toBe(true);
+    expect(music.volume).toBeCloseTo(.75, 5);
+
+    // Game closes: musicService starts fading the player in from 0, then Shell.tsx calls
+    // stopAmbientBgm() because playingMedia became true, and volume/theme helpers may also run.
+    engine.resumeExactPosition(music as unknown as HTMLAudioElement);
+    expect(music.volume).toBe(0);
+    engine.stopAmbientBgm();
+    engine.setVolumes(1, .4);
+    engine.playSoundbite("theme.mp3", true);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(music.paused).toBe(false);
+    expect(music.currentTime).toBe(42);
+    expect(music.volume).toBeCloseTo(.75, 5);
+  });
+
+  it("restores full player volume and separate position even if a game exits mid-fade-out", async () => {
+    vi.useFakeTimers();
+    class FakeAudio extends EventTarget {
+      volume = 1;
+      currentTime = 10;
+      pause = vi.fn();
+      play = vi.fn(async () => {});
+      removeAttribute = vi.fn();
+      load = vi.fn();
+    }
+    vi.stubGlobal("Audio", FakeAudio);
+    const engine = new SoundEngine();
+    engine.setVolumes(.7, .35);
+    engine.startAmbientBgm();
+    const music = new FakeAudio();
+    music.volume = .6;
+    music.currentTime = 55;
+
+    // Fade out player and menu, then interrupt halfway through the 280 ms fade-out.
+    engine.fadeOutAndRememberPosition(music as unknown as HTMLAudioElement);
+    engine.fadeOutAndRememberPosition();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(music.volume).toBeLessThan(.6);
+
+    engine.resumeExactPosition(music as unknown as HTMLAudioElement);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(music.currentTime).toBe(55);
+    expect(music.volume).toBeCloseTo(.6, 5);
+  });
+
   it("holds the quieter music level through ducking, handoff and mute", async () => {
     vi.useFakeTimers();
     const players: FakeAudio[] = [];
