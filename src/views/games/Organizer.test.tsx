@@ -103,6 +103,8 @@ it("lista os jogos do sofá, filtra por número de pessoas e procura os modos de
   expect(root.textContent).toContain("Co-op no sofá · até 4");
   await click("org:couch-players");await click("org:couch-players");
   expect(root.textContent).toContain("No sofá · 1");
+  await click("org:couch-controller");
+  expect(root.textContent).toContain("No sofá · 0");
   await click("org:modes-refresh");
   expect(fill).toHaveBeenCalledWith(true);
 });

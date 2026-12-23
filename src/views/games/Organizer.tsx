@@ -91,13 +91,14 @@ export function Organizer() {
   const [draft,setDraft] = useState<SmartList|null>(null);
   const [editing,setEditing] = useState(-1);
   const [couchPlayers,setCouchPlayers] = useState("0");
+  const [couchController,setCouchController] = useState(false);
   const [lookingUp,setLookingUp] = useState(false);
   const s = settings.value;
   const games = libraryGames.value;
   const lists = s.smartLists;
   const index = tab.startsWith("custom:") ? Number(tab.slice(7)) : -1;
   const saved = lists[index];
-  const rules = draft || saved || (tab==="couch" ? {...emptyList,mode:"couch",players:+couchPlayers} :
+  const rules = draft || saved || (tab==="couch" ? {...emptyList,mode:"couch",players:+couchPlayers,controller:couchController} :
     {...emptyList,state:tab,minRating:tab==="ratings" ? 1 : 0});
   const showModes = tab==="couch" || !!rules.mode || !!rules.players || !!rules.controller;
   const results = selectGames(rules,games,s);
@@ -172,6 +173,7 @@ export function Organizer() {
       </FormSection>}
       {!draft && tab==="couch" && <FormSection title="Jogar junto" desc="Jogos para mais de uma pessoa na mesma TV: co-op, competitivo e tela dividida.">
         <PickerRow id="org:couch-players" label="Quantas pessoas" options={PLAYER_OPTIONS} value={couchPlayers} onChange={setCouchPlayers} />
+        <ToggleRow id="org:couch-controller" label="Só com suporte completo a controle" value={couchController} onChange={setCouchController} />
         <ActionRow id="org:modes-refresh" icon={RefreshCw} label={lookingUp ? "Procurando modos de jogo…" : "Procurar modos de jogo de novo"}
           disabled={lookingUp} onConfirm={()=>void lookUpModes()} />
       </FormSection>}
