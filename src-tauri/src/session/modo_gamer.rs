@@ -98,7 +98,7 @@ impl ModoGamerManager {
     }
 
     pub fn status(&self) -> ModoGamerStatus {
-        let st = self.inner.lock().unwrap();
+        let st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::build_status(&st)
     }
 
@@ -108,7 +108,7 @@ impl ModoGamerManager {
         wsl_shutdown_enabled: bool,
         target_processes: Option<Vec<String>>,
     ) -> ModoGamerStatus {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         st.enabled = enabled;
         st.wsl_shutdown_enabled = wsl_shutdown_enabled;
         if let Some(list) = target_processes {
@@ -123,7 +123,7 @@ impl ModoGamerManager {
     /// Activates Modo Gamer: suspends allowlisted background processes (reversible!) and optionally
     /// shuts down idle WSL2 VMs to reclaim RAM.
     pub fn activate(&self) -> ModoGamerStatus {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if st.active {
             return Self::build_status(&st);
         }
@@ -183,7 +183,7 @@ impl ModoGamerManager {
 
     /// Restores every thread suspended during `activate()`.
     pub fn restore(&self) -> ModoGamerStatus {
-        let mut st = self.inner.lock().unwrap();
+        let mut st = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let entries = std::mem::take(&mut st.suspended);
         for rec in entries {
             resume_threads(&rec.tids);

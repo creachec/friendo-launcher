@@ -71,7 +71,7 @@ fn pause_target(enabled: bool, pids: &[u32], owner: u32) -> Option<u32> {
 // Rapid close/reopen invalidates both the worker and its queued UI callback.
 pub fn begin_open() -> u64 {
     STATE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    let mut guard = HELD.lock().unwrap();
+    let mut guard = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(old) = guard.as_mut() {
         resume(old);
     }
@@ -84,7 +84,7 @@ pub fn begin_open() -> u64 {
 }
 
 pub fn is_open() -> bool {
-    HELD.lock().unwrap().is_some()
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
 }
 
 pub fn current_ticket() -> Option<u64> {
@@ -112,7 +112,7 @@ pub fn hud_shown(app: &tauri::AppHandle, ticket: u64, game_pids: Vec<u32>, enabl
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         {
-            let mut guard = HELD.lock().unwrap();
+            let mut guard = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let Some(held) = guard.as_mut().filter(|h| h.ticket == ticket && !h.closing) else {
                 return;
             };
@@ -149,7 +149,7 @@ pub fn window_to_give_back(
 }
 
 fn pause_game(ticket: u64, pids: &[u32]) -> bool {
-    let mut guard = HELD.lock().unwrap();
+    let mut guard = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(held) = guard.as_mut() else {
         return false;
     };
@@ -182,7 +182,7 @@ fn pause_game(ticket: u64, pids: &[u32]) -> bool {
 /// answers, so hiding first froze the launcher (Guide pressed to close the HUD).
 pub fn before_hide() {
     mark_hidden_now();
-    let mut guard = HELD.lock().unwrap();
+    let mut guard = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(held) = guard.as_mut() else { return };
     crate::system::diag::log(format!("before_hide: resume {:?}", held.suspended));
     held.closing = true;
@@ -220,7 +220,7 @@ pub fn hud_hidden(app: &tauri::AppHandle) {
 /// Resumes and unmutes whatever the HUD paused (HUD closed, game ended, launcher exiting).
 /// Returns the window to give the foreground back to.
 pub fn release() -> isize {
-    let Some(mut held) = HELD.lock().unwrap().take() else {
+    let Some(mut held) = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else {
         return 0;
     };
     resume(&mut held);
@@ -473,16 +473,16 @@ mod tests {
         assert!(!pause_game(stale, &[pid]));
         assert!(pause_game(ticket, &[pid]));
         assert!(!pause_game(ticket, &[pid]));
-        assert_eq!(HELD.lock().unwrap().as_ref().unwrap().suspended, vec![pid]);
+        assert_eq!(HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().unwrap().suspended, vec![pid]);
         child.stdin.take().unwrap().write_all(b"test\r\n").unwrap();
         std::thread::sleep(Duration::from_millis(150));
         assert!(child.try_wait().unwrap().is_none());
         // Guide pressed to close: the game runs again before the HUD hides.
         before_hide();
-        assert!(HELD.lock().unwrap().as_ref().unwrap().suspended.is_empty());
+        assert!(HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().unwrap().suspended.is_empty());
         // The UI thread's pause arriving late does nothing.
         assert!(!pause_game(ticket, &[pid]));
-        assert!(HELD.lock().unwrap().as_ref().unwrap().suspended.is_empty());
+        assert!(HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().unwrap().suspended.is_empty());
         release();
         let start = Instant::now();
         while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(3) {

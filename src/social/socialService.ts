@@ -175,6 +175,8 @@ interface LkGlobal {
 
 let lkPromise: Promise<LkGlobal> | null = null;
 let room: LkRoom | null = null;
+/** Bumped on every connect/disconnect: a connect that finishes after the user left is discarded. */
+let audioGen = 0;
 const audioEls = new Map<string, HTMLMediaElement>();
 const videoTracks = new Map<string, LkTrack>();
 
@@ -197,12 +199,16 @@ function applyDeafen(): void {
 }
 
 async function connectAudio(access: { url: string; token: string }): Promise<void> {
+  const gen = ++audioGen;
+  const stale = () => gen !== audioGen;
   voiceAudio.value = "connecting";
   try {
     const Lk = await loadLivekit();
+    if (stale()) return;
     const r = new Lk.Room({ adaptiveStream: true, dynacast: true });
     const E = Lk.RoomEvent;
     r.on(E.TrackSubscribed, (...args) => {
+      if (stale()) return;
       const [track, , participant] = args as [LkTrack, unknown, LkParticipant];
       const key = `${participant.identity}:${track.source ?? track.kind}`;
       if (track.kind === "audio") {
@@ -227,27 +233,41 @@ async function connectAudio(access: { url: string; token: string }): Promise<voi
       }
     });
     r.on(E.ActiveSpeakersChanged, (...args) => {
+      if (stale()) return;
       const [speakers] = args as [LkParticipant[]];
       speakingIds.value = new Set(speakers.map((p) => baseIdentity(p.identity)));
     });
     r.on(E.Disconnected, () => {
-      voiceAudio.value = "off";
-      speakingIds.value = new Set();
-      streams.value = [];
+      if (stale()) return;
+      // Dropped by the network: release the dead room and its <audio> elements too.
+      if (room === r) void disconnectAudio();
+      else {
+        voiceAudio.value = "off";
+        speakingIds.value = new Set();
+        streams.value = [];
+      }
     });
     await r.connect(access.url, access.token);
+    // The user left or switched rooms while we were connecting: never open the mic here.
+    if (stale()) {
+      await r.disconnect().catch(() => {});
+      return;
+    }
     room = r;
     await r.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {
       pushToast({ kind: "error", title: "Microfone indisponível", body: "Você entra ouvindo; confira a permissão do microfone." });
     });
+    if (stale()) return;
     voiceAudio.value = "on";
   } catch (e) {
+    if (stale()) return;
     voiceAudio.value = "unavailable";
     pushToast({ kind: "error", title: "Sem áudio na sala", body: String(e instanceof Error ? e.message : e) });
   }
 }
 
 async function disconnectAudio(): Promise<void> {
+  audioGen++;
   const r = room;
   room = null;
   for (const el of audioEls.values()) el.remove();

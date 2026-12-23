@@ -1651,7 +1651,8 @@ export async function pickFile(filters?: FileDialogFilter[]): Promise<string | n
     });
     return typeof selected === "string" ? selected : null;
   } catch {
-    return safeInvoke<string | null>("pick_file", { filters }, () => null);
+    // There is no `pick_file` backend command: treat a failed dialog as "nothing picked".
+    return null;
   }
 }
 
@@ -1664,7 +1665,8 @@ export async function pickSaveFile(
     const selected = await dialogSave({ defaultPath, filters });
     return selected ?? null;
   } catch {
-    return defaultPath;
+    // Never write somewhere the user didn't choose (a bare file name lands in the process folder).
+    return null;
   }
 }
 
@@ -1678,7 +1680,8 @@ export async function pickFolder(): Promise<string | null> {
     if (typeof selected === "string") return selected;
     return null;
   } catch {
-    return safeInvoke<string | null>("pick_folder", undefined, () => null);
+    // There is no `pick_folder` backend command: treat a failed dialog as "nothing picked".
+    return null;
   }
 }
 

@@ -138,11 +138,32 @@ impl Database {
     }
 
     pub fn upsert_game(&self, game: &GameRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::upsert_game_on(&conn, game)
+    }
+
+    /// Upserts a whole scan in one transaction (one disk sync instead of one per game).
+    /// Returns the index and error of every record that failed; the others are kept.
+    pub fn upsert_games(&self, games: &[GameRecord]) -> Result<Vec<(usize, anyhow::Error)>> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tx = conn.unchecked_transaction()?;
+        let mut failed = Vec::new();
+        for (i, game) in games.iter().enumerate() {
+            if let Err(e) = Self::upsert_game_on(&tx, game) {
+                failed.push((i, e));
+            }
+        }
+        tx.commit()?;
+        Ok(failed)
+    }
+
+    fn upsert_game_on(conn: &Connection, game: &GameRecord) -> Result<()> {
         // Preserve user customizations (play_time_ms, favorite, hidden, art overrides) when rescanning
         let existing_json: Option<String> = conn
-            .query_row(
+            .prepare_cached(
                 "SELECT payload_json FROM games WHERE id = ?1 OR (provider = ?2 AND provider_game_id = ?3)",
+            )?
+            .query_row(
                 params![game.id, game.provider.as_str(), game.provider_game_id],
                 |r| r.get(0),
             )
@@ -248,7 +269,7 @@ impl Database {
         }
 
         let payload = serde_json::to_string(&merged)?;
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO games (id, provider, provider_game_id, platform_id, title, sort_key, play_time_ms, last_played_at, favorite, hidden, payload_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
@@ -260,7 +281,8 @@ impl Database {
                favorite = excluded.favorite,
                hidden = excluded.hidden,
                payload_json = excluded.payload_json",
-            params![
+        )?
+        .execute(params![
                 merged.id,
                 merged.provider.as_str(),
                 merged.provider_game_id,
@@ -272,8 +294,7 @@ impl Database {
                 merged.favorite as i32,
                 merged.hidden as i32,
                 payload,
-            ],
-        )?;
+            ])?;
         Ok(())
     }
 
@@ -332,7 +353,7 @@ impl Database {
     }
 
     pub fn save_game_exact(&self, game: &GameRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let payload = serde_json::to_string(game)?;
         conn.execute(
             "INSERT INTO games (id, provider, provider_game_id, platform_id, title, sort_key, play_time_ms, last_played_at, favorite, hidden, payload_json)
@@ -455,7 +476,7 @@ impl Database {
     }
 
     pub fn list_games(&self) -> Result<Vec<GameRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare("SELECT payload_json FROM games ORDER BY last_played_at DESC, sort_key ASC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -470,7 +491,7 @@ impl Database {
     }
 
     pub fn get_game(&self, id: &str) -> Result<Option<GameRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let raw: Option<String> = conn
             .query_row("SELECT payload_json FROM games WHERE id = ?1", params![id], |r| r.get(0))
             .optional()?;
@@ -481,7 +502,7 @@ impl Database {
     }
 
     pub fn record_session(&self, recap: &SessionRecap) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let json = serde_json::to_string(recap)?;
         conn.execute(
             "INSERT OR REPLACE INTO play_sessions (id, game_id, started_at, ended_at, duration_ms, recap_json)
@@ -499,7 +520,7 @@ impl Database {
     }
 
     pub fn recent_sessions(&self, limit: usize) -> Result<Vec<SessionRecap>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare("SELECT recap_json FROM play_sessions ORDER BY ended_at DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
@@ -586,7 +607,7 @@ impl Database {
     }
 
     pub fn upsert_achievements(&self, game_id: &str, items: &[AchievementRecord]) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.unchecked_transaction()?;
         for a in items {
             let json = serde_json::to_string(a)?;
@@ -601,7 +622,7 @@ impl Database {
     }
 
     pub fn list_achievements(&self, game_id: Option<&str>) -> Result<Vec<AchievementRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = Vec::new();
         if let Some(gid) = game_id {
             let mut stmt = conn.prepare("SELECT payload_json FROM achievements WHERE game_id = ?1")?;
@@ -622,7 +643,7 @@ impl Database {
     }
 
     pub fn get_kv<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let raw: Option<String> = conn
             .query_row("SELECT value_json FROM kv_store WHERE key = ?1", params![key], |r| r.get(0))
             .optional()?;
@@ -633,7 +654,7 @@ impl Database {
     }
 
     pub fn set_kv<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let json = serde_json::to_string(value)?;
         conn.execute(
             "INSERT OR REPLACE INTO kv_store (key, value_json) VALUES (?1, ?2)",
@@ -654,7 +675,7 @@ impl Database {
     }
 
     pub fn push_notification(&self, notif: &DashNotification) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let json = serde_json::to_string(notif)?;
         conn.execute(
             "INSERT OR REPLACE INTO notifications (id, timestamp, read, payload_json) VALUES (?1, ?2, ?3, ?4)",
@@ -664,7 +685,7 @@ impl Database {
     }
 
     pub fn list_notifications(&self, limit: usize) -> Result<Vec<DashNotification>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare("SELECT payload_json FROM notifications ORDER BY timestamp DESC LIMIT ?1")?;
         let mut out = Vec::new();
         for row in stmt.query_map(params![limit as i64], |r| r.get::<_, String>(0))?.flatten() {
@@ -676,37 +697,46 @@ impl Database {
     }
 
     pub fn mark_all_notifications_read(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare("SELECT id, payload_json FROM notifications WHERE read = 0")?;
         let rows: Vec<(String, String)> = stmt
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .flatten()
             .collect();
         drop(stmt);
-        for (id, raw) in rows {
-            if let Ok(mut n) = serde_json::from_str::<DashNotification>(&raw) {
-                n.read = true;
-                let updated = serde_json::to_string(&n)?;
-                conn.execute(
-                    "UPDATE notifications SET read = 1, payload_json = ?1 WHERE id = ?2",
-                    params![updated, id],
-                )?;
+        // One transaction: a single disk sync instead of one per notification.
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut update =
+                tx.prepare("UPDATE notifications SET read = 1, payload_json = ?1 WHERE id = ?2")?;
+            for (id, raw) in rows {
+                if let Ok(mut n) = serde_json::from_str::<DashNotification>(&raw) {
+                    n.read = true;
+                    let updated = serde_json::to_string(&n)?;
+                    update.execute(params![updated, id])?;
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
     /// Deletes notifications: the given ids, or every read one when `ids` is None.
     /// A notification is shown until it is read, then it goes away.
     pub fn delete_notifications(&self, ids: Option<&[String]>) -> Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let n = match ids {
             None => conn.execute("DELETE FROM notifications WHERE read = 1", [])?,
             Some(list) => {
+                let tx = conn.unchecked_transaction()?;
                 let mut total = 0;
-                for id in list {
-                    total += conn.execute("DELETE FROM notifications WHERE id = ?1", params![id])?;
+                {
+                    let mut delete = tx.prepare("DELETE FROM notifications WHERE id = ?1")?;
+                    for id in list {
+                        total += delete.execute(params![id])?;
+                    }
                 }
+                tx.commit()?;
                 total
             }
         };
@@ -730,7 +760,7 @@ impl Database {
     }
 
     pub fn list_chat_messages(&self, channel_id: &str, limit: usize) -> Result<Vec<DirectMessage>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn.prepare(
             "SELECT payload_json FROM chat_messages WHERE channel_id = ?1 ORDER BY timestamp DESC, rowid DESC LIMIT ?2",
         )?;

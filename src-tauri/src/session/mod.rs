@@ -20,6 +20,8 @@ use tauri::Emitter;
 
 const STARTUP_WAIT_SECS: u64 = 45;
 const EXIT_GRACE_SECS: u64 = 3;
+/// How often the live session monitor walks the capture folders.
+const SCREENSHOT_SCAN_INTERVAL_SECS: u64 = 5;
 const ACHIEVEMENT_POLL_INTERVAL_SECS: u64 = 20;
 
 const IGNORED_HELPER_EXES: &[&str] = &[
@@ -75,7 +77,7 @@ impl SessionManager {
 
     /// Returns a live snapshot of the currently running game session (with real elapsed time and RSS MB).
     pub fn get_active_session(&self) -> Option<ActiveGameSession> {
-        let mut guard = self.active.lock().unwrap();
+        let mut guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let st = guard.as_mut()?;
         st.session.elapsed_ms = st.started_instant.elapsed().as_millis() as u64;
         st.session.standby_rss_mb = Self::current_process_rss_mb();
@@ -85,7 +87,7 @@ impl SessionManager {
 
     /// Increments the missed-alerts counter on the active Standby session (shown in Session Recap).
     pub fn record_missed_alert(&self) {
-        let mut guard = self.active.lock().unwrap();
+        let mut guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(st) = guard.as_mut() {
             st.session.missed_alerts_count = st.session.missed_alerts_count.saturating_add(1);
         }
@@ -146,7 +148,7 @@ impl SessionManager {
         netplay: bool,
     ) -> Result<ActiveGameSession> {
         {
-            let guard = self.active.lock().unwrap();
+            let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(existing) = guard.as_ref() {
                 return Err(anyhow!(
                     "Já existe uma sessão ativa em execução: {}",
@@ -226,7 +228,7 @@ impl SessionManager {
             .as_deref()
             .and_then(|a| a.split_once('!').map(|(pfn, _)| pfn.to_string()));
         {
-            let mut guard = self.active.lock().unwrap();
+            let mut guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *guard = Some(ActiveSessionState {
                 pause_in_hud: !netplay && crate::system::hud_focus::pause_enabled(
                     &game.provider, &game.id, &settings.hud_pause_game_ids,
@@ -256,10 +258,12 @@ impl SessionManager {
         // Spawn async lifecycle monitor task
         let active_arc = Arc::clone(&self.active);
         let modo_gamer_arc = Arc::clone(&self.modo_gamer);
+        let monitor_session_id = active_session.session_id.clone();
 
         // Works from any thread (a sync caller has no Tokio context).
         tauri::async_runtime::spawn(async move {
             monitor_session_loop(
+                monitor_session_id,
                 active_arc,
                 modo_gamer_arc,
                 app_handle,
@@ -289,7 +293,7 @@ impl SessionManager {
         db: &Database,
     ) -> Option<SessionRecap> {
         let state = {
-            let mut guard = self.active.lock().unwrap();
+            let mut guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let st = guard.take()?;
             st.cancel.store(true, Ordering::SeqCst);
             st
@@ -306,7 +310,7 @@ impl SessionManager {
         db: &Database,
     ) -> Option<SessionRecap> {
         let target = {
-            let guard = self.active.lock().unwrap();
+            let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let st = guard.as_ref()?;
             (st.game.clone(), st.spawned_pid, st.xbox_pfn.clone())
         };
@@ -321,7 +325,7 @@ impl SessionManager {
     /// if the session changes during process enumeration.
     pub(crate) fn hud_target(&self) -> Option<(Vec<u32>, bool)> {
         let (id, game, pid, pfn) = {
-            let guard = self.active.lock().unwrap();
+            let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let st = guard.as_ref()?;
             (st.session.session_id.clone(), st.game.clone(), st.spawned_pid, st.xbox_pfn.clone())
         };
@@ -337,7 +341,7 @@ impl SessionManager {
                 !IGNORED_HELPER_EXES.contains(&name.as_str()) && !is_generic_launcher_exe(&name)
             }))
             .map(|pid| pid.as_u32()).collect();
-        let guard = self.active.lock().unwrap();
+        let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let current = guard.as_ref()?;
         (current.session.session_id == id).then_some((pids, current.pause_in_hud))
     }
@@ -345,7 +349,7 @@ impl SessionManager {
     /// PIDs of the running game (for its own volume in the Windows mixer).
     pub fn active_game_pids(&self) -> Vec<u32> {
         let target = {
-            let guard = self.active.lock().unwrap();
+            let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match guard.as_ref() {
                 Some(st) => (st.game.clone(), st.spawned_pid, st.xbox_pfn.clone()),
                 None => return Vec::new(),
@@ -669,6 +673,7 @@ pub fn main_window_of(_pids: &[u32]) -> Option<isize> {
 
 #[allow(clippy::too_many_arguments)]
 async fn monitor_session_loop(
+    session_id: String,
     active_arc: Arc<Mutex<Option<ActiveSessionState>>>,
     modo_gamer: Arc<ModoGamerManager>,
     app_handle: Option<tauri::AppHandle>,
@@ -689,6 +694,10 @@ async fn monitor_session_loop(
     let mut wait_elapsed_secs = 0u64;
     let mut missing_streak_secs = 0u64;
     let mut last_ach_poll = Instant::now();
+    // First pass scans right away so the counter is correct from the start.
+    let mut last_shot_scan = Instant::now()
+        .checked_sub(Duration::from_secs(SCREENSHOT_SCAN_INTERVAL_SECS))
+        .unwrap_or_else(Instant::now);
 
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -715,19 +724,28 @@ async fn monitor_session_loop(
 
         // Update live elapsed time, RSS, and newly captured screenshots
         let current_rss = SessionManager::current_process_rss_mb();
-        let current_shots = scan_screenshot_files();
+        // Walking every capture folder each second is heavy during gameplay; every few seconds
+        // is plenty for the live counter (the session end does its own final scan).
+        let current_shots = if last_shot_scan.elapsed() >= Duration::from_secs(SCREENSHOT_SCAN_INTERVAL_SECS) {
+            last_shot_scan = Instant::now();
+            Some(scan_screenshot_files())
+        } else {
+            None
+        };
         {
-            let mut guard = active_arc.lock().unwrap();
-            if let Some(st) = guard.as_mut() {
+            let mut guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(st) = guard.as_mut().filter(|st| st.session.session_id == session_id) {
                 st.session.elapsed_ms = st.started_instant.elapsed().as_millis() as u64;
                 st.session.standby_rss_mb = current_rss;
-                let mut added: Vec<String> = current_shots
-                    .difference(&st.baseline_screenshots)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
-                added.sort();
-                st.session.screenshots_count = added.len() as u32;
-                st.new_screenshots = added;
+                if let Some(current_shots) = current_shots {
+                    let mut added: Vec<String> = current_shots
+                        .difference(&st.baseline_screenshots)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    added.sort();
+                    st.session.screenshots_count = added.len() as u32;
+                    st.new_screenshots = added;
+                }
             } else {
                 return;
             }
@@ -741,8 +759,9 @@ async fn monitor_session_loop(
             {
                 let mut newly_unlocked = Vec::new();
                 {
-                    let mut guard = active_arc.lock().unwrap();
-                    if let Some(st) = guard.as_mut() {
+                    let mut guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    // The network await above may outlive this session: never touch the next one.
+                    if let Some(st) = guard.as_mut().filter(|st| st.session.session_id == session_id) {
                         st.session.achievements_now = summary.unlocked;
                         for ach in &summary.achievements {
                             if ach.unlocked && !st.baseline_unlocked_ids.contains(&ach.id) {
@@ -771,8 +790,8 @@ async fn monitor_session_loop(
 
     // Final achievement poll right after exit so trophies popped in the final seconds appear in SessionRecap
     if let Ok(summary) = achievements::fetch_game_achievements(&db, &vault, &settings, &game).await {
-        let mut guard = active_arc.lock().unwrap();
-        if let Some(st) = guard.as_mut() {
+        let mut guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(st) = guard.as_mut().filter(|st| st.session.session_id == session_id) {
             st.session.achievements_now = summary.unlocked;
             for ach in &summary.achievements {
                 if ach.unlocked
@@ -785,10 +804,16 @@ async fn monitor_session_loop(
         }
     }
 
-    // Take session atomically (avoids double-finalization if force_end_session raced us)
+    // Take session atomically (avoids double-finalization if force_end_session raced us).
+    // Only take *our* session: if the user force-ended and launched another game during the
+    // final achievements fetch, that new session belongs to its own monitor.
     let maybe_state = {
-        let mut guard = active_arc.lock().unwrap();
-        guard.take()
+        let mut guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.as_ref().is_some_and(|st| st.session.session_id == session_id) {
+            guard.take()
+        } else {
+            None
+        }
     };
 
     if let Some(state) = maybe_state {

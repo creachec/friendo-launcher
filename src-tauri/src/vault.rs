@@ -3,9 +3,12 @@ use base64::Engine;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 pub struct SecretVault {
     path: PathBuf,
+    /// Serialises read-modify-write so two concurrent `set_secret` calls can't drop each other's keys.
+    write_lock: Mutex<()>,
 }
 
 impl SecretVault {
@@ -13,11 +16,17 @@ impl SecretVault {
         let _ = fs::create_dir_all(&app_data_dir);
         Self {
             path: app_data_dir.join("secrets.dpapi.json"),
+            write_lock: Mutex::new(()),
         }
     }
 
     pub fn set_secret(&self, key: &str, plaintext: &str) -> Result<()> {
-        let mut map = self.load_map()?;
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Strict read: a vault we can't parse must never be overwritten with a map holding one key.
+        let mut map = self.load_map_strict()?;
         if plaintext.is_empty() {
             map.remove(key);
         } else {
@@ -28,7 +37,10 @@ impl SecretVault {
             );
         }
         let body = serde_json::to_string_pretty(&map)?;
-        fs::write(&self.path, body).context("failed writing encrypted vault")?;
+        // Atomic replace: readers never see a truncated, half-written vault.
+        let tmp = self.path.with_extension("json.tmp");
+        fs::write(&tmp, body).context("failed writing encrypted vault")?;
+        fs::rename(&tmp, &self.path).context("failed replacing encrypted vault")?;
         Ok(())
     }
 
@@ -57,14 +69,18 @@ impl SecretVault {
     }
 
     fn load_map(&self) -> Result<HashMap<String, String>> {
+        Ok(self.load_map_strict().unwrap_or_default())
+    }
+
+    fn load_map_strict(&self) -> Result<HashMap<String, String>> {
         if !self.path.exists() {
             return Ok(HashMap::new());
         }
-        let raw = fs::read_to_string(&self.path).unwrap_or_default();
+        let raw = fs::read_to_string(&self.path).context("failed reading encrypted vault")?;
         if raw.trim().is_empty() {
             return Ok(HashMap::new());
         }
-        Ok(serde_json::from_str(&raw).unwrap_or_default())
+        serde_json::from_str(&raw).context("encrypted vault is not valid JSON")
     }
 }
 
@@ -152,6 +168,21 @@ mod tests {
         assert!(!raw_file.contains("super-secret-token-123"), "secret must be encrypted at rest");
         let got = vault.get_secret("steamgriddb_key").unwrap();
         assert_eq!(got.as_deref(), Some("super-secret-token-123"));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn writes_keep_other_keys_and_never_clobber_a_corrupt_vault() {
+        let tmp = std::env::temp_dir().join(format!("friendo_vault_test_{}", uuid::Uuid::new_v4()));
+        let vault = SecretVault::new(tmp.clone());
+        vault.set_secret("a", "1").unwrap();
+        vault.set_secret("b", "2").unwrap();
+        assert_eq!(vault.get_secret("a").unwrap().as_deref(), Some("1"));
+        assert!(!tmp.join("secrets.dpapi.json.tmp").exists());
+
+        fs::write(tmp.join("secrets.dpapi.json"), "{ not json").unwrap();
+        assert!(vault.set_secret("c", "3").is_err(), "a corrupt vault must not be overwritten");
+        assert_eq!(fs::read_to_string(tmp.join("secrets.dpapi.json")).unwrap(), "{ not json");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -684,20 +684,39 @@ async fn apply_steamgriddb(game: &mut GameRecord, api_key: &str) -> Result<()> {
         return Ok(());
     };
 
+    // The five art slots are independent: ask for the missing ones in parallel.
+    let slot = |missing: bool, kind: &'static str| {
+        let client = &client;
+        let auth = &auth;
+        async move {
+            if missing {
+                fetch_sgdb_first_url(client, auth, &sgdb_slot_url(gid, kind, 4)).await
+            } else {
+                None
+            }
+        }
+    };
+    let (cover, hero, logo, banner, icon) = tokio::join!(
+        slot(game.box_art_path.is_none(), "cover"),
+        slot(game.hero_path.is_none(), "hero"),
+        slot(game.logo_path.is_none(), "logo"),
+        slot(game.banner_path.is_none(), "banner"),
+        slot(game.icon_path.is_none(), "icon"),
+    );
     if game.box_art_path.is_none() {
-        game.box_art_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "cover", 4)).await;
+        game.box_art_path = cover;
     }
     if game.hero_path.is_none() {
-        game.hero_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "hero", 4)).await;
+        game.hero_path = hero;
     }
     if game.logo_path.is_none() {
-        game.logo_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "logo", 4)).await;
+        game.logo_path = logo;
     }
     if game.banner_path.is_none() {
-        game.banner_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "banner", 4)).await;
+        game.banner_path = banner;
     }
     if game.icon_path.is_none() {
-        game.icon_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "icon", 4)).await;
+        game.icon_path = icon;
     }
 
     Ok(())
@@ -1102,10 +1121,12 @@ pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -
 /// Speedrun.com API v1 top world records!
 pub async fn fetch_game_insights(game: &GameRecord) -> Result<GameInsights> {
     let client = http_client()?;
-    let (wiki_summary, wiki_url) = fetch_wikipedia_summary(&client, &game.title).await;
-    let speedruns = fetch_speedrun_records(&client, &game.title)
-        .await
-        .unwrap_or_default();
+    // Independent sources: fetch both at once instead of one after the other.
+    let ((wiki_summary, wiki_url), speedruns) = tokio::join!(
+        fetch_wikipedia_summary(&client, &game.title),
+        fetch_speedrun_records(&client, &game.title),
+    );
+    let speedruns = speedruns.unwrap_or_default();
 
     Ok(GameInsights {
         game_id: game.id.clone(),

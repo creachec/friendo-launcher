@@ -308,7 +308,7 @@ pub fn spawn(ctx: WatchContext) {
                         &label,
                         None,
                     ) {
-                        *last_import().lock().unwrap() = Some((SystemTime::now(), item.clone()));
+                        *last_import().lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((SystemTime::now(), item.clone()));
                         (ctx.on_import)(&item, source);
                     }
                 }

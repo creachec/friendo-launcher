@@ -20,12 +20,12 @@ export function StandbyScreen(_: ScreenProps) {
     const t = window.setInterval(tick, 1000);
     document.addEventListener("visibilitychange", tick);
     void api.getGameStream().then(setStream);
-    let unsub: (() => void) | undefined;
-    void api.subscribeEvent<api.GameStreamState>("game-stream-state", setStream).then((u) => (unsub = u));
+    // Keep the promise: cleanup must still unlisten if `listen` resolves after unmount.
+    const off = api.subscribeEvent<api.GameStreamState>("game-stream-state", setStream);
     return () => {
       window.clearInterval(t);
       document.removeEventListener("visibilitychange", tick);
-      unsub?.();
+      void off.then((u) => u()).catch(() => {});
     };
   }, []);
   const vc = voiceCall.value;

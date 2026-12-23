@@ -206,6 +206,36 @@ describe("quiet mix across all windows", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("resumes the music player and the menu track without cancelling each other's fade", async () => {
+    vi.useFakeTimers();
+    const players: FakeAudio[] = [];
+    class FakeAudio extends EventTarget {
+      volume = 1;
+      currentTime = 12;
+      pause = vi.fn();
+      play = async () => {};
+      removeAttribute = vi.fn();
+      load = vi.fn();
+      constructor() { super(); players.push(this); }
+    }
+    vi.stubGlobal("Audio", FakeAudio);
+    const engine = new SoundEngine();
+    engine.setVolumes(.7, .35);
+    engine.startAmbientBgm();
+    const music = new FakeAudio();
+    music.volume = .6;
+    engine.fadeOutAndRememberPosition(music as unknown as HTMLAudioElement);
+    engine.fadeOutAndRememberPosition();
+    await vi.advanceTimersByTimeAsync(400);
+    // Game closed: the music service resumes its own element, then the store resumes the menu.
+    engine.resumeExactPosition(music as unknown as HTMLAudioElement);
+    engine.resumeExactPosition(undefined, 5);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(music.volume).toBeCloseTo(.6, 5);
+    expect(players[0].volume).toBeCloseTo(.35 * AMBIENT_LEVEL, 5);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("holds the quieter music level through ducking, handoff and mute", async () => {
     vi.useFakeTimers();
     const players: FakeAudio[] = [];
