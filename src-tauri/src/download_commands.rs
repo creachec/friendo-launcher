@@ -32,13 +32,30 @@ impl Downloads {
         let net = Net::new()?;
         let app: Arc<OnceLock<AppHandle>> = Arc::default();
         let (db_sources, db_items, emitter) = (db.clone(), db.clone(), app.clone());
-        let list: Vec<SourceInfo> = db.get_kv(SOURCES_KEY).ok().flatten().unwrap_or_default();
-        let saved: Saved = db.get_kv(DOWNLOADS_KEY).ok().flatten().unwrap_or_default();
+        let (list, can_save_sources): (Vec<SourceInfo>, bool) = match db.get_kv(SOURCES_KEY) {
+            Ok(Some(v)) => (v, true),
+            Ok(None) => (Vec::new(), true),
+            Err(e) => {
+                eprintln!("download sources could not be read (preserving stored data): {e}");
+                (Vec::new(), false)
+            }
+        };
+        let (saved, can_save_items): (Saved, bool) = match db.get_kv(DOWNLOADS_KEY) {
+            Ok(Some(v)) => (v, true),
+            Ok(None) => (Saved::default(), true),
+            Err(e) => {
+                eprintln!("downloads could not be read (preserving stored data): {e}");
+                (Saved::default(), false)
+            }
+        };
         let sources = Sources::new(
             list,
             data_dir.join("download-sources"),
             net.clone(),
             Box::new(move |list| {
+                if !can_save_sources {
+                    return;
+                }
                 if let Err(e) = db_sources.set_kv(SOURCES_KEY, &list) {
                     eprintln!("download sources not saved: {e}");
                 }
@@ -46,6 +63,9 @@ impl Downloads {
         );
         let hooks = Hooks {
             save: Box::new(move |saved| {
+                if !can_save_items {
+                    return;
+                }
                 if let Err(e) = db_items.set_kv(DOWNLOADS_KEY, saved) {
                     eprintln!("downloads not saved: {e}");
                 }

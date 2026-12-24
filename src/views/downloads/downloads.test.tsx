@@ -264,3 +264,35 @@ it("reconhece no catálogo o jogo que já está na biblioteca", () => {
   expect(ownedGame({ appId: 7, title: "Nave Livre 2" }, [game])).toBeUndefined();
   expect(ownedGame({ appId: 7, title: "★" }, [{ ...game, title: "♥" }])).toBeUndefined();
 });
+
+it("preserva as fontes existentes quando atualizar ou remover falha e mostra erro fora do app", async () => {
+  downloadSources.value = [source];
+  vi.spyOn(api, "refreshDownloadSources").mockRejectedValue(new Error("falha de rede"));
+  vi.spyOn(api, "removeDownloadSource").mockRejectedValue(new Error("falha ao remover"));
+  await show("downloads", { section: "sources" });
+  await click("dl:refresh");
+  expect(downloadSources.value).toEqual([source]);
+  expect(toasts.value.some((t) => t.title === "Fontes atualizadas")).toBe(false);
+  await click("dl:s:s1");
+  await click("menu:remove");
+  await click("confirm:ok");
+  expect(downloadSources.value).toEqual([source]);
+  // Outside Tauri, addDownloadSource throws onlyInApp without IPC toast: UI must surface it.
+  await click("dl:add");
+  await type("https://example.org/nova.json");
+  expect(toasts.value.some((t) => t.id === "dl-source" && t.kind === "error")).toBe(true);
+});
+
+it("releia a pasta ao recuperar foco da janela após extração externa", async () => {
+  downloads.value = snapshot([item({ status: "completed", folder: "D:\\Jogos\\Nave Livre" })]);
+  const filesSpy = vi
+    .spyOn(api, "downloadFiles")
+    .mockResolvedValueOnce({ suggested: null, programs: [], archives: [], unfinished: null })
+    .mockResolvedValueOnce({ suggested: "Extraido.exe", programs: [{ path: "Extraido.exe", size: 10, installer: false }], archives: [], unfinished: null });
+  await show("download-files", { downloadId: "d1" });
+  expect(button("dlf:p:Extraido.exe")).toBeNull();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settle();
+  expect(filesSpy).toHaveBeenCalledTimes(2);
+  expect(button("dlf:p:Extraido.exe")).not.toBeNull();
+});

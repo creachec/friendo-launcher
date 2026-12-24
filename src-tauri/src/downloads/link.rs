@@ -12,12 +12,13 @@ const PAGE_HOSTS: &[&str] = &[
     "gofile.io", "mediafire.com", "mega.nz", "qiwi.gg", "rapidgator.net", "rootz.so", "vikingfile.com",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LinkKind {
     /// Magnet link or `.torrent` file.
     Torrent,
     /// A file the launcher downloads by itself.
+    #[default]
     Direct,
     /// A page that only works in the browser.
     Page,

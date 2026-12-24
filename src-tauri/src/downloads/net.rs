@@ -77,6 +77,10 @@ impl Net {
         Self::build(true).unwrap()
     }
 
+    pub fn is_local(&self) -> bool {
+        self.local
+    }
+
     fn build(local: bool) -> Result<Self> {
         let policy = redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= MAX_REDIRECTS {
@@ -87,8 +91,15 @@ impl Net {
                 attempt.error("redirecionamento não permitido")
             }
         });
-        let mut builder = Client::builder().user_agent(UA).connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(45)).redirect(policy);
-        builder = if local { builder.no_proxy() } else { builder.dns_resolver(Arc::new(PublicOnly)) };
+        let mut builder = Client::builder()
+            .user_agent(UA)
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(45))
+            .no_proxy()
+            .redirect(policy);
+        if !local {
+            builder = builder.dns_resolver(Arc::new(PublicOnly));
+        }
         Ok(Self { throttle: Arc::default(), client: builder.build()?, local })
     }
 
