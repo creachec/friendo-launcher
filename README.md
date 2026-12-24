@@ -47,7 +47,7 @@ O Friendo encontra seus jogos sozinho, onde quer que estejam:
 
 | Lojas | Outras fontes |
 |---|---|
-| Steam · Epic Games · Xbox / PC Game Pass | Jogos locais (`C:\Games`) |
+| Steam · Epic Games · Xbox / PC Game Pass | Jogos locais (`C:\Games` e as pastas que você adicionar em **Ajustes › Bibliotecas**) |
 | GOG · EA App · Ubisoft Connect | Windows Apps (separados na aba **Apps**) |
 | Battle.net · Riot Games · itch.io | Importação JSON do Playnite |
 
@@ -81,8 +81,10 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 
 - **Fontes do usuário**: adicione por endereço as suas listas de downloads, em JSON e no mesmo formato que o [Hydra](https://github.com/hydralauncher/hydra) lê. O launcher não traz nem indica nenhuma fonte: ter o direito de baixar o que uma fonte oferece é responsabilidade de quem a adiciona.
 - **Na ficha do jogo**: o botão **Baixar** aparece quando uma das suas fontes tem aquele jogo. Também dá para procurar em todas em **Menu rápido › Downloads**.
-- **Fila própria**: torrent (magnet e `.torrent`) e links diretos, com progresso, pausa, retomada depois de fechar o launcher, escolha da pasta e até 3 ao mesmo tempo. Links que são páginas abrem no navegador.
-- **Do download à biblioteca**: extrai `.zip`, lista os programas da pasta e adiciona o que você escolher. Nenhum arquivo baixado é executado sem a sua confirmação.
+- **Fila própria**: torrent (magnet e `.torrent`) e links diretos, com progresso, pausa, retomada depois de fechar o launcher, escolha da pasta, até 3 ao mesmo tempo, limite de velocidade e escolha dos arquivos de um torrent. Links que são páginas abrem no navegador.
+- **Extração à sua escolha**: `.zip`, `.7z` e `.rar` pelo 7-Zip instalado no PC (o arquivo continua inteiro) ou pelo [HatchZip](https://github.com/xevrion/hatchzip) (vai apagando o arquivo enquanto extrai e só precisa de espaço para o jogo). O launcher explica a vantagem e a desvantagem de cada um na hora.
+- **Descobrir**: listas públicas e busca da loja Steam, com preço, descrição e imagens. O botão de baixar só aparece para o que existir nas suas fontes.
+- **Do download à biblioteca**: lista os programas da pasta e adiciona o que você escolher. Nenhum arquivo baixado é executado sem a sua confirmação.
 
 ### ⏸️ Standby, HUD e Resumo da Sessão
 
@@ -237,7 +239,7 @@ Isso não indica que o arquivo foi alterado. Confira a atestação ou o hash aci
 | **Telemetria** | Nenhuma |
 | **Contas obrigatórias** | Nenhuma |
 
-Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. Fontes de download ficam só neste PC, e o launcher fala direto com o endereço delas e dos arquivos; num torrent, o seu endereço IP fica visível para quem participa dele, como em qualquer programa de torrent. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
+Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. A tela Descobrir consulta a loja pública da Steam, sem a sua conta. Fontes de download ficam só neste PC, e o launcher fala direto com o endereço delas e dos arquivos; num torrent, o seu endereço IP fica visível para quem participa dele, como em qualquer programa de torrent. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
 
 ---
 

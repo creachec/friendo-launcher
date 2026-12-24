@@ -1,4 +1,4 @@
-import { Globe, Link2, Magnet } from "lucide-preact";
+import { Globe, Link2, ListChecks, Magnet } from "lucide-preact";
 import * as api from "../../api/tauri";
 import { downloads } from "../../state/downloads";
 import type { DownloadMirror, DownloadOption } from "../../types";
@@ -29,19 +29,19 @@ export function openInBrowser(url: string, title: string): void {
   });
 }
 
-function confirmDownload(option: DownloadOption, index: number, gameId: string | null): void {
+function confirmDownload(option: DownloadOption, index: number, gameId: string | null, askFiles = false): void {
   const mirror = option.mirrors[index];
   if (mirror.kind === "page") {
     if (mirror.url) openInBrowser(mirror.url, option.title);
     return;
   }
   askConfirm({
-    title: "Baixar este jogo?",
-    body: [option.title, `Tamanho: ${option.fileSize || "não informado"}`, `Fonte: ${option.sourceName} · ${mirrorLabel(mirror)}`, `Pasta: ${downloads.peek().folder}`].join("\n"),
-    confirmLabel: "Baixar",
+    title: askFiles ? "Abrir este torrent?" : "Baixar este jogo?",
+    body: [option.title, `Tamanho: ${option.fileSize || "não informado"}`, `Fonte: ${option.sourceName} · ${mirrorLabel(mirror)}`, `Pasta: ${downloads.peek().folder}`, askFiles ? "Você escolhe os arquivos assim que a lista chegar. Nada é baixado antes." : ""].filter(Boolean).join("\n"),
+    confirmLabel: askFiles ? "Abrir" : "Baixar",
     onConfirm: async () => {
       try {
-        await api.startDownload(option, index, gameId);
+        await api.startDownload(option, index, gameId, askFiles);
       } catch {
         return;
       }
@@ -50,15 +50,18 @@ function confirmDownload(option: DownloadOption, index: number, gameId: string |
   });
 }
 
-/** One link: asks to confirm. Several: lets the user choose first. */
+/** One direct link: asks to confirm. Several, or a torrent: lets the user choose first. */
 export function chooseDownload(option: DownloadOption, gameId: string | null): void {
-  if (option.mirrors.length === 1) {
+  if (option.mirrors.length === 1 && option.mirrors[0].kind !== "torrent") {
     confirmDownload(option, 0, gameId);
     return;
   }
   openMenu({
     kicker: option.fileSize || option.sourceName,
     title: option.title,
-    items: option.mirrors.map((m, i) => ({ id: `m${i}`, icon: mirrorIcon(m.kind), label: mirrorLabel(m), onConfirm: () => confirmDownload(option, i, gameId) })),
+    items: option.mirrors.flatMap((m, i) => {
+      const all = { id: `m${i}`, icon: mirrorIcon(m.kind), label: m.kind === "torrent" ? `${mirrorLabel(m)} · tudo` : mirrorLabel(m), onConfirm: () => confirmDownload(option, i, gameId) };
+      return m.kind === "torrent" ? [all, { id: `f${i}`, icon: ListChecks, label: "Torrent · escolher os arquivos", onConfirm: () => confirmDownload(option, i, gameId, true) }] : [all];
+    }),
   });
 }

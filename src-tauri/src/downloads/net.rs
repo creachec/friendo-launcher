@@ -4,8 +4,9 @@ use super::link;
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::{redirect, Client, Url};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const MAX_REDIRECTS: usize = 10;
 const UA: &str = concat!("FriendoLauncher/", env!("CARGO_PKG_VERSION"));
@@ -26,8 +27,41 @@ impl Resolve for PublicOnly {
     }
 }
 
+/// Shared speed limit of the direct downloads.
+#[derive(Default)]
+pub struct Throttle {
+    /// Bytes per second; 0 is no limit.
+    limit: AtomicU64,
+    /// When the next bytes may be read.
+    next: Mutex<Option<Instant>>,
+}
+
+impl Throttle {
+    pub fn set(&self, bytes_per_second: u64) {
+        self.limit.store(bytes_per_second, Ordering::Relaxed);
+        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Waits for the time these bytes take at the limit.
+    pub async fn wait(&self, bytes: usize) {
+        let limit = self.limit.load(Ordering::Relaxed);
+        if limit == 0 {
+            return;
+        }
+        let until = {
+            let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            let until = next.filter(|n| *n > now).unwrap_or(now) + Duration::from_secs_f64(bytes as f64 / limit as f64);
+            *next = Some(until);
+            until
+        };
+        tokio::time::sleep_until(until.into()).await;
+    }
+}
+
 #[derive(Clone)]
 pub struct Net {
+    pub throttle: Arc<Throttle>,
     pub client: Client,
     /// Tests serve files from this machine.
     local: bool,
@@ -55,7 +89,7 @@ impl Net {
         });
         let mut builder = Client::builder().user_agent(UA).connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(45)).redirect(policy);
         builder = if local { builder.no_proxy() } else { builder.dns_resolver(Arc::new(PublicOnly)) };
-        Ok(Self { client: builder.build()?, local })
+        Ok(Self { throttle: Arc::default(), client: builder.build()?, local })
     }
 
     pub fn file_url(&self, raw: &str) -> Result<Url> {

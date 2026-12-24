@@ -3,12 +3,13 @@
 //! Every download has its own working folder (`.friendo-<id>`) inside the folder the user
 //! chose, renamed to the game's name when it ends. So an unfinished game never looks
 //! installed, and cancelling only ever deletes a folder this module created.
+use super::extract::{self, Method, Percent, Unfinished};
 use super::files::{self, FoundFiles};
-use super::http::{self, IsPage, Part, Progress, Stopped};
+use super::http::{self, Fatal, IsPage, Part, Progress, Stopped};
 use super::link::{self, LinkKind};
 use super::net::Net;
 use super::source::Mirror;
-use super::torrent::{self, Engine};
+use super::torrent::{self, Engine, NeedsChoice, TorrentFile};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,12 +20,17 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_ACTIVE: usize = 3;
+const MIN_LIMIT_KBPS: u32 = 64;
+/// More files than this are not offered one by one.
+const MAX_LISTED_FILES: usize = 3000;
 const SAVE_EVERY: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
     Queued,
+    /// The torrent is open and waits for the user to pick its files.
+    Choosing,
     Downloading,
     Paused,
     Extracting,
@@ -61,6 +67,18 @@ pub struct Item {
     pub finished_at: Option<i64>,
     /// The library game made from it.
     pub library_game_id: Option<String>,
+    /// Stop to ask which files before downloading.
+    #[serde(default)]
+    pub ask_files: bool,
+    /// What is inside the torrent; empty until it is known, or when it is too much to list.
+    #[serde(default)]
+    pub torrent_files: Vec<TorrentFile>,
+    /// The files picked; all when missing.
+    #[serde(default)]
+    pub only_files: Option<Vec<usize>>,
+    /// A HatchZip extraction that did not end.
+    #[serde(default)]
+    pub unfinished: Option<Unfinished>,
 }
 
 impl Item {
@@ -74,12 +92,14 @@ impl Item {
 pub struct Settings {
     pub folder: PathBuf,
     pub max_active: usize,
+    /// Kilobytes per second for all downloads together; 0 is no limit.
+    pub limit_kbps: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let base = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
-        Self { folder: base.join("Friendo Launcher"), max_active: 1 }
+        Self { folder: base.join("Friendo Launcher"), max_active: 1, limit_kbps: 0 }
     }
 }
 
@@ -113,6 +133,10 @@ pub struct ItemView {
     pub peers: usize,
     pub finished_at: Option<i64>,
     pub library_game_id: Option<String>,
+    pub extract_percent: Option<u64>,
+    /// How many files the torrent has, and how many were picked.
+    pub file_count: usize,
+    pub picked_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +145,7 @@ pub struct Snapshot {
     pub items: Vec<ItemView>,
     pub folder: String,
     pub max_active: usize,
+    pub limit_kbps: u32,
     pub free_bytes: Option<u64>,
 }
 
@@ -130,6 +155,15 @@ pub struct NewDownload {
     pub source_name: String,
     pub mirror: Mirror,
     pub password: Option<String>,
+    pub ask_files: bool,
+}
+
+/// The files of a torrent and which are picked.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChoice {
+    pub files: Vec<TorrentFile>,
+    pub picked: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -152,6 +186,7 @@ struct State {
     running: HashMap<String, Running>,
     /// Removed while running: deleted when its task ends.
     removing: Vec<String>,
+    extracting: HashMap<String, Percent>,
 }
 
 pub struct Hooks {
@@ -183,7 +218,7 @@ impl Manager {
             }
         }
         Arc::new(Self {
-            state: Mutex::new(State { saved, running: HashMap::new(), removing: vec![] }),
+            state: Mutex::new(State { saved, running: HashMap::new(), removing: vec![], extracting: HashMap::new() }),
             net,
             engine: Engine::new(data_dir.join("torrents")),
             hooks,
@@ -224,6 +259,9 @@ impl Manager {
                     peers: get(|l| &l.peers).unwrap_or(0) as usize,
                     finished_at: i.finished_at,
                     library_game_id: i.library_game_id.clone(),
+                    extract_percent: st.extracting.get(&i.id).map(|p| p.load(Relaxed)),
+                    file_count: i.torrent_files.len(),
+                    picked_count: i.only_files.as_ref().map_or(i.torrent_files.len(), Vec::len),
                 }
             })
             .collect();
@@ -231,6 +269,7 @@ impl Manager {
             items,
             folder: st.saved.settings.folder.to_string_lossy().into_owned(),
             max_active: st.saved.settings.max_active,
+            limit_kbps: st.saved.settings.limit_kbps,
             free_bytes: None,
         }
     }
@@ -263,13 +302,13 @@ impl Manager {
         self.state().saved.items.iter().find(|i| i.id == id).cloned().ok_or_else(|| anyhow!("este download saiu da lista"))
     }
 
-    pub fn set_settings(self: &Arc<Self>, folder: &str, max_active: usize) -> Result<()> {
+    pub fn set_settings(self: &Arc<Self>, folder: &str, max_active: usize, limit_kbps: u32) -> Result<()> {
         let folder = PathBuf::from(folder.trim());
         if !folder.is_absolute() {
             bail!("escolha uma pasta deste PC");
         }
         std::fs::create_dir_all(&folder).context("não deu para usar esta pasta")?;
-        self.state().saved.settings = Settings { folder, max_active: max_active.clamp(1, MAX_ACTIVE) };
+        self.state().saved.settings = Settings { folder, max_active: max_active.clamp(1, MAX_ACTIVE), limit_kbps: if limit_kbps == 0 { 0 } else { limit_kbps.max(MIN_LIMIT_KBPS) } };
         self.save_and_emit();
         self.schedule();
         Ok(())
@@ -315,6 +354,10 @@ impl Manager {
                 created_at: now(),
                 finished_at: None,
                 library_game_id: None,
+                ask_files: new.ask_files,
+                torrent_files: vec![],
+                only_files: None,
+                unfinished: None,
             });
         }
         self.save_and_emit();
@@ -349,6 +392,51 @@ impl Manager {
         self.save_and_emit();
         self.schedule();
         Ok(())
+    }
+
+    pub fn file_choice(&self, id: &str) -> Result<FileChoice> {
+        let item = self.item(id)?;
+        let picked = item.only_files.unwrap_or_else(|| (0..item.torrent_files.len()).collect());
+        Ok(FileChoice { files: item.torrent_files, picked })
+    }
+
+    /// Downloads only these files of the torrent. Works before it starts and in the middle.
+    pub async fn choose_files(self: &Arc<Self>, id: &str, mut picked: Vec<usize>) -> Result<()> {
+        let item = self.item(id)?;
+        if matches!(item.status, Status::Completed | Status::Extracting) {
+            bail!("este download já terminou");
+        }
+        picked.sort_unstable();
+        picked.dedup();
+        if picked.is_empty() || picked.iter().any(|i| *i >= item.torrent_files.len()) {
+            bail!("escolha pelo menos um arquivo");
+        }
+        let was_paused = item.status == Status::Paused;
+        self.pause(id)?;
+        self.update(id, |i| {
+            i.only_files = (picked.len() < i.torrent_files.len()).then_some(picked);
+            i.ask_files = false;
+            // The total was of the other choice.
+            i.total_bytes = None;
+            i.status = Status::Paused;
+        });
+        if was_paused {
+            self.save_and_emit();
+            return Ok(());
+        }
+        self.resume(id)
+    }
+
+    /// Splits the speed limit between the two engines, by what is running in each.
+    fn apply_limit(&self) {
+        let (limit, torrents, direct) = {
+            let st = self.state();
+            let torrents = st.saved.items.iter().filter(|i| st.running.contains_key(&i.id) && i.kind == LinkKind::Torrent).count() as u64;
+            (st.saved.settings.limit_kbps as u64 * 1024, torrents, st.running.len() as u64 - torrents)
+        };
+        let share = |n: u64| if limit == 0 { 0 } else { (limit * n.max(1) / (torrents + direct).max(1)).min(limit) };
+        self.engine.set_limit(share(torrents).min(u32::MAX as u64) as u32);
+        self.net.throttle.set(share(direct));
     }
 
     /// Takes a download off the list. An unfinished one loses what it had downloaded;
@@ -426,6 +514,7 @@ impl Manager {
                 })
                 .collect()
         };
+        self.apply_limit();
         for (id, stop, live) in started {
             let this = self.clone();
             self.runtime.spawn(async move { this.run(id, stop, live).await });
@@ -486,6 +575,11 @@ impl Manager {
                         i.status = Status::Paused;
                     }
                 }
+                Err(e) if e.is::<NeedsChoice>() => {
+                    if i.status == Status::Downloading {
+                        i.status = Status::Choosing;
+                    }
+                }
                 Err(e) => {
                     i.status = Status::Failed;
                     i.error = Some(e.to_string());
@@ -520,25 +614,12 @@ impl Manager {
             if item.kind == LinkKind::Torrent {
                 live.checking.store(true, Relaxed);
                 let known: Vec<String> = self.state().saved.items.iter().filter(|i| i.status != Status::Completed).filter_map(|i| i.torrent_hash.clone()).collect();
-                let on_hash = |hash: &str| {
-                    let mut st = self.state();
-                    if st.saved.items.iter().any(|i| i.id != id && i.status != Status::Completed && i.torrent_hash.as_deref() == Some(hash)) {
-                        return false;
-                    }
-                    if let Some(i) = st.saved.items.iter_mut().find(|i| i.id == id) {
-                        i.torrent_hash = Some(hash.to_string());
-                    }
-                    true
-                };
-                let on_live = |l: torrent::Live| {
-                    live.checking.store(l.checking, Relaxed);
-                    live.done.store(l.done, Relaxed);
-                    live.total.store(l.total, Relaxed);
-                    live.speed.store(l.speed, Relaxed);
-                    live.peers.store(l.peers as u64, Relaxed);
-                };
                 let uri = &item.parts.first().ok_or_else(|| anyhow!("este download não tem link"))?.uri;
-                self.engine.download(&self.net, uri, &work, &known, &on_hash, &on_live, stop).await?;
+                let host = TorrentHost { manager: self, id, live, ask: item.ask_files, only: item.only_files.clone() };
+                self.engine
+                    .download(&self.net, uri, &work, &known, item.torrent_hash.as_deref(), item.only_files.as_deref(), &host, stop)
+                    .await?;
+                self.drop_unpicked(id, &work);
             } else {
                 let mut parts = item.parts.clone();
                 http::download(&self.net, &work, &mut parts, &Reporter { manager: self, id, live }, stop).await?;
@@ -548,6 +629,21 @@ impl Manager {
         }
         let (parent, title) = (item.parent.clone(), item.title.clone());
         tokio::task::spawn_blocking(move || finish(&work, &parent, &title)).await?
+    }
+
+    /// Pieces of a torrent cross files, so bits of the files left out are on disk too.
+    fn drop_unpicked(&self, id: &str, work: &Path) {
+        let Ok(item) = self.item(id) else { return };
+        let Some(only) = item.only_files else { return };
+        for (_, file) in item.torrent_files.iter().enumerate().filter(|(i, _)| !only.contains(i)) {
+            if let Some(path) = files::safe_relative(file.path.split('/')) {
+                let _ = std::fs::remove_file(work.join(&path));
+                // Only succeeds on empty folders.
+                for parent in path.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()) {
+                    let _ = std::fs::remove_dir(work.join(parent));
+                }
+            }
+        }
     }
 
     fn finished_folder(&self, id: &str) -> Result<PathBuf> {
@@ -566,7 +662,9 @@ impl Manager {
     pub fn files(&self, id: &str, suggest: impl FnOnce(&Path) -> Option<PathBuf>) -> Result<FoundFiles> {
         let folder = self.finished_folder(id)?;
         let suggested = suggest(&folder);
-        Ok(files::list_files(&folder, suggested.as_deref()))
+        let mut found = files::list_files(&folder, suggested.as_deref());
+        found.unfinished = self.item(id)?.unfinished.map(|u| u.archive);
+        Ok(found)
     }
 
     /// A program of the download, checked to be inside its folder.
@@ -584,15 +682,109 @@ impl Manager {
         self.save_and_emit();
     }
 
-    pub async fn extract(self: &Arc<Self>, id: &str, relative: &str) -> Result<()> {
-        let zip = files::resolve_inside(&self.finished_folder(id)?, relative)?;
-        let password = self.item(id)?.password;
+    /// Extracts an archive of a finished download. `seven_zip` is the installed program.
+    pub async fn extract(self: &Arc<Self>, id: &str, relative: &str, method: Method, seven_zip: Option<PathBuf>) -> Result<()> {
+        let folder = self.finished_folder(id)?;
+        let item = self.item(id)?;
+        let resume = item.unfinished.clone().filter(|u| u.archive == relative);
+        // HatchZip may have used up the archive just before the launcher closed.
+        let archive = match (&resume, files::resolve_inside(&folder, relative)) {
+            (_, Ok(path)) => path,
+            (Some(_), Err(_)) => folder.join(files::safe_relative(relative.split(['/', '\\'])).ok_or_else(|| anyhow!("arquivo inválido"))?),
+            (None, Err(e)) => return Err(e),
+        };
+        if resume.is_some() && method != Method::HatchZip {
+            bail!("O HatchZip já usou parte deste arquivo. Continue com ele.");
+        }
+        let percent = Percent::default();
+        {
+            let mut st = self.state();
+            if st.extracting.contains_key(id) {
+                bail!("este download já está sendo extraído");
+            }
+            st.extracting.insert(id.to_string(), percent.clone());
+        }
         self.update(id, |i| i.status = Status::Extracting);
         self.emit();
-        let result = tokio::task::spawn_blocking(move || files::extract_zip(&zip, password.as_deref(), &|_, _| {})).await;
+
+        let (this, own, name, shown) = (self.clone(), id.to_string(), relative.to_string(), percent.clone());
+        let work = tokio::task::spawn_blocking(move || {
+            let password = item.password.as_deref();
+            match method {
+                Method::Simple => files::extract_zip(&archive, password, &|done, all| shown.store(done * 100 / all.max(1), Relaxed)),
+                Method::SevenZip => {
+                    let program = seven_zip.ok_or_else(|| anyhow!("O 7-Zip não está instalado neste PC."))?;
+                    extract::seven_zip(&program, &archive, password, &shown)
+                }
+                Method::HatchZip => {
+                    let started = |output: &Path| {
+                        this.update(&own, |i| i.unfinished = Some(Unfinished { archive: name.clone(), output: output.to_path_buf() }));
+                        this.save();
+                    };
+                    let result = extract::hatch(&archive, password, resume.as_ref().map(|r| r.output.as_path()), &shown, &started);
+                    if result.is_ok() || !extract::can_continue(&archive) {
+                        this.update(&own, |i| i.unfinished = None);
+                    }
+                    result
+                }
+            }
+        });
+        tokio::pin!(work);
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let result = loop {
+            tokio::select! {
+                r = &mut work => break r,
+                _ = tick.tick() => self.emit(),
+            }
+        };
+        self.state().extracting.remove(id);
         self.update(id, |i| i.status = Status::Completed);
         self.save_and_emit();
         result?.map(|_| ())
+    }
+}
+
+struct TorrentHost<'a> {
+    manager: &'a Manager,
+    id: &'a str,
+    live: &'a Live,
+    ask: bool,
+    only: Option<Vec<usize>>,
+}
+
+impl torrent::Host for TorrentHost<'_> {
+    fn hash(&self, hash: &str) -> bool {
+        let mut st = self.manager.state();
+        if st.saved.items.iter().any(|i| i.id != self.id && i.status != Status::Completed && i.torrent_hash.as_deref() == Some(hash)) {
+            return false;
+        }
+        if let Some(i) = st.saved.items.iter_mut().find(|i| i.id == self.id) {
+            i.torrent_hash = Some(hash.to_string());
+        }
+        true
+    }
+
+    fn files(&self, files: Vec<TorrentFile>) -> Result<Option<Vec<usize>>> {
+        let count = files.len();
+        if count <= MAX_LISTED_FILES {
+            self.manager.update(self.id, |i| i.torrent_files = files);
+        }
+        self.manager.save();
+        if self.ask && count > MAX_LISTED_FILES {
+            bail!(Fatal("Este torrent tem arquivos demais para escolher um a um. Baixe tudo.".into()));
+        }
+        if self.ask && count > 1 {
+            bail!(NeedsChoice);
+        }
+        Ok(self.only.clone().filter(|o| o.iter().all(|i| *i < count)))
+    }
+
+    fn live(&self, l: torrent::Live) {
+        self.live.checking.store(l.checking, Relaxed);
+        self.live.done.store(l.done, Relaxed);
+        self.live.total.store(l.total, Relaxed);
+        self.live.speed.store(l.speed, Relaxed);
+        self.live.peers.store(l.peers as u64, Relaxed);
     }
 }
 
@@ -649,11 +841,11 @@ mod tests {
 
     fn bench() -> Bench {
         let dir = std::env::temp_dir().join(format!("friendo-queue-{}", uuid::Uuid::new_v4()));
-        open(&dir, Saved { settings: Settings { folder: dir.join("jogos"), max_active: 1 }, items: vec![] })
+        open(&dir, Saved { settings: Settings { folder: dir.join("jogos"), max_active: 1, limit_kbps: 0 }, items: vec![] })
     }
 
     fn new(title: &str, uris: &[String]) -> NewDownload {
-        NewDownload { title: title.into(), game_id: None, source_name: "Teste".into(), mirror: Mirror { uris: uris.to_vec() }, password: None }
+        NewDownload { title: title.into(), game_id: None, source_name: "Teste".into(), mirror: Mirror { uris: uris.to_vec() }, password: None, ask_files: false }
     }
 
     impl Bench {
@@ -682,7 +874,7 @@ mod tests {
         assert_eq!(first.folder.unwrap(), b.dir.join("jogos").join("Jogo Um").to_string_lossy());
         assert!(second.folder.unwrap().ends_with("Jogo Um (2)"));
         assert_eq!((first.done_bytes, first.total_bytes), (40_000, Some(40_000)));
-        assert_eq!(b.manager.files(&a, |_| None).unwrap().zips.len(), 1);
+        assert_eq!(b.manager.files(&a, |_| None).unwrap().archives.len(), 1);
         assert!(b.manager.program(&a, "Meu Jogo.zip").is_err(), "only programs");
         // A finished download leaves the list and keeps its files.
         b.manager.remove(&a).await.unwrap();
@@ -768,6 +960,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extracts_what_was_downloaded_and_keeps_the_download_usable() {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        std::io::Write::write_all(
+            {
+                zip.start_file("Nave/nave.exe", zip::write::SimpleFileOptions::default()).unwrap();
+                &mut zip
+            },
+            b"MZ",
+        )
+        .unwrap();
+        let base = http::tests::server(zip.finish().unwrap().into_inner(), Arc::default()).await;
+        let b = bench();
+        let id = b.manager.add(new("Nave", &[format!("{base}/a")]), LinkKind::Direct).unwrap();
+        b.until(&id, Status::Completed).await;
+        let missing = b.manager.extract(&id, "Meu Jogo.zip", Method::SevenZip, None).await;
+        assert!(missing.unwrap_err().to_string().contains("não está instalado"));
+        assert_eq!(b.until(&id, Status::Completed).await.extract_percent, None);
+        assert!(b.manager.extract(&id, "../x.zip", Method::HatchZip, None).await.is_err());
+        b.manager.extract(&id, "Meu Jogo.zip", Method::Simple, None).await.unwrap();
+        b.manager.extract(&id, "Meu Jogo.zip", Method::HatchZip, None).await.unwrap();
+        let found = b.manager.files(&id, |_| None).unwrap();
+        assert_eq!((found.archives.len(), found.programs.len(), found.unfinished), (0, 2, None));
+        assert!(b.saved.lock().unwrap().items[0].unfinished.is_none());
+        std::fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    #[test]
+    fn a_list_saved_by_the_first_version_still_opens() {
+        let old = r#"{"settings":{"folder":"D:/Jogos","maxActive":2},"items":[{"id":"a","title":"T","gameId":null,"sourceName":"F","kind":"direct","label":"x","password":null,"status":"paused","error":null,"pageUrl":null,"parent":"D:/Jogos","folder":null,"parts":[],"torrentHash":null,"complete":false,"doneBytes":0,"totalBytes":null,"createdAt":1,"finishedAt":null,"libraryGameId":null}]}"#;
+        let saved: Saved = serde_json::from_str(old).unwrap();
+        assert_eq!((saved.items.len(), saved.settings.max_active, saved.settings.limit_kbps), (1, 2, 0));
+    }
+
+    #[tokio::test]
     async fn a_page_fails_with_its_address_and_page_hosts_are_not_started() {
         let base = http::tests::server(vec![1], Arc::default()).await;
         let b = bench();
@@ -777,7 +1003,7 @@ mod tests {
         assert!(b.manager.start(new("X", &["https://gofile.io/d/abc".into()])).is_err());
         assert!(b.manager.start(new("X", &["http://127.0.0.1/a.zip".into()])).is_err());
         assert!(b.manager.start(new("X", &[])).is_err());
-        assert!(b.manager.set_settings("relativa", 1).is_err());
+        assert!(b.manager.set_settings("relativa", 1, 0).is_err());
         std::fs::remove_dir_all(&b.dir).unwrap();
     }
 }

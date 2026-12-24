@@ -83,6 +83,7 @@ Criados para o Friendo Launcher e distribuídos sob a **Licença MIT** do projet
 | [`sysinfo`](https://github.com/GuillaumeGomez/sysinfo) | Processos, memória e discos |
 | [`reqwest`](https://github.com/seanmonstar/reqwest) | Requisições HTTP |
 | [`librqbit`](https://github.com/ikatson/rqbit) (Apache-2.0) | Motor de torrent dos downloads |
+| [`hatchzip-core`](https://github.com/xevrion/hatchzip) (MIT ou Apache-2.0) | Extração que libera espaço enquanto extrai. Para `.rar` usa o código do [UnRAR](https://www.rarlab.com), de Alexander Roshal, sob licença própria: não pode ser usado para criar um compactador RAR |
 | [`tokio`](https://tokio.rs) | Runtime assíncrono |
 | [`windows-rs`](https://github.com/microsoft/windows-rs) | APIs nativas do Windows |
 | [`lofty`](https://github.com/Serial-ATA/lofty-rs) | Metadados de áudio |
@@ -105,7 +106,7 @@ Usados apenas quando o usuário ativa a integração correspondente.
 | Serviço | Uso |
 |---|---|
 | [RetroAchievements](https://retroachievements.org) (`rcheevos`) | Conquistas de jogos retrô e identificação de ROMs por hash |
-| [Steam](https://store.steampowered.com) | Biblioteca e conquistas |
+| [Steam](https://store.steampowered.com) | Biblioteca, conquistas e catálogo da tela Descobrir |
 | [SteamGridDB](https://www.steamgriddb.com) | Capas e artes |
 | [IGDB](https://www.igdb.com) | Metadados de jogos |
 | Xbox DisplayCatalog | Metadados de jogos da Microsoft Store e Game Pass |
@@ -113,6 +114,7 @@ Usados apenas quando o usuário ativa a integração correspondente.
 | [Speedrun.com](https://www.speedrun.com) | Recordes mundiais de speedrun por jogo |
 | [LiveKit](https://livekit.io) e [Pion](https://pion.ly) | Transmissão do jogo (`friendo-stream.exe`; licenças em `friendo-stream-licenses.txt`) |
 | [Tailscale](https://tailscale.com) | Rede privada para o lobby de Netplay |
+| [7-Zip](https://www.7-zip.org) | Extração, quando já está instalado no PC (não é distribuído com o launcher) |
 | [FFmpeg](https://ffmpeg.org) | Processamento de vídeo e miniaturas |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | Prévias musicais por jogo |
 

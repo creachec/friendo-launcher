@@ -109,7 +109,10 @@ pub async fn scan_all_providers(
         Err(e) => warnings.push(format!("Extra stores scan falhou: {e}")),
     }
 
-    discovered.extend(loose::scan(std::path::Path::new(loose::ROOT), &discovered));
+    for folder in game_folders(db) {
+        let found = loose::scan(&folder, &discovered);
+        discovered.extend(found);
+    }
 
     // Smart cross-provider deduplication: suppress Steam non-Steam shortcuts whose title matches
     // an already-discovered native Xbox or Emulator title.
@@ -157,15 +160,29 @@ pub async fn scan_all_providers(
     })
 }
 
+/// Folders with installed games that no store manages: `C:\Games` and the ones the user added.
+fn game_folders(db: &Database) -> Vec<std::path::PathBuf> {
+    let mut folders = vec![std::path::PathBuf::from(loose::ROOT)];
+    for root in db.get_kv::<Vec<LibraryRoot>>("library_roots").ok().flatten().unwrap_or_default() {
+        let path = std::path::PathBuf::from(&root.path);
+        let known = |p: &std::path::PathBuf| p.to_string_lossy().eq_ignore_ascii_case(&root.path);
+        if root.kind == "games" && loose::check_folder(&path).is_ok() && !folders.iter().any(known) {
+            folders.push(path);
+        }
+    }
+    folders
+}
+
 /// Incremental startup scan. No network or rewrites of unchanged games.
 pub fn refresh_local_installs(db: &Database) -> Result<usize> {
     let existing = db.list_games()?;
     let (mut local, _) = epic::scan_epic_games()?;
     // Skip folders already owned by another store or a manual shortcut.
     // Borrow the library rather than cloning covers and screenshots at startup.
-    let occupied = local.iter().chain(existing.iter());
-    let standalone = loose::scan(std::path::Path::new(loose::ROOT), occupied);
-    local.extend(standalone);
+    for folder in game_folders(db) {
+        let standalone = loose::scan(&folder, local.iter().chain(existing.iter()));
+        local.extend(standalone);
+    }
     let mut updated = 0;
     for mut record in local {
         if let Some(prev) = existing.iter().find(|g| g.id == record.id) {

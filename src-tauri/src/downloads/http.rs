@@ -230,6 +230,10 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
                 }
                 written += chunk.len() as u64;
                 progress.bytes(known + written, all);
+                tokio::select! {
+                    _ = stop.cancelled() => break Err(anyhow!(Stopped)),
+                    _ = net.throttle.wait(chunk.len()) => {}
+                }
             }
             Ok(None) => break Ok(()),
             Err(e) => break Err(anyhow!(e).context("a conexão caiu")),
@@ -318,6 +322,18 @@ pub mod tests {
         assert_eq!(std::fs::read(dir.join("2-Meu Jogo.zip")).unwrap(), body);
         assert_eq!(*log.1.lock().unwrap(), (600_000, Some(600_000)));
         assert!(seen.lock().unwrap().contains(&"/corta Some(150000)".to_string()), "{:?}", seen.lock().unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_speed_limit_holds() {
+        let base = server(vec![1; 300_000], Arc::default()).await;
+        let dir = std::env::temp_dir().join(format!("friendo-http-{}", uuid::Uuid::new_v4()));
+        let net = Net::for_tests();
+        net.throttle.set(400_000);
+        let start = std::time::Instant::now();
+        download(&net, &dir, &mut [part(format!("{base}/a"))], &Log::default(), &CancellationToken::new()).await.unwrap();
+        assert!(start.elapsed() > Duration::from_millis(600), "{:?}", start.elapsed());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

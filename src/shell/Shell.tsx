@@ -71,6 +71,9 @@ import { PowerMenu } from "../views/system/PowerMenu";
 import { Outlet, type ScreenRegistry } from "./Outlet";
 import { stageGame } from "./stage";
 import { startControllerBattery } from "../input/battery";
+import { CatalogGameScreen } from "../views/downloads/CatalogScreens";
+import { ExtractDialog } from "../views/downloads/ExtractDialog";
+import { TorrentFilesScreen } from "../views/downloads/TorrentFilesScreen";
 import { startDownloads } from "../state/downloads";
 import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "../views/downloads/DownloadsScreen";
 
@@ -109,6 +112,9 @@ const SCREENS: ScreenRegistry = {
   downloads: DownloadsScreen,
   "download-options": DownloadOptionsScreen,
   "download-files": DownloadFilesScreen,
+  "torrent-files": TorrentFilesScreen,
+  extract: ExtractDialog,
+  "catalog-game": CatalogGameScreen,
 };
 
 const hydrated = signal(false);

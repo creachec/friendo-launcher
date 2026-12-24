@@ -13,15 +13,18 @@ import { settleText } from "../../ui/keyboard";
 import { ConfirmDialog } from "../system/ConfirmDialog";
 import { GamePage } from "../games/GamePage";
 import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "./DownloadsScreen";
+import { CatalogGameScreen, ownedGame } from "./CatalogScreens";
+import { ExtractDialog } from "./ExtractDialog";
+import { TorrentFilesScreen } from "./TorrentFilesScreen";
 
 const root = document.createElement("div");
 const GB = 1024 ** 3;
 const item = (over: Partial<DownloadItem> = {}): DownloadItem => ({
   id: "d1", title: "Nave Livre", gameId: null, sourceName: "Livres", kind: "direct", label: "example.org", password: null,
   status: "downloading", checking: false, error: null, pageUrl: null, folder: null, doneBytes: GB, totalBytes: 4 * GB,
-  speed: 10 * 1024 ** 2, peers: 0, finishedAt: null, libraryGameId: null, ...over,
+  speed: 10 * 1024 ** 2, peers: 0, finishedAt: null, libraryGameId: null, extractPercent: null, fileCount: 0, pickedCount: 0, ...over,
 });
-const snapshot = (items: DownloadItem[]): DownloadsSnapshot => ({ items, folder: "D:\\Jogos", maxActive: 1, freeBytes: null });
+const snapshot = (items: DownloadItem[]): DownloadsSnapshot => ({ items, folder: "D:\\Jogos", maxActive: 1, limitKbps: 0, freeBytes: null });
 const option: DownloadOption = {
   sourceId: "s1", sourceName: "Livres", index: 3, title: "Nave Livre v1.2", fileSize: "4 GB", uploadedAt: Date.UTC(2026, 0, 2), platform: null,
   mirrors: [
@@ -49,6 +52,7 @@ async function show(route: string, params: Record<string, unknown> = {}) {
   initRouter(route, params);
   await act(async () => render(<Outlet screens={{
     downloads: DownloadsScreen, "download-options": DownloadOptionsScreen, "download-files": DownloadFilesScreen,
+    "torrent-files": TorrentFilesScreen, extract: ExtractDialog, "catalog-game": CatalogGameScreen,
     game: GamePage, menu: MenuSheet, confirm: ConfirmDialog, keyboard: () => null,
   }} />, root));
   await settle();
@@ -119,7 +123,7 @@ it("escolhe o link, confirma e manda só a referência da opção", async () => 
   await click("menu:m0");
   expect(start).not.toHaveBeenCalled();
   await click("confirm:ok");
-  expect(start).toHaveBeenCalledExactlyOnceWith(option, 0, "g1");
+  expect(start).toHaveBeenCalledExactlyOnceWith(option, 0, "g1", false);
   // A page of another site opens in the browser, also after a question.
   await click("dlo:s1:3");
   await click("menu:m1");
@@ -158,15 +162,15 @@ it("adiciona o programa escolhido e só roda instalador depois de confirmar", as
   vi.spyOn(api, "downloadFiles").mockResolvedValue({
     suggested: "Nave.exe",
     programs: [{ path: "aux.exe", size: 1, installer: false }, { path: "Nave.exe", size: 2, installer: false }, { path: "setup.exe", size: 3, installer: true }],
-    zips: [{ path: "extra.zip", size: 4, installer: false }],
-    otherArchives: 1,
+    archives: [{ path: "extra.rar", size: 4 * GB, installer: false }],
+    unfinished: null,
   });
   const add = vi.spyOn(api, "addDownloadToLibrary").mockResolvedValue(game);
   const run = vi.spyOn(api, "runDownloadInstaller").mockResolvedValue();
   vi.spyOn(api, "listGames").mockResolvedValue([game]);
   await show("download-files", { downloadId: "d1" });
   expect(root.querySelector('[data-focus-id^="dlf:p:"]')?.textContent).toContain("Provavelmente é o jogo");
-  expect(root.textContent).toContain(".rar ou .7z");
+  expect(button("dlf:z:extra.rar")).not.toBeNull();
   await click("dlf:i:setup.exe");
   expect(run).not.toHaveBeenCalled();
   await click("confirm:cancel");
@@ -191,4 +195,72 @@ it("avisa uma vez quando um download termina", async () => {
   push(snapshot([item({ status: "completed" })]));
   expect(toasts.value.map((t) => t.title)).toEqual(["Download concluído"]);
   stop();
+});
+
+it("explica 7-Zip e HatchZip na hora de extrair e usa o escolhido", async () => {
+  const extract = vi.spyOn(api, "extractDownload").mockResolvedValue();
+  vi.spyOn(api, "extractionOptions").mockResolvedValue({ sevenZip: true, freeBytes: 100 * GB });
+  await show("extract", { downloadId: "d1", path: "jogo.rar", size: 40 * GB });
+  expect(button("ex:7z")?.textContent).toContain("continua inteiro");
+  expect(button("ex:7z")?.textContent).toContain("arquivo e para o jogo ao mesmo tempo");
+  expect(button("ex:hatch")?.textContent).toContain("Só precisa de espaço para o jogo");
+  expect(button("ex:hatch")?.textContent).toContain("baixar de novo");
+  expect(root.textContent).not.toContain("pouco espaço");
+  await click("ex:hatch");
+  expect(extract).toHaveBeenCalledExactlyOnceWith("d1", "jogo.rar", "hatchZip");
+});
+
+it("sem 7-Zip, um .rar só pode ir pelo HatchZip e um .zip tem a extração simples", async () => {
+  const extract = vi.spyOn(api, "extractDownload").mockResolvedValue();
+  vi.spyOn(api, "extractionOptions").mockResolvedValue({ sevenZip: false, freeBytes: 10 * GB });
+  await show("extract", { downloadId: "d1", path: "jogo.rar", size: 40 * GB });
+  expect(root.textContent).toContain("pouco espaço");
+  expect(button("ex:get")).not.toBeNull();
+  await click("ex:7z");
+  expect(extract).not.toHaveBeenCalled();
+  await show("extract", { downloadId: "d1", path: "jogo.zip", size: GB });
+  await click("ex:7z");
+  expect(extract).toHaveBeenCalledExactlyOnceWith("d1", "jogo.zip", "simple");
+});
+
+it("baixa só os arquivos marcados do torrent", async () => {
+  downloads.value = snapshot([item({ status: "choosing", fileCount: 3, pickedCount: 3 })]);
+  vi.spyOn(api, "torrentFileChoice").mockResolvedValue({ files: [{ path: "jogo.bin", size: 2 * GB }, { path: "trilha.flac", size: GB }, { path: "leia.txt", size: 1 }], picked: [0, 1, 2] });
+  const choose = vi.spyOn(api, "chooseTorrentFiles").mockResolvedValue();
+  await show("torrent-files", { downloadId: "d1" });
+  expect(root.textContent).toContain("3 de 3");
+  await click("tf:1");
+  expect(root.textContent).toContain("2 de 3");
+  await click("tf:save");
+  expect(choose).toHaveBeenCalledExactlyOnceWith("d1", [0, 2]);
+});
+
+it("guarda o limite de velocidade sem mexer no resto", async () => {
+  const save = vi.spyOn(api, "saveDownloadSettings").mockImplementation(async (folder, maxActive, limitKbps) => ({ ...snapshot([]), folder, maxActive, limitKbps }));
+  downloads.value = { ...snapshot([]), limitKbps: 777 };
+  await show("downloads", { section: "settings" });
+  expect(button("dl:limit")?.textContent).toContain("777 KB/s");
+  await click("dl:limit");
+  expect(save).toHaveBeenCalledExactlyOnceWith("D:\\Jogos", 1, 0);
+});
+
+it("o catálogo só oferece baixar o que está nas fontes do usuário", async () => {
+  downloadSources.value = [source];
+  games.value = [];
+  vi.spyOn(api, "catalogShelves").mockResolvedValue([{ id: "top", title: "Mais vendidos", games: [{ appId: 7, title: "Nave Livre", image: "x.jpg", price: "R$ 10,00", discount: 0 }] }]);
+  vi.spyOn(api, "catalogDetails").mockResolvedValue({ appId: 7, title: "Nave Livre", description: "Uma nave.", hero: null, genres: ["Ação"], developer: "Estúdio", release: "2026", price: "R$ 10,00", score: 80, screenshots: [] });
+  const options = vi.spyOn(api, "catalogDownloadOptions").mockResolvedValue([]);
+  await show("downloads", { section: "discover" });
+  await click("cat:top:7");
+  expect(options).toHaveBeenCalledWith(7, "Nave Livre");
+  expect(root.textContent).toContain("Uma nave.");
+  expect(root.textContent).toContain("Nenhuma das suas fontes tem este jogo");
+  expect(button("cg:store")).not.toBeNull();
+});
+
+it("reconhece no catálogo o jogo que já está na biblioteca", () => {
+  expect(ownedGame({ appId: 7, title: "NAVE: Livre" }, [game])).toBe(game);
+  expect(ownedGame({ appId: 7, title: "Outra" }, [{ ...game, provider: "steam", providerGameId: "7" }])).toBeTruthy();
+  expect(ownedGame({ appId: 7, title: "Nave Livre 2" }, [game])).toBeUndefined();
+  expect(ownedGame({ appId: 7, title: "★" }, [{ ...game, title: "♥" }])).toBeUndefined();
 });

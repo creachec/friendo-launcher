@@ -137,6 +137,24 @@ pub fn pick_executable(folder: &Path) -> Option<PathBuf> {
     best
 }
 
+/// Whether a folder may be searched for games. Each folder inside it counts as one game, so
+/// a whole drive or a Windows folder would fill the library with programs.
+pub fn check_folder(path: &Path) -> Result<(), &'static str> {
+    let key = path_key(path);
+    if !path.is_absolute() || path.parent().is_none() {
+        return Err("Escolha uma pasta, não o disco inteiro.");
+    }
+    let has = |name: &str| std::env::var_os(name).is_some_and(|v| path_key(Path::new(&v)) == key);
+    let system = std::env::var_os("SystemRoot").is_some_and(|v| {
+        let root = path_key(Path::new(&v));
+        key == root || key.starts_with(&format!("{root}\\"))
+    });
+    if system || ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].iter().any(|n| has(n)) {
+        return Err("Esta pasta é do Windows ou tem outros programas. Escolha uma só de jogos.");
+    }
+    Ok(())
+}
+
 fn path_key(path: &Path) -> String {
     path.to_string_lossy()
         .replace('/', "\\")
@@ -226,6 +244,16 @@ mod tests {
             && g.executable_path.as_ref().unwrap().ends_with("Elliot.exe")));
         assert!(scan(&tmp, &all).is_empty());
         fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn only_folders_of_games_are_searched() {
+        assert!(check_folder(&std::env::temp_dir().join("Jogos")).is_ok());
+        assert!(check_folder(Path::new("Jogos")).is_err());
+        #[cfg(windows)]
+        for bad in [r"D:\", r"C:\Windows\System32", r"c:\program files\", r"C:\Program Files (x86)"] {
+            assert!(check_folder(Path::new(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -1,10 +1,11 @@
 import { computed } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Dices, Search } from "lucide-preact";
+import { Compass, Dices, Search } from "lucide-preact";
 import type { GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, useFocusable } from "../../nav/focus";
+import { pushScreen } from "../../nav/router";
 import { appEntries, libraryGames } from "../../state/appStore";
 import { stageGameId } from "../../shell/stage";
 import { Tile } from "../../ui/Tile";
@@ -82,6 +83,7 @@ export function SearchScreen({ entry }: ScreenProps) {
       {term && games.length === 0 && apps.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>Nada encontrado para “{term}”.</p>}
       <div class="hero-actions">
         {choices.value.length > 0 && <Button id="search:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(choices)} />}
+        <Button id="search:catalog" icon={Compass} label="Descobrir jogos" onConfirm={() => pushScreen("downloads", { section: "discover" })} />
         {!games.length && <Button id="search:scan" label="Procurar jogos instalados" onConfirm={() => void scanLibraries()} />}
       </div>
       {games.length > 0 && (
