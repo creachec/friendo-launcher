@@ -315,4 +315,55 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
     expect(open[0].token).toBe("tok_ch2");
     holdDisconnect = null;
   });
+
+  it("permite tentar entrar novamente na mesma sala se o áudio tiver falhado ou caído", async () => {
+    let failFirst = true;
+    holdConnect = async () => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("falha de rede");
+      }
+    };
+    ipc.mockImplementation((cmd: string) => {
+      if (cmd === "join_voice_channel") return Promise.resolve(makeJoin("ch1", "Sala 1", "tok_retry"));
+      return Promise.resolve({ connected: false, muted: false, deafened: false, participants: [] });
+    });
+
+    await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(voiceAudio.value).toBe("unavailable");
+
+    // Clicking the same room again retries instead of being deduplicated.
+    await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(voiceAudio.value).toBe("on");
+    expect(rooms.filter((r) => r.mic && !r.disconnected)).toHaveLength(1);
+  });
+
+  it("não ignora desconexão do HUD em sala nova enquanto uma saída anterior ainda aguarda IPC", async () => {
+    let finishOldLeave!: (v: unknown) => void;
+    ipc.mockImplementation((cmd: string, args?: { channelId?: string; channelName?: string }) => {
+      if (cmd === "leave_voice_channel") return new Promise((r) => { finishOldLeave = r; });
+      if (cmd === "join_voice_channel") {
+        return Promise.resolve(makeJoin(args?.channelId ?? "", args?.channelName ?? "", `tok_${args?.channelId}`));
+      }
+      return Promise.resolve(null);
+    });
+
+    const oldLeave = leaveRoom();
+    await Promise.resolve();
+    await joinRoom({ id: "chB", name: "Sala B", guildId: "g1" });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(voiceAudio.value).toBe("on");
+
+    // HUD disconnects Sala B while oldLeave's IPC is still pending.
+    await emit("social-voice-state", { connected: false, muted: false, deafened: false, participants: [] });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(currentRoom.value).toBeNull();
+    expect(voiceAudio.value).toBe("off");
+    expect(rooms.every((r) => r.disconnected && !r.mic)).toBe(true);
+
+    finishOldLeave({ connected: false, muted: false, deafened: false, participants: [] });
+    await oldLeave;
+  });
 });

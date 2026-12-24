@@ -3247,8 +3247,10 @@ mod tests {
             let tmp = std::env::temp_dir().join(format!("friendo_fv_race_{}", uuid::Uuid::new_v4()));
             let vault = SecretVault::new(tmp.clone());
             vault.set_secret(VAULT_TOKEN_KEY, "test_token").unwrap();
-            let mut settings = ShellSettings::default();
-            settings.friendo_voice_media_url = format!("http://{addr}");
+            let settings = ShellSettings {
+                friendo_voice_media_url: format!("http://{addr}"),
+                ..Default::default()
+            };
 
             let mgr = Arc::new(FriendoVoiceManager::new().unwrap());
             let (gw_tx, mut gw_rx) = mpsc::unbounded_channel::<GatewayCommand>();
