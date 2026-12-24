@@ -87,6 +87,20 @@ impl Places {
         if inside(folder, app_data).is_some() || std::env::var_os("SystemRoot").is_some_and(|w| inside(folder, Path::new(&w)).is_some()) {
             return Err("Esta pasta é do Windows ou do próprio launcher.");
         }
+        if let Some(ud) = &self.steam_userdata {
+            // Refuse Steam\userdata, its ancestors (e.g. Steam root), and per-account folders
+            // (<userdata>\<account>) because they contain saves of many games; keep game-specific
+            // paths like <userdata>\<account>\<appid>\remote.
+            if inside(ud, folder).is_some() {
+                return Err("Esta pasta tem mais do que os saves deste jogo. Escolha só a pasta dos saves.");
+            }
+            if let Some(rel) = inside(folder, ud) {
+                let depth = rel.split('\\').filter(|c| !c.is_empty()).count();
+                if depth < 2 {
+                    return Err("Esta pasta tem os saves de vários jogos da Steam. Escolha só a pasta deste jogo.");
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -267,7 +281,24 @@ mod tests {
         let ok = |f: &Path| p.check(f, Some(&install), &app).is_ok();
         assert!(ok(&p.roaming.join("Nave")));
         assert!(ok(&install.join("saves")));
-        for bad in [&p.home, &p.roaming, &p.documents, &p.documents.join("My Games"), &install, &app, &app.join("x"), &root, &PathBuf::from("Nave"), &p.roaming.join("..").join("x")] {
+        let ud = p.steam_userdata.as_ref().unwrap();
+        assert!(ok(&ud.join("99").join("7").join("remote")));
+        assert!(ok(&ud.join("99").join("7")));
+        for bad in [
+            &p.home,
+            &p.roaming,
+            &p.documents,
+            &p.documents.join("My Games"),
+            &install,
+            &app,
+            &app.join("x"),
+            &root,
+            ud,
+            &ud.parent().unwrap().to_path_buf(),
+            &ud.join("99"),
+            &PathBuf::from("Nave"),
+            &p.roaming.join("..").join("x"),
+        ] {
             assert!(!ok(bad), "{bad:?}");
         }
     }

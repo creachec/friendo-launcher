@@ -545,10 +545,16 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
   const [status, setStatus] = useState<DriveStatus | null>(null);
   const [waiting, setWaiting] = useState(false);
   useEffect(() => {
-    api.driveStatus().then(setStatus).catch(() => {});
+    let alive = true;
+    api.driveStatus().then((st) => alive && setStatus(st)).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [keys]);
+  useEffect(() => {
     // Leaving the screen gives up on a sign-in that was not finished.
     return () => void api.cancelDrive().catch(() => {});
-  }, [keys]);
+  }, []);
   const connect = async () => {
     setWaiting(true);
     try {
@@ -577,7 +583,7 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
               title: "Desconectar o Google Drive?",
               body: "Os backups que já estão no seu Drive continuam lá.",
               confirmLabel: "Desconectar",
-              onConfirm: async () => setStatus(await api.disconnectDrive()),
+              onConfirm: () => void api.disconnectDrive().then(setStatus).catch(() => {}),
             })
           }
         />

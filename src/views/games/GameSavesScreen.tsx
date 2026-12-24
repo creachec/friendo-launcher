@@ -1,7 +1,7 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Cloud, CloudUpload, FolderCheck, FolderPlus, HardDriveDownload, History, Link2 } from "lucide-preact";
 import * as api from "../../api/tauri";
-import { pushScreen } from "../../nav/router";
+import { pushScreen, topScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
 import { formatBytes } from "../../state/downloads";
@@ -50,16 +50,28 @@ export function GameSavesScreen({ entry }: ScreenProps) {
   const [suggestions, setSuggestions] = useState<SaveSuggestion[] | null>(null);
   const [cloud, setCloud] = useState<CloudSave[] | "error" | null>(null);
   const [busy, setBusy] = useState("");
+  const busyRef = useRef(false);
+  const active = topScreen.value.key === entry.key;
   useHints([]);
 
   const load = async () => setSaves(await api.savesState(id));
   const loadCloud = () => {
     setCloud(null);
-    api.cloudSaves(id).then(setCloud, () => setCloud("error"));
+    api.cloudSaves(id).then(setCloud, () => {
+      setCloud("error");
+      // If Google returned invalid_grant, the backend cleared the token: refresh driveConnected.
+      void load().catch(() => {});
+    });
   };
   useEffect(() => {
-    void load().catch(() => {});
-    void api.saveSuggestions(id).then(setSuggestions);
+    if (active) void load().catch(() => {});
+  }, [active, id]);
+  useEffect(() => {
+    let alive = true;
+    void api.saveSuggestions(id).then((list) => alive && setSuggestions(list));
+    return () => {
+      alive = false;
+    };
   }, [id]);
   const connected = saves?.driveConnected ?? false;
   useEffect(() => {
@@ -67,7 +79,8 @@ export function GameSavesScreen({ entry }: ScreenProps) {
   }, [connected, id]);
 
   const work = async (text: string, run: () => Promise<void>) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(text);
     try {
       await run();
@@ -75,6 +88,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
       // The reason is already on screen.
     } finally {
       await load().catch(() => {});
+      busyRef.current = false;
       setBusy("");
     }
   };
@@ -109,10 +123,21 @@ export function GameSavesScreen({ entry }: ScreenProps) {
           title: "Restaurar nesta pasta?",
           body: `${r.folders.join("\n")}\n\nÉ onde este jogo guarda os saves, segundo o backup.`,
           confirmLabel: "Usar esta pasta",
-          onConfirm: async () => {
-            await api.setSaveFolders(id, r.folders, true);
-            await restore(backupId, fromCloud);
-          },
+          onConfirm: () =>
+            work("Restaurando…", async () => {
+              await api.setSaveFolders(id, r.folders, true);
+              const next = await api.restoreSaves(id, backupId, fromCloud, false);
+              if (next.state === "done") pushToast({ kind: "success", title: "Saves restaurados", body: "Os que estavam aqui foram guardados antes." });
+              if (next.state === "same") pushToast({ kind: "info", title: "Os saves já são iguais aos deste backup" });
+              if (next.state === "newer") {
+                askConfirm({
+                  title: "Os saves deste PC são mais novos",
+                  body: `Neste PC: ${when(next.current)}\nNo backup: ${when(next.backup)}\n\nSe continuar, o jogo volta para o ponto do backup. Os saves atuais são guardados antes, em “Neste PC”.`,
+                  confirmLabel: "Voltar ao backup",
+                  onConfirm: () => restore(backupId, fromCloud, true),
+                });
+              }
+            }),
         });
       }
     });
@@ -141,6 +166,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
             label={f.path}
             desc={f.error ?? (f.stats?.files ? `${f.stats.files} arquivos · ${formatBytes(f.stats.bytes)} · último save em ${when(f.stats.newest)}` : "Ainda sem nenhum save")}
             hint="Tirar"
+            disabled={busy !== ""}
             onConfirm={() =>
               askConfirm({
                 title: "Tirar esta pasta do backup?",
@@ -152,16 +178,16 @@ export function GameSavesScreen({ entry }: ScreenProps) {
           />
         ))}
         {fresh.map((s) => (
-          <ActionRow key={s.path} id={`gs:s:${s.path}`} icon={FolderPlus} label={s.path} desc={`Parece ser deste jogo · ${s.stats.files} arquivos · último em ${when(s.stats.newest)}`} hint="Usar" onConfirm={() => void setFolders([...folders, s.path])} />
+          <ActionRow key={s.path} id={`gs:s:${s.path}`} icon={FolderPlus} label={s.path} desc={`Parece ser deste jogo · ${s.stats.files} arquivos · último em ${when(s.stats.newest)}`} hint="Usar" disabled={busy !== ""} onConfirm={() => void setFolders([...folders, s.path])} />
         ))}
         {suggestions === null && <p class="t-body" role="status">Procurando onde este jogo guarda os saves…</p>}
-        <ActionRow id="gs:pick" icon={FolderPlus} label="Escolher outra pasta" hint="Escolher" onConfirm={() => void api.pickFolder().then((path) => { if (path) void setFolders([...folders, path]); })} />
-        <ToggleRow id="gs:auto" label="Guardar sozinho quando o jogo fechar" desc="Só faz um backup novo se algum save mudou." value={saves?.auto ?? false} disabled={!folders.length} onChange={(on) => void setFolders(folders, on)} />
+        <ActionRow id="gs:pick" icon={FolderPlus} label="Escolher outra pasta" hint="Escolher" disabled={busy !== ""} onConfirm={() => void api.pickFolder().then((path) => { if (path) void setFolders([...folders, path]); })} />
+        <ToggleRow id="gs:auto" label="Guardar sozinho quando o jogo fechar" desc="Só faz um backup novo se algum save mudou." value={saves?.auto ?? false} disabled={!folders.length || busy !== ""} onChange={(on) => void setFolders(folders, on)} />
       </FormSection>
       <FormSection title="Neste PC" desc="Ficam os 5 últimos, e mais 2 feitos antes de restaurar.">
         {saves && !saves.backups.length && <p class="t-body">Nenhum backup ainda.</p>}
         {saves?.backups.map((b) => (
-          <ActionRow key={b.id} id={`gs:b:${b.id}`} icon={History} label={when(b.createdAt)} desc={`${REASON[b.reason]} · ${b.stats.files} arquivos`} value={formatBytes(b.stats.bytes)} hint="Restaurar" onConfirm={() => askRestore(b, false)} />
+          <ActionRow key={b.id} id={`gs:b:${b.id}`} icon={History} label={when(b.createdAt)} desc={`${REASON[b.reason]} · ${b.stats.files} arquivos`} value={formatBytes(b.stats.bytes)} hint="Restaurar" disabled={busy !== ""} onConfirm={() => askRestore(b, false)} />
         ))}
       </FormSection>
       <FormSection title="No Google Drive" desc={connected ? "De todos os seus PCs. Ficam os 5 últimos de cada um." : undefined}>
@@ -170,7 +196,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
         {connected && cloud === "error" && <ActionRow id="gs:retry" icon={Cloud} label="Não deu para ver o Drive" hint="Tentar de novo" onConfirm={loadCloud} />}
         {connected && Array.isArray(cloud) && !cloud.length && <p class="t-body">Nenhum backup deste jogo no Drive.</p>}
         {connected && Array.isArray(cloud) && cloud.map((b) => (
-          <ActionRow key={b.id} id={`gs:c:${b.id}`} icon={CloudUpload} label={when(b.createdAt)} desc={`Feito em ${b.pc || "outro PC"} · último save em ${when(b.newest)}`} value={formatBytes(b.size)} hint="Restaurar" onConfirm={() => askRestore(b, true)} />
+          <ActionRow key={b.id} id={`gs:c:${b.id}`} icon={CloudUpload} label={when(b.createdAt)} desc={`Feito em ${b.pc || "outro PC"} · último save em ${when(b.newest)}`} value={formatBytes(b.size)} hint="Restaurar" disabled={busy !== ""} onConfirm={() => askRestore(b, true)} />
         ))}
       </FormSection>
     </Page>

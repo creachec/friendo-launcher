@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as api from "../../api/tauri";
-import { initRouter } from "../../nav/router";
+import { closeScreen, initRouter, topScreen } from "../../nav/router";
 import { Outlet } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
 import type { GameRecord, SaveBackupEvent, SavesState } from "../../types";
@@ -26,7 +26,7 @@ async function click(id: string) {
 }
 async function show() {
   initRouter("game-saves", { gameId: "g1" });
-  await act(async () => render(<Outlet screens={{ "game-saves": GameSavesScreen, confirm: ConfirmDialog }} />, root));
+  await act(async () => render(<Outlet screens={{ "game-saves": GameSavesScreen, confirm: ConfirmDialog, settings: () => null }} />, root));
   await settle();
 }
 
@@ -104,4 +104,27 @@ it("depois de jogar, avisa só o que importa", async () => {
   push({ title: "Nave", changed: false, error: "Pasta sumiu.", cloud: { state: "off" } });
   expect(toasts.value.map((t) => t.kind).sort()).toEqual(["error", "success"]);
   stop();
+});
+
+it("recarrega a conexão do Drive ao voltar dos Ajustes e após falha por sessão vencida", async () => {
+  const states = vi
+    .spyOn(api, "savesState")
+    .mockResolvedValueOnce(state({ driveConnected: false }))
+    .mockResolvedValueOnce(state({ driveConnected: true }))
+    .mockResolvedValueOnce(state({ driveConnected: false }));
+  const cloud = vi
+    .spyOn(api, "cloudSaves")
+    .mockRejectedValueOnce(new Error("A ligação com o Google Drive venceu."));
+  await show();
+  expect(button("gs:connect")).not.toBeNull();
+  await click("gs:connect");
+  expect(topScreen.peek().id).toBe("settings");
+  await act(async () => { closeScreen(topScreen.peek().key); });
+  await settle();
+  await settle();
+  // Returning from Settings refreshed savesState (connected -> true), cloudSaves failed,
+  // and the failure handler refreshed savesState again (expired -> false) showing Connect.
+  expect(states).toHaveBeenCalledTimes(3);
+  expect(cloud).toHaveBeenCalledTimes(1);
+  expect(button("gs:connect")).not.toBeNull();
 });

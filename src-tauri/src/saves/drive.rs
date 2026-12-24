@@ -158,6 +158,7 @@ impl Drive {
                 ("redirect_uri", &redirect),
                 ("response_type", "code"),
                 ("scope", SCOPE),
+                ("access_type", "offline"),
                 ("code_challenge", &challenge),
                 ("code_challenge_method", "S256"),
                 ("state", &state),
@@ -201,9 +202,14 @@ impl Drive {
         self.remember(&who.refresh_token, &token)
     }
 
-    /// Takes the permission back at Google.
-    pub async fn disconnect(&self, refresh_token: &str) -> Result<()> {
+    /// Drops the cached access token on this PC without revoking other PCs' tokens at Google.
+    pub fn clear_cache(&self) {
         *self.access.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Takes the permission back at Google (revokes all tokens for this OAuth project on the account).
+    pub async fn disconnect(&self, refresh_token: &str) -> Result<()> {
+        self.clear_cache();
         checked(self.http.post(&self.at.revoke).form(&[("token", refresh_token)]).send().await?).await?;
         Ok(())
     }
@@ -243,11 +249,24 @@ impl Drive {
             app_properties: std::collections::HashMap<String, String>,
         }
         let q = format!("appProperties has {{ key='game' and value={} }} and trashed=false", quoted(game));
-        let page: Value = self.get(who, "files", &[("q", &q), ("fields", "files(id,size,appProperties)"), ("pageSize", "200"), ("orderBy", "createdTime desc")]).await?.json().await?;
-        let files: Vec<File> = serde_json::from_value(page["files"].clone()).context("resposta inesperada do Google Drive")?;
-        let mut all: Vec<CloudBackup> = files
-            .into_iter()
-            .map(|f| {
+        let mut all = Vec::new();
+        let mut page_token: Option<String> = None;
+        for _ in 0..100 {
+            let mut query: Vec<(&str, &str)> = vec![
+                ("q", &q),
+                ("fields", "nextPageToken,files(id,size,appProperties)"),
+                ("pageSize", "200"),
+                ("orderBy", "createdTime desc"),
+            ];
+            if let Some(ref token) = page_token {
+                query.push(("pageToken", token.as_str()));
+            }
+            let page: Value = self.get(who, "files", &query).await?.json().await?;
+            let files: Vec<File> = match page.get("files") {
+                Some(v) => serde_json::from_value(v.clone()).context("resposta inesperada do Google Drive")?,
+                None => vec![],
+            };
+            all.extend(files.into_iter().map(|f| {
                 let get = |k: &str| f.app_properties.get(k).cloned().unwrap_or_default();
                 CloudBackup {
                     created_at: get("created").parse().unwrap_or(0),
@@ -258,16 +277,23 @@ impl Drive {
                     size: f.size.parse().unwrap_or(0),
                     id: f.id,
                 }
-            })
-            .collect();
+            }));
+            page_token = page["nextPageToken"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+            if page_token.is_none() {
+                break;
+            }
+        }
         all.sort_by_key(|b| std::cmp::Reverse(b.created_at));
         Ok(all)
     }
 
     /// Uploads a backup in pieces, continuing from what Google received after a failure.
     pub async fn upload(&self, who: &Credentials, file: &Path, label: &Label<'_>) -> Result<()> {
-        let folder = self.folder(who).await?;
         let total = tokio::fs::metadata(file).await?.len();
+        if total == 0 {
+            bail!("O backup está vazio.");
+        }
+        let folder = self.folder(who).await?;
         // Google allows 124 bytes for each key with its value.
         let mut pc = label.pc.to_string();
         while pc.len() > 100 {
@@ -474,8 +500,12 @@ mod tests {
                             } else { ("308 Resume", format!("range: bytes=0-{}\r\n", s.stored.len() - 1), vec![]) }
                         } else if line.starts_with("GET /api/files/") {
                             ("200 OK", String::new(), s.stored.clone())
+                        } else if line.starts_with("GET /api/files") && line.contains("pageToken=p2") {
+                            ("200 OK", String::new(), br#"{"files":[],"nextPageToken":"p3"}"#.to_vec())
+                        } else if line.starts_with("GET /api/files") && line.contains("pageToken=p3") {
+                            ("200 OK", String::new(), br#"{"files":[{"id":"x3","size":"12","appProperties":{"game":"g","pc":"Quarto","pcId":"p2","hash":"h3","created":"15","newest":"14"}}]}"#.to_vec())
                         } else if line.starts_with("GET /api/files") {
-                            ("200 OK", String::new(), br#"{"files":[{"id":"x1","size":"9","appProperties":{"game":"g","pc":"Sala","pcId":"p","hash":"h","created":"5","newest":"4"}},{"id":"x2","appProperties":{"created":"9"}}]}"#.to_vec())
+                            ("200 OK", String::new(), br#"{"nextPageToken":"p2","files":[{"id":"x1","size":"9","appProperties":{"game":"g","pc":"Sala","pcId":"p","hash":"h","created":"5","newest":"4"}},{"id":"x2","appProperties":{"created":"9"}}]}"#.to_vec())
                         } else { ("404 Not Found", String::new(), vec![]) }
                     };
                     let _ = socket.write_all(format!("HTTP/1.1 {status}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n", out.len()).as_bytes()).await;
@@ -533,8 +563,8 @@ mod tests {
         assert!(drive.download(&who(), "../about", &file).await.is_err());
         std::fs::remove_file(file).unwrap();
         let list = drive.list(&who(), "g").await.unwrap();
-        assert_eq!(list.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["x2", "x1"]);
-        assert_eq!((list[1].pc.as_str(), list[1].newest), ("Sala", Some(4)));
+        assert_eq!(list.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["x3", "x2", "x1"]);
+        assert_eq!((list[2].pc.as_str(), list[2].newest), ("Sala", Some(4)));
     }
 
     #[tokio::test]

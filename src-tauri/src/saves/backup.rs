@@ -150,20 +150,25 @@ fn copy_hashing(from: &mut dyn Read, to: &mut dyn Write) -> Result<(u64, String)
     }
 }
 
-fn hash_of(entries: &[Entry]) -> String {
-    let mut lines: Vec<String> = entries.iter().map(|e| format!("{}/{}\0{}\n", e.folder, e.path, e.sha256)).collect();
+fn hash_of(entries: &[Entry], empty: &[(usize, String)]) -> String {
+    let mut lines: Vec<String> = entries
+        .iter()
+        .map(|e| format!("f\0{}/{}\0{}\n", e.folder, e.path, e.sha256))
+        .chain(empty.iter().map(|(folder, path)| format!("d\0{folder}/{path}\n")))
+        .collect();
     lines.sort();
     format!("{:x}", Sha256::digest(lines.concat()))
 }
 
 /// The hash of the saves as they are now, comparable with [`Backup::hash`].
 pub fn current_hash(folders: &[PathBuf]) -> Result<String> {
+    let (files, empty, _) = scan(folders)?;
     let mut entries = vec![];
-    for f in scan(folders)?.0 {
+    for f in files {
         let (size, sha256) = copy_hashing(&mut File::open(&f.path)?, &mut std::io::sink())?;
         entries.push(Entry { folder: f.folder, path: f.relative, size, modified: f.modified, sha256 });
     }
-    Ok(hash_of(&entries))
+    Ok(hash_of(&entries, &empty))
 }
 
 pub struct Header<'a> {
@@ -201,7 +206,7 @@ pub fn create(store: &Path, header: &Header, folders: &[PathBuf], portable: Vec<
             reason: header.reason,
             created_at: ms(SystemTime::now()),
             stats,
-            hash: hash_of(&entries),
+            hash: hash_of(&entries, &empty),
             folders: portable,
             entries,
             empty,
@@ -259,7 +264,7 @@ fn manifest(zip: &mut zip::ZipArchive<File>) -> Result<Manifest> {
 pub fn list(store: &Path) -> Vec<Backup> {
     let files = fs::read_dir(store).into_iter().flatten().flatten().map(|e| e.path());
     let mut all: Vec<Backup> = files.filter(|p| p.extension().is_some_and(|e| e == "zip")).filter_map(|p| read(&p).ok()).collect();
-    all.sort_by(|a, b| b.id.cmp(&a.id));
+    all.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
     all
 }
 
@@ -444,6 +449,22 @@ mod tests {
         assert_eq!(left.iter().filter(|b| b.reason == Reason::Auto).count(), KEEP);
         assert_eq!(left.len(), KEEP + 1);
         assert_eq!(left[0].hash, current_hash(&[a]).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn empty_folder_changes_affect_snapshot_hash() {
+        let dir = temp();
+        let (store, a) = (dir.join("store"), dir.join("a"));
+        write(a.join("1.sav"), "um");
+        fs::create_dir_all(a.join("vazia")).unwrap();
+        let first = create(&store, &HEADER, std::slice::from_ref(&a), vec!["x".into()], None).unwrap().unwrap();
+        assert_eq!(current_hash(std::slice::from_ref(&a)).unwrap(), first.hash);
+
+        fs::remove_dir(a.join("vazia")).unwrap();
+        assert_ne!(current_hash(std::slice::from_ref(&a)).unwrap(), first.hash);
+        let second = create(&store, &HEADER, std::slice::from_ref(&a), vec!["x".into()], Some(&first.hash)).unwrap();
+        assert!(second.is_some(), "removing an empty folder must trigger a new snapshot");
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -2664,7 +2664,7 @@ pub fn run() {
     }
 
     let downloads = download_commands::Downloads::new(db.clone(), &data_dir).expect("failed to start the download manager");
-    let saves = Arc::new(save_commands::Saves::new(db.clone(), vault.clone(), &data_dir).expect("failed to start the save backups"));
+    let saves = Arc::new(save_commands::Saves::new(db.clone(), vault.clone(), sessions.clone(), &data_dir).expect("failed to start the save backups"));
     let app_state = AppState {
         app_data_dir: data_dir,
         db: db.clone(),

@@ -6,13 +6,15 @@ use crate::models::{GameProviderId, GameRecord};
 use crate::saves::backup::{self, Backup, Header, Reason, Stats, KEEP};
 use crate::saves::drive::{valid_id, CloudBackup, Credentials, Drive, Expired, Label};
 use crate::saves::{overlap, suggest, GameHints, Places, Suggestion};
+use crate::session::SessionManager;
 use crate::vault::SecretVault;
-use crate::{providers, session, system, AppState};
+use crate::{providers, system, AppState};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -41,14 +43,18 @@ struct Config {
 pub struct Saves {
     db: Arc<Database>,
     vault: Arc<SecretVault>,
+    sessions: Arc<SessionManager>,
     app_data: PathBuf,
     store: PathBuf,
     drive: Drive,
     /// One backup or restore at a time.
     busy: Mutex<()>,
     config_lock: Mutex<()>,
+    /// Serializes credential persistence, disconnect, and Expired invalidation.
+    auth_lock: Mutex<()>,
     uploading: tokio::sync::Mutex<()>,
     cancel_login: tokio::sync::Notify,
+    login_gen: AtomicU64,
 }
 
 #[derive(Debug, Serialize)]
@@ -134,17 +140,20 @@ fn pc_name() -> String {
 }
 
 impl Saves {
-    pub fn new(db: Arc<Database>, vault: Arc<SecretVault>, app_data: &Path) -> Result<Self> {
+    pub fn new(db: Arc<Database>, vault: Arc<SecretVault>, sessions: Arc<SessionManager>, app_data: &Path) -> Result<Self> {
         Ok(Self {
             db,
             vault,
+            sessions,
             app_data: app_data.to_path_buf(),
             store: app_data.join("save-backups"),
             drive: Drive::new(Default::default())?,
             busy: Mutex::default(),
             config_lock: Mutex::default(),
+            auth_lock: Mutex::default(),
             uploading: Default::default(),
             cancel_login: Default::default(),
+            login_gen: AtomicU64::new(0),
         })
     }
 
@@ -199,32 +208,28 @@ impl Saves {
     /// Backs up what changed. `Ok(false)` when the last backup already has it.
     fn back_up(&self, game: &GameRecord, reason: Reason) -> Result<bool> {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        if session::game_is_open(game) {
-            bail!("Feche o jogo antes de guardar os saves.");
-        }
-        self.back_up_now(game, reason)
+        let _save_guard = self.sessions.begin_save_op(game, &self.db, "guardar")?;
+        let folders = self.folders_of(game)?;
+        self.back_up_folders(game, &folders, reason)
     }
 
-    fn back_up_now(&self, game: &GameRecord, reason: Reason) -> Result<bool> {
-        let folders = self.folders_of(game)?;
+    fn back_up_folders(&self, game: &GameRecord, folders: &[PathBuf], reason: Reason) -> Result<bool> {
         if folders.is_empty() {
             bail!("Escolha primeiro a pasta dos saves.");
         }
-        self.check(game, &folders)?;
+        self.check(game, folders)?;
         let (places, install) = (places()?, install_dir(game));
         let portable = folders.iter().map(|f| places.portable(f, install.as_deref())).collect();
         let store = self.store_of(game);
         let last = backup::list(&store).into_iter().find(|b| reason == Reason::BeforeRestore || b.reason != Reason::BeforeRestore);
         let header = Header { title: &game.title, pc: &pc_name(), reason };
-        Ok(backup::create(&store, &header, &folders, portable, last.as_ref().map(|b| b.hash.as_str()))?.is_some())
+        Ok(backup::create(&store, &header, folders, portable, last.as_ref().map(|b| b.hash.as_str()))?.is_some())
     }
 
     /// Restores the backup in `file`, a copy that this function may use up.
     fn put_back(&self, game: &GameRecord, file: &Path, overwrite_newer: bool) -> Result<Restored> {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        if session::game_is_open(game) {
-            bail!("Feche o jogo antes de restaurar os saves.");
-        }
+        let _save_guard = self.sessions.begin_save_op(game, &self.db, "restaurar")?;
         let chosen = backup::read(file)?;
         let (places, install) = (places()?, install_dir(game));
         let folders = self.folders_of(game)?;
@@ -248,14 +253,15 @@ impl Saves {
             if now.newest > chosen.stats.newest && !overwrite_newer {
                 return Ok(Restored::Newer { current: now.newest, backup: chosen.stats.newest });
             }
-            // Without a copy of what is there now, nothing is replaced.
-            self.back_up_now(game, Reason::BeforeRestore)?;
+            // Without a copy of the exact target folders about to be swapped, nothing is replaced.
+            self.back_up_folders(game, &targets, Reason::BeforeRestore)?;
         }
         backup::restore(file, &targets)?;
         Ok(Restored::Done)
     }
 
     fn credentials(&self) -> Result<Option<Credentials>> {
+        let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
         let get = |k: &str| self.vault.get_secret(k).map(|v| v.unwrap_or_default());
         let who = Credentials { client_id: get(CLIENT_ID)?, client_secret: get(CLIENT_SECRET)?, refresh_token: get(REFRESH_TOKEN)? };
         Ok((!who.client_id.is_empty() && !who.refresh_token.is_empty()).then_some(who))
@@ -265,18 +271,27 @@ impl Saves {
         [CLIENT_ID, REFRESH_TOKEN].iter().all(|k| self.vault.has_secret(k))
     }
 
-    /// Forgets a connection that Google no longer accepts, so the screens ask to connect again.
-    fn noticed<T>(&self, result: Result<T>) -> Result<T> {
+    /// Forgets a connection that Google no longer accepts, only if it is still the active token.
+    fn noticed<T>(&self, used_refresh: &str, result: Result<T>) -> Result<T> {
         if result.as_ref().err().is_some_and(|e| e.downcast_ref::<Expired>().is_some()) {
-            let _ = self.vault.set_secret(REFRESH_TOKEN, "");
+            let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.vault.get_secret(REFRESH_TOKEN).ok().flatten().as_deref() == Some(used_refresh) {
+                let _ = self.vault.set_secret(REFRESH_TOKEN, "");
+                let _ = self.change(|c| c.account = None);
+                self.drive.clear_cache();
+            }
         }
         result
     }
 
     /// Sends the last backup, unless this PC already sent it.
     async fn send_last(&self, game: &GameRecord) -> CloudResult {
+        let who = match self.credentials() {
+            Ok(Some(who)) => who,
+            Ok(None) => return CloudResult::Off,
+            Err(e) => return CloudResult::Failed(err_str(e)),
+        };
         let sent = async {
-            let Some(who) = self.credentials()? else { return Ok(CloudResult::Off) };
             let _one = self.uploading.lock().await;
             let store = self.store_of(game);
             let Some(last) = backup::list(&store).into_iter().find(|b| b.reason != Reason::BeforeRestore) else { return Ok(CloudResult::Off) };
@@ -304,7 +319,7 @@ impl Saves {
             Ok(CloudResult::Sent)
         };
         let result = sent.await;
-        self.noticed(result).unwrap_or_else(|e| CloudResult::Failed(err_str(e)))
+        self.noticed(&who.refresh_token, result).unwrap_or_else(|e| CloudResult::Failed(err_str(e)))
     }
 }
 
@@ -420,7 +435,7 @@ pub async fn cloud_saves(state: State<'_, AppState>, game_id: String) -> Result<
     let saves = &state.saves;
     let key = game_key(&saves.game(&game_id).map_err(err_str)?);
     let Some(who) = saves.credentials().map_err(err_str)? else { return Ok(vec![]) };
-    saves.noticed(saves.drive.list(&who, &key).await).map_err(err_str)
+    saves.noticed(&who.refresh_token, saves.drive.list(&who, &key).await).map_err(err_str)
 }
 
 #[tauri::command]
@@ -433,7 +448,7 @@ pub async fn restore_saves(state: State<'_, AppState>, game_id: String, backup_i
     let ready = async {
         if cloud {
             let who = saves.credentials()?.ok_or_else(|| anyhow!("O Google Drive não está conectado."))?;
-            return saves.noticed(saves.drive.download(&who, &backup_id, &copy).await);
+            return saves.noticed(&who.refresh_token, saves.drive.download(&who, &backup_id, &copy).await);
         }
         if !valid_id(backup_id.strip_suffix(".zip").unwrap_or_default()) {
             bail!("backup inválido");
@@ -474,33 +489,45 @@ pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, St
     if who.client_id.is_empty() || who.client_secret.is_empty() {
         return Err("Informe primeiro o Client ID e o Client Secret.".into());
     }
+    let my_gen = saves.login_gen.fetch_add(1, Ordering::SeqCst) + 1;
     saves.cancel_login.notify_waiters();
-    who.refresh_token = tokio::select! {
-        r = saves.drive.connect(&who, system::open::open_target) => r.map_err(err_str)?,
+    let account = tokio::select! {
+        r = async {
+            who.refresh_token = saves.drive.connect(&who, system::open::open_target).await?;
+            // Also proves that the Drive API is on before saying "connected".
+            saves.drive.account(&who).await
+        } => r.map_err(err_str)?,
         () = saves.cancel_login.notified() => return Err("Conexão cancelada.".into()),
     };
-    // Also proves that the Drive API is on before saying "connected".
-    let account = saves.drive.account(&who).await.map_err(err_str)?;
-    saves.vault.set_secret(REFRESH_TOKEN, &who.refresh_token).map_err(err_str)?;
-    saves.change(|c| c.account = Some(account)).map_err(err_str)?;
+    {
+        let _guard = saves.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if saves.login_gen.load(Ordering::SeqCst) != my_gen {
+            return Err("Conexão cancelada.".into());
+        }
+        saves.vault.set_secret(REFRESH_TOKEN, &who.refresh_token).map_err(err_str)?;
+        saves.change(|c| c.account = Some(account)).map_err(err_str)?;
+    }
     Ok(status(saves))
 }
 
 #[tauri::command]
 pub fn cancel_drive(state: State<'_, AppState>) {
+    state.saves.login_gen.fetch_add(1, Ordering::SeqCst);
     state.saves.cancel_login.notify_waiters();
 }
 
-/// Forgets the account on this PC. The backups stay in the user's Drive.
+/// Forgets the account on this PC only. Backups in Google Drive and other PCs using the same
+/// OAuth project keep working (we do not call Google's global `/revoke` endpoint).
 #[tauri::command]
 pub async fn disconnect_drive(state: State<'_, AppState>) -> Result<DriveStatus, String> {
     let saves = &state.saves;
-    let token = saves.vault.get_secret(REFRESH_TOKEN).ok().flatten();
-    saves.vault.set_secret(REFRESH_TOKEN, "").map_err(err_str)?;
-    saves.change(|c| c.account = None).map_err(err_str)?;
-    if let Some(token) = token {
-        // Without internet the permission can still be removed in the Google account.
-        let _ = saves.drive.disconnect(&token).await;
+    saves.login_gen.fetch_add(1, Ordering::SeqCst);
+    saves.cancel_login.notify_waiters();
+    {
+        let _guard = saves.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
+        saves.vault.set_secret(REFRESH_TOKEN, "").map_err(err_str)?;
+        saves.change(|c| c.account = None).map_err(err_str)?;
+        saves.drive.clear_cache();
     }
     Ok(status(saves))
 }
@@ -516,5 +543,27 @@ mod tests {
         assert_eq!(a, game_key(&game(GameProviderId::Epic, "epic", "nave livre")));
         assert_ne!(a, game_key(&game(GameProviderId::Emulator, "ps2", "Nave Livre")));
         assert_eq!(a.len(), 24);
+    }
+
+    #[test]
+    fn stale_expired_does_not_wipe_a_newer_connection() {
+        let dir = std::env::temp_dir().join(format!("friendo-saves-auth-{}", uuid::Uuid::new_v4()));
+        let db = Arc::new(Database::open(&dir).unwrap());
+        let vault = Arc::new(SecretVault::new(dir.clone()));
+        let sessions = Arc::new(SessionManager::new());
+        let saves = Saves::new(db, vault.clone(), sessions, &dir).unwrap();
+        vault.set_secret(CLIENT_ID, "cid").unwrap();
+        vault.set_secret(REFRESH_TOKEN, "R2").unwrap();
+
+        let stale: Result<()> = Err(Expired.into());
+        assert!(saves.noticed("R1", stale).is_err());
+        assert_eq!(vault.get_secret(REFRESH_TOKEN).unwrap().as_deref(), Some("R2"), "newer token R2 must survive stale R1 error");
+
+        let current: Result<()> = Err(Expired.into());
+        assert!(saves.noticed("R2", current).is_err());
+        assert!(vault.get_secret(REFRESH_TOKEN).unwrap().is_none(), "matching token R2 must be cleared");
+
+        drop(saves);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
