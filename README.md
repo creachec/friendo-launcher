@@ -86,6 +86,12 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Descobrir**: listas públicas e busca da loja Steam, com preço, descrição e imagens. O botão de baixar só aparece para o que existir nas suas fontes.
 - **Do download à biblioteca**: lista os programas da pasta e adiciona o que você escolher. Nenhum arquivo baixado é executado sem a sua confirmação.
 
+### 💾 Backup dos saves
+
+- **Por jogo**: em **Opções do jogo › Backup dos saves**, o launcher sugere onde o jogo guarda os saves e você confirma ou escolhe a pasta. Guarda sozinho quando o jogo fecha, só se algo mudou, e mantém os 5 últimos.
+- **Google Drive** (opcional): ligue em **Ajustes › Contas** com uma chave sua do Google. O launcher usa a permissão `drive.file`, que só dá acesso aos arquivos que ele mesmo criou.
+- **Restaurar com segurança**: se os saves deste PC forem mais novos que o backup, o launcher avisa e pergunta de novo. Os saves atuais sempre são guardados antes da troca.
+
 ### ⏸️ Standby, HUD e Resumo da Sessão
 
 - **Standby**: ao abrir um jogo, o launcher pausa animações e música e retoma no segundo exato em que parou.
@@ -239,7 +245,7 @@ Isso não indica que o arquivo foi alterado. Confira a atestação ou o hash aci
 | **Telemetria** | Nenhuma |
 | **Contas obrigatórias** | Nenhuma |
 
-Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. A tela Descobrir consulta a loja pública da Steam, sem a sua conta. Fontes de download ficam só neste PC, e o launcher fala direto com o endereço delas e dos arquivos; num torrent, o seu endereço IP fica visível para quem participa dele, como em qualquer programa de torrent. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
+Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. A tela Descobrir consulta a loja pública da Steam, sem a sua conta. Os backups de saves ficam na pasta de dados do launcher neste PC e, se você ligar o Google Drive, vão só para o seu Drive, com o nome do PC; a ligação fica cifrada com o DPAPI. Fontes de download ficam só neste PC, e o launcher fala direto com o endereço delas e dos arquivos; num torrent, o seu endereço IP fica visível para quem participa dele, como em qualquer programa de torrent. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
 
 ---
 

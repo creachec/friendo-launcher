@@ -320,6 +320,16 @@ impl SessionManager {
     }
 }
 
+/// Whether the game is open, started by the launcher or not.
+pub(crate) fn game_is_open(game: &GameRecord) -> bool {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All, true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    is_game_running_now(&sys, game, None, None)
+}
+
 impl SessionManager {
     /// Take one session snapshot. Never apply another game's pause preference
     /// if the session changes during process enumeration.
@@ -899,6 +909,7 @@ fn finalize_taken_session(
         crate::restore_main_window(app);
         let _ = app.emit("standby-changed", Option::<ActiveGameSession>::None);
         let _ = app.emit("session-recap", &recap);
+        crate::save_commands::after_session(app, &updated_game);
     }
 
     recap

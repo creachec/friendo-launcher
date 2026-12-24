@@ -1,4 +1,4 @@
-import { Bookmark, BadgeCheck, Clock3, SlidersHorizontal, Star, EyeOff, Eye, Heart, HeartOff, Image, Info, Play } from "lucide-preact";
+import { Bookmark, CloudUpload, BadgeCheck, Clock3, SlidersHorizontal, Star, EyeOff, Eye, Heart, HeartOff, Image, Info, Play } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import { closeScreen, pushScreen } from "../../nav/router";
 import { games, saveGameRecord, toggleFavoriteGame, settings, updateSettingsPatch } from "../../state/appStore";
@@ -79,6 +79,10 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
           <MenuRow id="go:history" icon={Clock3} label="Histórico de sessões" onConfirm={() => {
             close();
             pushScreen("session-history", { gameId: game.id, gameTitle: game.title }, { single: false });
+          }} />
+          <MenuRow id="go:saves" icon={CloudUpload} label="Backup dos saves" onConfirm={() => {
+            close();
+            pushScreen("game-saves", { gameId: game.id }, { single: false });
           }} />
           <MenuRow id="go:later" icon={Bookmark} label={later ? "Tirar de Jogar depois" : "Jogar depois"}
             value={later ? "Na fila" : undefined}

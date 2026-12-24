@@ -1,6 +1,8 @@
 pub mod achievements;
 pub mod db;
 mod download_commands;
+mod save_commands;
+pub mod saves;
 pub mod downloads;
 pub mod input;
 pub mod media;
@@ -58,6 +60,7 @@ pub struct AppState {
     pub gamepad_service: Mutex<Option<GamepadService>>,
     pub active_netplay_room: Mutex<Option<NetplayRoom>>,
     pub downloads: download_commands::Downloads,
+    pub saves: Arc<save_commands::Saves>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -2661,6 +2664,7 @@ pub fn run() {
     }
 
     let downloads = download_commands::Downloads::new(db.clone(), &data_dir).expect("failed to start the download manager");
+    let saves = Arc::new(save_commands::Saves::new(db.clone(), vault.clone(), &data_dir).expect("failed to start the save backups"));
     let app_state = AppState {
         app_data_dir: data_dir,
         db: db.clone(),
@@ -2677,6 +2681,7 @@ pub fn run() {
         gamepad_service: Mutex::new(None),
         active_netplay_room: Mutex::new(None),
         downloads,
+        saves,
     };
 
     tauri::Builder::default()
@@ -2880,6 +2885,16 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            save_commands::saves_state,
+            save_commands::save_suggestions,
+            save_commands::set_save_folders,
+            save_commands::backup_saves,
+            save_commands::cloud_saves,
+            save_commands::restore_saves,
+            save_commands::drive_status,
+            save_commands::connect_drive,
+            save_commands::cancel_drive,
+            save_commands::disconnect_drive,
             download_commands::torrent_file_choice,
             download_commands::choose_torrent_files,
             download_commands::extraction_options,

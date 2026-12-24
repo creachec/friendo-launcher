@@ -74,6 +74,7 @@ import { startControllerBattery } from "../input/battery";
 import { CatalogGameScreen } from "../views/downloads/CatalogScreens";
 import { ExtractDialog } from "../views/downloads/ExtractDialog";
 import { TorrentFilesScreen } from "../views/downloads/TorrentFilesScreen";
+import { GameSavesScreen, startSaveBackupNotices } from "../views/games/GameSavesScreen";
 import { startDownloads } from "../state/downloads";
 import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "../views/downloads/DownloadsScreen";
 
@@ -113,6 +114,7 @@ const SCREENS: ScreenRegistry = {
   "download-options": DownloadOptionsScreen,
   "download-files": DownloadFilesScreen,
   "torrent-files": TorrentFilesScreen,
+  "game-saves": GameSavesScreen,
   extract: ExtractDialog,
   "catalog-game": CatalogGameScreen,
 };
@@ -348,6 +350,7 @@ export function Shell() {
     unsubs.push(startSocialLive());
     unsubs.push(startControllerBattery());
     unsubs.push(startDownloads());
+    unsubs.push(startSaveBackupNotices());
     return () => {
       disposed = true;
       unsubs.forEach((u) => u());

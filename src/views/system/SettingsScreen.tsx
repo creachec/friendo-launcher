@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import {
   Archive,
   Bell,
+  CloudUpload,
   BookOpen,
   Download,
   FolderPlus,
@@ -27,11 +28,11 @@ import {
   Wrench,
   Zap,
 } from "lucide-preact";
-import type { EmulatorProfile, GameBarConflictStatus, LibraryRoot, ShellSettings } from "../../types";
+import type { DriveStatus, EmulatorProfile, GameBarConflictStatus, LibraryRoot, ShellSettings } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { appUpdateState, checkForAppUpdate, installAppUpdate } from "../../system/autoUpdater";
-import { showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
+import { showGoogleDriveGuide, showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
 import { ButtonRemapSection } from "./ButtonRemapSection";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusedId, useFocusable } from "../../nav/focus";
@@ -540,6 +541,55 @@ function SecretRow(p: { id: string; label: string; desc?: string; secretKey: str
   );
 }
 
+function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys: string[]) => void }) {
+  const [status, setStatus] = useState<DriveStatus | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    api.driveStatus().then(setStatus).catch(() => {});
+    // Leaving the screen gives up on a sign-in that was not finished.
+    return () => void api.cancelDrive().catch(() => {});
+  }, [keys]);
+  const connect = async () => {
+    setWaiting(true);
+    try {
+      setStatus(await api.connectDrive());
+      pushToast({ kind: "success", title: "Google Drive conectado", body: "Escolha os jogos em Opções do jogo › Backup dos saves." });
+    } catch {
+      // The reason is already on screen.
+    } finally {
+      setWaiting(false);
+    }
+  };
+  return (
+    <FormSection title="Google Drive · backup dos saves" desc="Usa uma chave sua do Google. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves.">
+      <ActionRow id="ac:gd:help" icon={HelpCircle} label="Como pegar a chave do Google?" hint="Ver guia" onConfirm={showGoogleDriveGuide} />
+      <SecretRow id="ac:gd:id" label="Google Client ID" secretKey="google_drive_client_id" keys={keys} onSaved={onSaved} />
+      <SecretRow id="ac:gd:secret" label="Google Client Secret" secretKey="google_drive_client_secret" keys={keys} onSaved={onSaved} />
+      {status?.connected ? (
+        <ActionRow
+          id="ac:gd:off"
+          icon={CloudUpload}
+          label="Conectado"
+          value={status.account ?? ""}
+          hint="Desconectar"
+          onConfirm={() =>
+            askConfirm({
+              title: "Desconectar o Google Drive?",
+              body: "Os backups que já estão no seu Drive continuam lá.",
+              confirmLabel: "Desconectar",
+              onConfirm: async () => setStatus(await api.disconnectDrive()),
+            })
+          }
+        />
+      ) : waiting ? (
+        <ActionRow id="ac:gd:wait" icon={CloudUpload} label="Esperando você permitir no navegador…" hint="Cancelar" onConfirm={() => void api.cancelDrive()} />
+      ) : (
+        <ActionRow id="ac:gd:on" icon={CloudUpload} label="Conectar ao Google Drive" desc="Abre a tela do Google no navegador." disabled={!status?.hasClient} onConfirm={() => void connect()} />
+      )}
+    </FormSection>
+  );
+}
+
 function Contas() {
   const s = settings.value;
   const [keys, setKeys] = useState<string[]>([]);
@@ -630,6 +680,7 @@ function Contas() {
         <SecretRow id="ac:ra:key" label="Chave da Web API" desc="retroachievements.org › Configurações" secretKey="ra_api_key" keys={keys} onSaved={setKeys} />
         <ToggleRow id="ac:ra:hc" label="Só modo hardcore" value={s.raHardcoreOnly} onChange={(v) => set({ raHardcoreOnly: v })} />
       </FormSection>
+      <GoogleDriveSection keys={keys} onSaved={setKeys} />
       <FormSection title="Steam · acesso direto opcional" desc="Se você já vinculou a Steam no Friendo Voice, a aba Troféus funciona sem estas chaves.">
         <SecretRow id="ac:steam:key" label="Chave da Web API" secretKey="steam_api_key" keys={keys} onSaved={setKeys} />
         <SecretRow id="ac:steam:id" label="SteamID64" secretKey="steam_id64" keys={keys} onSaved={setKeys} />
