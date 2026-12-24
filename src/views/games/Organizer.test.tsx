@@ -89,3 +89,22 @@ it("ordena por tamanho, filtra por disco e abre a pasta pelo ID", async()=>{
   await click("org:disk");expect(root.querySelectorAll(".org-game")).toHaveLength(1);
   await click("org:game:a");expect(open).toHaveBeenCalledWith("a");
 });
+
+it("lista os jogos do sofá, filtra por número de pessoas e procura os modos de novo",async()=>{
+  games.value=[
+    game("a",{playModes:["coop_local","shared_screen"],maxLocalPlayers:4}),
+    game("b",{playModes:["pvp_local","shared_screen"]}),
+    game("c",{playModes:["single"]}),
+  ];
+  const fill=vi.spyOn(api,"fillPlayModes").mockResolvedValue(0);
+  act(()=>render(<Organizer />,root));
+  await click("nav:couch");
+  expect(root.textContent).toContain("No sofá · 2");
+  expect(root.textContent).toContain("Co-op no sofá · até 4");
+  await click("org:couch-players");await click("org:couch-players");
+  expect(root.textContent).toContain("No sofá · 1");
+  await click("org:couch-controller");
+  expect(root.textContent).toContain("No sofá · 0");
+  await click("org:modes-refresh");
+  expect(fill).toHaveBeenCalledWith(true);
+});

@@ -498,6 +498,13 @@ export async function fillMissingArt(force = false): Promise<number> {
   return filled;
 }
 
+/** Co-op, split screen, online... for the Organizer filters. Reloads the library when something new came in. */
+export async function fillPlayModes(refresh = false): Promise<number> {
+  const found = await api.fillPlayModes(refresh).catch(() => 0);
+  if (found > 0) games.value = await api.listGames();
+  return found;
+}
+
 let platformFollowUp: ReturnType<typeof setTimeout> | null = null;
 
 /**

@@ -3,15 +3,23 @@ use anyhow::{bail, Context, Result};
 use futures_util::future::join_all;
 use regex::Regex;
 use reqwest::Client;
+use std::sync::LazyLock;
 use std::time::Duration;
+
+// Compiled once instead of on every article/URL (these run per RSS item).
+static YT_ID_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+    )
+    .ok()
+});
+static IMG_SRC_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r#"(?i)<img[^>]+src=["']([^"']+)["']"#).ok());
+static HTML_TAG_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"<[^>]+>").ok());
 
 /// Extracts an 11-character YouTube video ID from standard watch, short, embed, live, or youtu.be URLs.
 pub fn extract_youtube_video_id(url: &str) -> Option<String> {
-    let re = Regex::new(
-        r"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})",
-    )
-    .expect("valid yt video regex");
-    re.captures(url).map(|c| c[1].to_string())
+    YT_ID_RE.as_ref()?.captures(url).map(|c| c[1].to_string())
 }
 
 /// Default Friendo NOW / iiChannel curated gaming news RSS feeds.
@@ -163,13 +171,14 @@ fn looks_like_image_url(url: &str) -> bool {
 }
 
 fn extract_img_src(html: &str) -> Option<String> {
-    let re = Regex::new(r#"(?i)<img[^>]+src=["']([^"']+)["']"#).expect("valid img regex");
-    re.captures(html).map(|c| c[1].trim().to_string())
+    IMG_SRC_RE.as_ref()?.captures(html).map(|c| c[1].trim().to_string())
 }
 
 fn summarize_html(raw: &str, max_chars: usize) -> String {
-    let tag_re = Regex::new(r"<[^>]+>").expect("valid html tag regex");
-    let stripped = tag_re.replace_all(raw, " ");
+    let stripped = match HTML_TAG_RE.as_ref() {
+        Some(re) => re.replace_all(raw, " "),
+        None => std::borrow::Cow::Borrowed(raw),
+    };
     let decoded = decode_basic_entities(&stripped);
     let collapsed = decoded.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= max_chars {
@@ -182,13 +191,14 @@ fn summarize_html(raw: &str, max_chars: usize) -> String {
 }
 
 fn decode_basic_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    // `&amp;` goes last, so an escaped entity like `&amp;lt;` decodes once to `&lt;`, not to `<`.
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&apos;", "'")
         .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 pub async fn fetch_rss_feed(feed: &RssFeed) -> Result<Vec<RssArticle>> {
@@ -236,6 +246,13 @@ mod tests {
             extract_youtube_video_id("https://www.youtube.com/shorts/abcdefghijk").as_deref(),
             Some("abcdefghijk")
         );
+    }
+
+    #[test]
+    fn entities_are_decoded_only_once() {
+        assert_eq!(decode_basic_entities("Tom &amp; Jerry"), "Tom & Jerry");
+        assert_eq!(decode_basic_entities("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(decode_basic_entities("a &lt; b"), "a < b");
     }
 
     #[test]

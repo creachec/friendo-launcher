@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { playModeBadges } from "../../state/playModes";
 import { Clock3, Heart, HeartOff, Image as ImageIcon, MoreHorizontal, Play, Star, Trophy, Users, Video } from "lucide-preact";
 import type { GameInsights, GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
@@ -93,6 +94,7 @@ export function GamePage({ entry }: ScreenProps) {
   const pct = ach && ach.total > 0 ? Math.round((ach.earned / ach.total) * 100) : null;
   const time = playTime(game);
   const facts = [game.developer, game.releaseYear, ...game.genres.slice(0, 3)].filter(Boolean);
+  const modes = playModeBadges(game, 4);
   const canNetplay = game.provider === "emulator";
   const description = game.description || insights?.wikipediaSummary;
   const common = { onOptions: () => openGameOptions(game), onSelect: () => openEditMedia(game) };
@@ -117,6 +119,11 @@ export function GamePage({ entry }: ScreenProps) {
             {settings.value.playLater.includes(game.id) && <span>Jogar depois</span>}
             {settings.value.completedGames.includes(game.id) && <span>Zerado</span>}
             {!!settings.value.gameRatings[game.id] && <span>Minha nota · {"★".repeat(Math.min(5, settings.value.gameRatings[game.id]))}</span>}
+            {modes.length > 0 && (
+              <span>
+                <Users class="inline-icon" /> {modes.join(" · ")}
+              </span>
+            )}
             {typeof game.igdbRating === "number" && game.igdbRating > 0 && (
               <span>
                 <Star class="inline-icon" /> {game.igdbRating}/100

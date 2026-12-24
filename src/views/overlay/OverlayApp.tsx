@@ -22,6 +22,8 @@ import { pushToast } from "../../ui/toast";
 import { askConfirm, ConfirmDialog } from "../system/ConfirmDialog";
 import { KeyboardScreen } from "../system/KeyboardScreen";
 import { askText } from "../../ui/keyboard";
+import { startControllerBattery } from "../../input/battery";
+import { PadBattery } from "../../ui/PadBattery";
 
 // ============================================================================
 // In-game overlay (its own transparent window, opened by the Guide button
@@ -820,6 +822,7 @@ function OverlayMain(_: ScreenProps) {
           {prof.avatarUrl ? <img src={prof.avatarUrl} alt="" /> : <span class="guide-avatar">{(prof.displayName || "?").slice(0, 1)}</span>}
           <span class="t-body">{prof.displayName || "Friendo"}</span>
         </div>
+        <PadBattery class="guide-battery" />
         <span class="guide-clock t-num">{new Date(now.value).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
       </header>
       <nav class="guide-tabs" role="tablist">
@@ -955,9 +958,11 @@ export function OverlayApp() {
     const onWinFocus = () => void syncShown();
     window.addEventListener("focus", onWinFocus);
     window.addEventListener("blur", onWinFocus);
+    const offBattery = startControllerBattery();
     return () => {
       window.removeEventListener("focus", onWinFocus);
       window.removeEventListener("blur", onWinFocus);
+      offBattery();
       offInput();
       offTick();
       unsubs.forEach((p) => void p.then((off) => off()));

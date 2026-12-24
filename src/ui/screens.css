@@ -1845,6 +1845,11 @@ html[data-window="overlay"] #app {
   font-size: 2rem;
   font-weight: 700;
 }
+/* Battery sits right before the clock, not centred between avatar and clock. */
+.guide-battery {
+  margin-left: auto;
+  margin-right: -0.25rem;
+}
 .guide-tabs {
   display: flex;
   align-items: center;

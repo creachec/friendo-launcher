@@ -57,7 +57,7 @@ function FriendRow({ friend }: { friend: RaFriendComparison }) {
   const { ref, props } = useFocusable<HTMLDivElement>({ id: `raf:${friend.username}`, group: "ra-friends" });
   return (
     <div ref={ref} {...props} class="list-row" data-hint-confirm="">
-      <span class="list-thumb round">{friend.avatarUrl ? <img src={friend.avatarUrl} alt="" /> : <Medal />}</span>
+      <span class="list-thumb round">{friend.avatarUrl ? <img src={friend.avatarUrl} alt="" loading="lazy" decoding="async" /> : <Medal />}</span>
       <span class="list-main">
         <span class="list-title">{friend.username}</span>
         <span class="list-sub">

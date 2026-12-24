@@ -1,7 +1,10 @@
 import type { GameRecord, ShellSettings, SmartList } from "../types";
 import { lastPlayed, playTime } from "./gameStats";
+import { fitsPlayers, hasControllerSupport, matchesModeFilter } from "./playModes";
 
-export const emptyList: SmartList = { name:"", provider:"", genre:"", state:"", minRating:0, favorites:false };
+export const emptyList: SmartList = {
+  name:"", provider:"", genre:"", state:"", minRating:0, favorites:false, mode:"", players:0, controller:false,
+};
 
 export function selectGames(list:SmartList, games:GameRecord[], s:ShellSettings) {
   const done = new Set(s.completedGames);
@@ -12,6 +15,9 @@ export function selectGames(list:SmartList, games:GameRecord[], s:ShellSettings)
     if (list.genre && !g.genres?.includes(list.genre)) return false;
     if (list.favorites && !g.favorite) return false;
     if ((s.gameRatings[g.id] || 0) < list.minRating) return false;
+    if (!matchesModeFilter(g, list.mode)) return false;
+    if (!fitsPlayers(g, list.players)) return false;
+    if (list.controller && !hasControllerSupport(g)) return false;
     switch (list.state) {
       case "new": return !playTime(g) && !lastPlayed(g) && !g.playCount && !done.has(g.id);
       case "ongoing": return !done.has(g.id) && !!(playTime(g) || lastPlayed(g) || g.playCount);

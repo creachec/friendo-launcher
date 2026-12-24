@@ -9,6 +9,7 @@ use std::time::Duration;
 
 pub mod backdrops;
 pub mod metadata_proxy;
+pub mod play_modes;
 pub mod public_art;
 
 #[derive(Debug, Clone, Default)]
@@ -519,6 +520,11 @@ pub fn apply_steam_appdetails_json(game: &mut GameRecord, appid: u32, json: &ser
             }
         }
     }
+    if let Some(cats) = data.get("categories") {
+        let tags = play_modes::from_steam_categories(cats);
+        play_modes::merge_into(game, &tags, None);
+        game.play_modes_checked_at = Some(chrono::Utc::now().timestamp_millis());
+    }
     if game.hero_path.is_none() {
         game.hero_path = data
             .get("background_raw")
@@ -678,20 +684,39 @@ async fn apply_steamgriddb(game: &mut GameRecord, api_key: &str) -> Result<()> {
         return Ok(());
     };
 
+    // The five art slots are independent: ask for the missing ones in parallel.
+    let slot = |missing: bool, kind: &'static str| {
+        let client = &client;
+        let auth = &auth;
+        async move {
+            if missing {
+                fetch_sgdb_first_url(client, auth, &sgdb_slot_url(gid, kind, 4)).await
+            } else {
+                None
+            }
+        }
+    };
+    let (cover, hero, logo, banner, icon) = tokio::join!(
+        slot(game.box_art_path.is_none(), "cover"),
+        slot(game.hero_path.is_none(), "hero"),
+        slot(game.logo_path.is_none(), "logo"),
+        slot(game.banner_path.is_none(), "banner"),
+        slot(game.icon_path.is_none(), "icon"),
+    );
     if game.box_art_path.is_none() {
-        game.box_art_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "cover", 4)).await;
+        game.box_art_path = cover;
     }
     if game.hero_path.is_none() {
-        game.hero_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "hero", 4)).await;
+        game.hero_path = hero;
     }
     if game.logo_path.is_none() {
-        game.logo_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "logo", 4)).await;
+        game.logo_path = logo;
     }
     if game.banner_path.is_none() {
-        game.banner_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "banner", 4)).await;
+        game.banner_path = banner;
     }
     if game.icon_path.is_none() {
-        game.icon_path = fetch_sgdb_first_url(&client, &auth, &sgdb_slot_url(gid, "icon", 4)).await;
+        game.icon_path = icon;
     }
 
     Ok(())
@@ -842,7 +867,8 @@ async fn apply_igdb_v4(
         return Ok(());
     }
     let body = format!(
-        "search \"{escaped_title}\"; fields name,summary,storyline,game_type.type,total_rating,total_rating_count,aggregated_rating,rating,cover.image_id,artworks.image_id,screenshots.image_id,genres.name,involved_companies.developer,involved_companies.company.name,first_release_date,videos.name,videos.video_id; limit 8;"
+        "search \"{escaped_title}\"; fields name,summary,storyline,game_type.type,total_rating,total_rating_count,aggregated_rating,rating,cover.image_id,artworks.image_id,screenshots.image_id,genres.name,involved_companies.developer,involved_companies.company.name,first_release_date,videos.name,videos.video_id,{}; limit 8;",
+        play_modes::IGDB_FIELDS
     );
     let resp = client
         .post("https://api.igdb.com/v4/games")
@@ -859,6 +885,11 @@ async fn apply_igdb_v4(
         return Ok(());
     };
 
+    let (tags, max_local) = play_modes::from_igdb(best);
+    play_modes::merge_into(game, &tags, max_local);
+    if !tags.is_empty() {
+        game.play_modes_checked_at = Some(chrono::Utc::now().timestamp_millis());
+    }
     if game.description.is_none() {
         game.description = best
             .get("summary")
@@ -962,14 +993,140 @@ async fn apply_igdb_v4(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Play modes (co-op, split screen, online...): background fill for games that
+// were scraped before modes existed. New scrapes fill them on their own.
+// ---------------------------------------------------------------------------
+
+/// Looked-up tags and local player count. `None` = try again later (offline,
+/// rate limited, server error); `Some(empty)` = the source has nothing on it.
+type ModesLookup = Option<(Vec<String>, Option<u8>)>;
+
+async fn steam_play_modes(client: &reqwest::Client, appid: u32) -> ModesLookup {
+    let url = format!("https://store.steampowered.com/api/appdetails?appids={appid}&filters=categories");
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = resp.json().await.ok()?;
+    let cats = json.pointer(&format!("/{appid}/data/categories")).cloned().unwrap_or_default();
+    Some((play_modes::from_steam_categories(&cats), None))
+}
+
+async fn igdb_play_modes(client: &reqwest::Client, client_id: &str, token: &str, title: &str) -> ModesLookup {
+    let escaped = metadata_proxy::escape_apicalypse_search(title);
+    if escaped.is_empty() {
+        return Some((Vec::new(), None));
+    }
+    let body = format!(
+        "search \"{escaped}\"; fields name,game_type.type,{}; limit 8;",
+        play_modes::IGDB_FIELDS
+    );
+    let resp = client
+        .post("https://api.igdb.com/v4/games")
+        .header("Client-ID", client_id)
+        .header("Authorization", format!("Bearer {token}"))
+        .body(body)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let arr: Vec<serde_json::Value> = resp.json().await.ok()?;
+    Some(
+        pick_best_igdb_candidate(&arr, title)
+            .map(play_modes::from_igdb)
+            .unwrap_or_default(),
+    )
+}
+
+/// Fills play modes for up to `limit` games never looked up, favourites and recent
+/// games first. Steam games ask the store (no key needed); the others ask IGDB with
+/// the personal key, else the shared proxy. Returns how many games got new modes.
+pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -> Result<usize> {
+    use futures_util::StreamExt;
+
+    let settings = db.get_settings();
+    let mut games: Vec<GameRecord> = db
+        .list_games()?
+        .into_iter()
+        .filter(|g| g.play_modes_checked_at.is_none() && g.provider != GameProviderId::WindowsApp)
+        .collect();
+    games.sort_by(|a, b| {
+        b.favorite
+            .cmp(&a.favorite)
+            .then_with(|| b.last_played_at.cmp(&a.last_played_at))
+    });
+    games.truncate(limit);
+    if games.is_empty() {
+        return Ok(0);
+    }
+
+    let client = http_client()?;
+    let secret = |k: &str| vault.get_secret(k).ok().flatten().filter(|v| !v.trim().is_empty());
+    let igdb_id = secret("igdb_client_id");
+    let igdb_token = match (&igdb_id, secret("igdb_access_token")) {
+        (Some(_), Some(token)) => Some(token),
+        (Some(id), None) => match secret("igdb_client_secret") {
+            // One token exchange for the whole run, not one per game.
+            Some(sec) => exchange_twitch_igdb_token(id, &sec).await.ok(),
+            None => None,
+        },
+        _ => None,
+    };
+    let proxy = metadata_proxy::resolve_proxy_base_url(&settings);
+
+    let lookups = futures_util::stream::iter(games.into_iter().map(|game| {
+        let client = &client;
+        let (igdb_id, igdb_token, proxy) = (&igdb_id, &igdb_token, &proxy);
+        async move {
+            let steam_appid = (game.provider == GameProviderId::Steam)
+                .then(|| game.provider_game_id.parse::<u32>().ok())
+                .flatten();
+            let found = if let Some(appid) = steam_appid {
+                steam_play_modes(client, appid).await
+            } else if let (Some(id), Some(token)) = (igdb_id, igdb_token) {
+                igdb_play_modes(client, id, token, &game.title).await
+            } else if let Some(base) = proxy {
+                match metadata_proxy::fetch_proxy_metadata(client, base, &game, false, true).await {
+                    Ok(meta) if !meta.degraded => Some((meta.play_modes, meta.max_local_players)),
+                    _ => None,
+                }
+            } else {
+                // No source can say anything about this game: don't ask again every boot.
+                Some((Vec::new(), None))
+            };
+            (game.id, found)
+        }
+    }))
+    // A few at a time: the Steam store and IGDB rate-limit bursts.
+    .buffer_unordered(3)
+    .collect::<Vec<_>>()
+    .await;
+
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut changed = 0;
+    for (id, found) in lookups {
+        let Some((tags, max_local)) = found else { continue };
+        let tags = play_modes::normalize(&tags);
+        if db.set_play_modes(&id, &tags, max_local, now)? && !tags.is_empty() {
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
 /// Fetches rich editorial insights for a game: Wikipedia REST Summary (`pt` -> `en`) +
 /// Speedrun.com API v1 top world records!
 pub async fn fetch_game_insights(game: &GameRecord) -> Result<GameInsights> {
     let client = http_client()?;
-    let (wiki_summary, wiki_url) = fetch_wikipedia_summary(&client, &game.title).await;
-    let speedruns = fetch_speedrun_records(&client, &game.title)
-        .await
-        .unwrap_or_default();
+    // Independent sources: fetch both at once instead of one after the other.
+    let ((wiki_summary, wiki_url), speedruns) = tokio::join!(
+        fetch_wikipedia_summary(&client, &game.title),
+        fetch_speedrun_records(&client, &game.title),
+    );
+    let speedruns = speedruns.unwrap_or_default();
 
     Ok(GameInsights {
         game_id: game.id.clone(),

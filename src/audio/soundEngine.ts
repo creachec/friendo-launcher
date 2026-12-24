@@ -150,7 +150,13 @@ export class SoundEngine {
   private lastNav = -Infinity;
   private tickStep = 0;
   private serial = 0;
-  private fadeTimer?: number;
+  /**
+   * Handoff fades, one per element. The music player and the menu BGM fade independently, so
+   * resuming one must not cancel the other's fade-in (that left the music playing at volume 0).
+   */
+  private fades = new Map<HTMLMediaElement, number>();
+  /** Per-element remembered playback position and target volume during standby handoff. */
+  private handoff = new WeakMap<HTMLMediaElement, { pos: number; vol: number }>();
   private bgmVolume = 0.35;
   private bgmEnabled = false;
   private buffers = new Map<string, Promise<AudioBuffer | null>>();
@@ -205,9 +211,39 @@ export class SoundEngine {
     return this.sfxVolume * .8 * EFFECT_LEVEL;
   }
 
-  private clearFade(): void {
-    if (this.fadeTimer !== undefined) window.clearInterval(this.fadeTimer);
-    this.fadeTimer = undefined;
+  /** Stops the handoff fade on `el` only (never touches other audio elements). */
+  private clearFade(el: HTMLMediaElement | null | undefined): void {
+    if (!el) return;
+    const timer = this.fades.get(el);
+    if (timer !== undefined) {
+      window.clearInterval(timer);
+      this.fades.delete(el);
+    }
+  }
+
+  /** Cancels any active handoff fade for `el` (and clears stored handoff state unless `keepHandoff` is set). */
+  public cancelFade(el: HTMLMediaElement | null | undefined, keepHandoff = false): void {
+    if (!el) return;
+    this.clearFade(el);
+    if (!keepHandoff) this.handoff.delete(el);
+  }
+
+  /** Runs `tick` every `everyMs` on `el` until it returns true, then calls `done`. */
+  private startFade(
+    el: HTMLMediaElement,
+    everyMs: number,
+    tick: (step: number) => boolean,
+    done: () => void = () => {},
+  ): void {
+    this.clearFade(el);
+    let step = 0;
+    const timer = window.setInterval(() => {
+      step += 1;
+      if (!tick(step)) return;
+      this.clearFade(el);
+      done();
+    }, everyMs);
+    this.fades.set(el, timer);
   }
 
   public setVolumes(sfx: number, bgm: number): void {
@@ -225,7 +261,7 @@ export class SoundEngine {
     else if (oldBgm !== this.bgmVolume) this.applyThemeMix();
     if (this.soundbiteAudio) this.soundbiteAudio.volume = this.previewGain();
     if (this.customBgmAudio && !this.isStandbyMuted && oldBgm !== this.bgmVolume) {
-      this.clearFade();
+      this.clearFade(this.customBgmAudio);
       this.applyMenuMix();
     }
     if (this.bgmVolume <= 0.01) {
@@ -427,7 +463,7 @@ export class SoundEngine {
         // actual output level so two timers never write to the same element.
         const level = this.ambientGain();
         const initial = level > 0 ? Math.min(1, (this.customBgmAudio?.volume ?? level) / level) : 1;
-        this.clearFade();
+        this.clearFade(this.customBgmAudio);
         const start = performance.now();
         this.menuTimer = window.setInterval(() => {
           const t = Math.min(1, (performance.now() - start) / 680);
@@ -465,7 +501,7 @@ export class SoundEngine {
   }
 
   public stopAmbientBgm(): void {
-    this.clearFade();
+    this.clearFade(this.customBgmAudio);
     this.bgmEnabled = false;
     this.deferredMenuUrl = null;
     this.dispose(this.customBgmAudio);
@@ -525,7 +561,7 @@ export class SoundEngine {
     window.clearTimeout(this.holdTimer);
     this.holdTimer = undefined;
     window.clearInterval(this.mixTimer);
-    this.clearFade();
+    this.clearFade(this.customBgmAudio);
     // If interrupted, preserve the louder voice and its actual level.
     if (this.themeLevel >= this.tailLevel) {
       this.dispose(this.outgoing);
@@ -623,9 +659,8 @@ export class SoundEngine {
    * Smoothly fades out BGM / active music element and remembers exact playback second!
    */
   public fadeOutAndRememberPosition(externalAudioEl?: HTMLAudioElement | null): number {
-    this.clearFade();
     this.deferredMenuUrl = externalAudioEl ? null : (this.nextMenu?.url ?? this.deferredMenuUrl);
-    this.cancelMenuChange();
+    if (!externalAudioEl) this.cancelMenuChange();
     this.isStandbyMuted = true;
     this.stopSoundbite(true);
 
@@ -633,18 +668,28 @@ export class SoundEngine {
     const targetAudio = externalAudioEl ?? this.customBgmAudio;
     if (targetAudio) {
       savedSec = targetAudio.currentTime || 0;
-      this.rememberedPositionSec = savedSec;
-      const startVol = targetAudio.volume;
-      let step = 0;
-      this.fadeTimer = window.setInterval(() => {
-        step += 1;
-        targetAudio.volume = Math.max(0, startVol * (1 - step / 8));
-        if (step >= 8) {
-          this.clearFade();
+      if (!externalAudioEl || this.rememberedPositionSec === null) {
+        this.rememberedPositionSec = savedSec;
+      }
+      const prev = this.handoff.get(targetAudio);
+      // Ramp down from the actual current volume (never spike louder mid-fade-in),
+      // while preserving the original target volume for restore/next resume.
+      const fadeFromVol = targetAudio.volume;
+      const restoreVol = this.fades.has(targetAudio) && prev ? prev.vol : fadeFromVol;
+      this.handoff.set(targetAudio, { pos: savedSec, vol: restoreVol });
+      this.clearFade(targetAudio);
+      this.startFade(
+        targetAudio,
+        35,
+        (step) => {
+          targetAudio.volume = Math.max(0, fadeFromVol * (1 - step / 8));
+          return step >= 8;
+        },
+        () => {
           targetAudio.pause();
-          targetAudio.volume = startVol;
-        }
-      }, 35);
+          targetAudio.volume = restoreVol;
+        },
+      );
     }
 
     return savedSec;
@@ -655,34 +700,43 @@ export class SoundEngine {
    * Restores exact remembered second and fades back in cleanly!
    */
   public resumeExactPosition(externalAudioEl?: HTMLAudioElement | null, overrideSec?: number | null): void {
-    this.clearFade();
     this.isStandbyMuted = false;
     const pendingUrl = externalAudioEl ? null : this.deferredMenuUrl;
     if (!externalAudioEl) this.deferredMenuUrl = null;
-    const resumeSec = overrideSec ?? this.rememberedPositionSec;
     const targetAudio = externalAudioEl ?? this.customBgmAudio;
+    const saved = targetAudio ? this.handoff.get(targetAudio) : undefined;
+    const resumeSec = overrideSec ?? saved?.pos ?? this.rememberedPositionSec;
 
     if (targetAudio && resumeSec !== null && resumeSec >= 0) {
       try {
+        const wasFading = this.fades.has(targetAudio);
+        // Only this element's fade: the music player and the menu BGM resume independently.
+        this.clearFade(targetAudio);
         targetAudio.currentTime = resumeSec;
-        const targetVol = externalAudioEl ? targetAudio.volume : this.ambientGain();
+        const targetVol = externalAudioEl
+          ? (wasFading && saved ? saved.vol : targetAudio.volume)
+          : this.ambientGain();
+        this.handoff.set(targetAudio, { pos: resumeSec, vol: targetVol });
         targetAudio.volume = 0;
         void targetAudio.play().catch(() => {});
-        let step = 0;
-        this.fadeTimer = window.setInterval(() => {
-          step += 1;
-          targetAudio.volume = Math.min(targetVol, targetVol * (step / 10));
-          if (step >= 10) {
-            this.clearFade();
-          }
-        }, 40);
+        this.startFade(
+          targetAudio,
+          40,
+          (step) => {
+            targetAudio.volume = Math.min(targetVol, targetVol * (step / 10));
+            return step >= 10;
+          },
+          () => {
+            this.handoff.delete(targetAudio);
+          },
+        );
       } catch {
         // ignore seek errors
       }
       if (pendingUrl && this.bgmEnabled && this.bgmVolume > 0.01) {
         this.startAmbientBgm(pendingUrl);
       }
-    } else if (this.bgmVolume > 0.01 && this.bgmEnabled) {
+    } else if (!externalAudioEl && this.bgmVolume > 0.01 && this.bgmEnabled) {
       this.startAmbientBgm(pendingUrl ?? this.rememberedTrackUrl);
     }
   }

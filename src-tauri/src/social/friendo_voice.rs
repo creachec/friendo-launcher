@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::Emitter;
@@ -577,6 +577,8 @@ pub struct FriendoVoiceManager {
     voice_state: Arc<Mutex<VoiceCallState>>,
     active_voice_guild_id: Arc<Mutex<Option<String>>>,
     active_voice_channel_id: Arc<Mutex<Option<String>>>,
+    /// Bumped on every join/leave/logout: discards a `join_voice_channel` whose token fetch finished after a leave or newer join.
+    voice_op_gen: AtomicU64,
     /// Who is in which voice room (channel id → members), from READY + VOICE_STATE_UPDATE.
     voice_rooms: Arc<Mutex<HashMap<String, Vec<RoomPresence>>>>,
     /// Servers from READY (fallback when the REST list fails).
@@ -600,6 +602,7 @@ impl FriendoVoiceManager {
             voice_state: Arc::new(Mutex::new(VoiceCallState::default())),
             active_voice_guild_id: Arc::new(Mutex::new(None)),
             active_voice_channel_id: Arc::new(Mutex::new(None)),
+            voice_op_gen: AtomicU64::new(0),
             voice_rooms: Arc::new(Mutex::new(HashMap::new())),
             guild_cache: Arc::new(Mutex::new(Vec::new())),
             user_names: Arc::new(Mutex::new(HashMap::new())),
@@ -607,12 +610,12 @@ impl FriendoVoiceManager {
     }
 
     pub fn has_identity(&self) -> bool {
-        self.current_user.lock().unwrap().is_some()
+        self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
     }
 
     pub fn is_connected(&self) -> bool {
         self.gateway_connected.load(Ordering::Relaxed)
-            || self.current_user.lock().unwrap().is_some()
+            || self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
     }
 
     /// Logs in against Spacebar API v9 (`POST /auth/login`) and stores the token
@@ -673,16 +676,17 @@ impl FriendoVoiceManager {
 
         let me = self.get_me(&base, &token).await?;
         vault.set_secret(VAULT_TOKEN_KEY, &token)?;
-        *self.current_user.lock().unwrap() = Some(me.clone());
+        *self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(me.clone());
         Ok(me)
     }
 
     pub fn logout(&self, vault: &SecretVault) -> Result<()> {
+        self.voice_op_gen.fetch_add(1, Ordering::SeqCst);
         self.stop_gateway();
         vault.set_secret(VAULT_TOKEN_KEY, "")?;
-        *self.current_user.lock().unwrap() = None;
+        *self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.gateway_connected.store(false, Ordering::Relaxed);
-        *self.voice_state.lock().unwrap() = VoiceCallState::default();
+        *self.voice_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = VoiceCallState::default();
         Ok(())
     }
 
@@ -708,7 +712,7 @@ impl FriendoVoiceManager {
             bail!("sessão Friendo Voice expirada ou inválida (HTTP {})", res.status());
         }
         let user: SpacebarUser = res.json().await?;
-        *self.current_user.lock().unwrap() = Some(user.clone());
+        *self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(user.clone());
         Ok(user)
     }
 
@@ -926,7 +930,7 @@ impl FriendoVoiceManager {
 
         // Graceful offline local persistence
         let (author_id, author_name) = {
-            let guard = self.current_user.lock().unwrap();
+            let guard = self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match guard.as_ref() {
                 Some(u) => (u.id.clone(), u.display_name()),
                 None => ("local_self".to_string(), settings.profile_display_name.clone()),
@@ -1189,6 +1193,7 @@ impl FriendoVoiceManager {
         channel_name: &str,
         guild_id: Option<&str>,
     ) -> Result<(VoiceCallState, Option<VoiceTokenResponse>)> {
+        let op = self.voice_op_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let token_resp = if let Some(token) = self.load_token(vault) {
             self.fetch_voice_token(&settings.friendo_voice_media_url, &token, channel_id, Some("voice"))
                 .await
@@ -1196,24 +1201,30 @@ impl FriendoVoiceManager {
         } else {
             None
         };
+        if self.voice_op_gen.load(Ordering::SeqCst) != op {
+            return Ok((self.voice_state(), None));
+        }
 
         let self_name = self
             .current_user
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(SpacebarUser::display_name)
             .unwrap_or_else(|| settings.profile_display_name.clone());
         let self_id = self
             .current_user
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|u| u.id.clone())
             .unwrap_or_else(|| "local_self".into());
 
         let state = {
-            let mut vs = self.voice_state.lock().unwrap();
+            let mut vs = self.voice_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if vs.room_name.as_deref() != Some(channel_id) {
+                vs.participants.clear();
+            }
             vs.connected = true;
             vs.room_name = Some(channel_id.to_string());
             vs.channel_name = Some(channel_name.to_string());
@@ -1230,8 +1241,8 @@ impl FriendoVoiceManager {
             vs.clone()
         };
 
-        *self.active_voice_guild_id.lock().unwrap() = guild_id.map(|s| s.to_string());
-        *self.active_voice_channel_id.lock().unwrap() = Some(channel_id.to_string());
+        *self.active_voice_guild_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = guild_id.map(|s| s.to_string());
+        *self.active_voice_channel_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(channel_id.to_string());
 
         self.send_gateway_command(GatewayCommand::VoiceState {
             guild_id: guild_id.map(|s| s.to_string()),
@@ -1245,8 +1256,9 @@ impl FriendoVoiceManager {
     }
 
     pub fn leave_voice_channel(&self) -> VoiceCallState {
-        let guild_id = self.active_voice_guild_id.lock().unwrap().take();
-        *self.active_voice_channel_id.lock().unwrap() = None;
+        self.voice_op_gen.fetch_add(1, Ordering::SeqCst);
+        let guild_id = self.active_voice_guild_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        *self.active_voice_channel_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
         self.send_gateway_command(GatewayCommand::VoiceState {
             guild_id,
@@ -1256,16 +1268,16 @@ impl FriendoVoiceManager {
             self_video: false,
         });
 
-        let mut vs = self.voice_state.lock().unwrap();
+        let mut vs = self.voice_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *vs = VoiceCallState::default();
         vs.clone()
     }
 
     pub fn toggle_mute(&self) -> VoiceCallState {
-        let guild_id = self.active_voice_guild_id.lock().unwrap().clone();
-        let channel_id = self.active_voice_channel_id.lock().unwrap().clone();
+        let guild_id = self.active_voice_guild_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let channel_id = self.active_voice_channel_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let state = {
-            let mut vs = self.voice_state.lock().unwrap();
+            let mut vs = self.voice_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             vs.muted = !vs.muted;
             if !vs.muted {
                 vs.deafened = false;
@@ -1289,10 +1301,10 @@ impl FriendoVoiceManager {
     }
 
     pub fn toggle_deafen(&self) -> VoiceCallState {
-        let guild_id = self.active_voice_guild_id.lock().unwrap().clone();
-        let channel_id = self.active_voice_channel_id.lock().unwrap().clone();
+        let guild_id = self.active_voice_guild_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let channel_id = self.active_voice_channel_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let state = {
-            let mut vs = self.voice_state.lock().unwrap();
+            let mut vs = self.voice_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             vs.deafened = !vs.deafened;
             if vs.deafened {
                 vs.muted = true;
@@ -1335,18 +1347,18 @@ impl FriendoVoiceManager {
                         name: g.name,
                     })
                     .collect();
-                *self.guild_cache.lock().unwrap() = list.clone();
+                *self.guild_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = list.clone();
                 Ok(list)
             }
             Ok(r) => {
-                let cached = self.guild_cache.lock().unwrap().clone();
+                let cached = self.guild_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                 if cached.is_empty() {
                     bail!("erro ao listar servidores (HTTP {})", r.status());
                 }
                 Ok(cached)
             }
             Err(e) => {
-                let cached = self.guild_cache.lock().unwrap().clone();
+                let cached = self.guild_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                 if cached.is_empty() {
                     return Err(e.into());
                 }
@@ -1389,10 +1401,10 @@ impl FriendoVoiceManager {
 
     /// People in a voice room, with names from the friends list.
     pub fn voice_members(&self, channel_id: &str) -> Vec<VoiceMember> {
-        let rooms = self.voice_rooms.lock().unwrap();
-        let friends = self.friends_cache.lock().unwrap();
-        let me = self.current_user.lock().unwrap().clone();
-        let names = self.user_names.lock().unwrap();
+        let rooms = self.voice_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let friends = self.friends_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let me = self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let names = self.user_names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         rooms
             .get(channel_id)
             .map(|members| members.iter().map(|m| room_member_view(m, &friends, me.as_ref(), &names)).collect())
@@ -1401,12 +1413,12 @@ impl FriendoVoiceManager {
 
     /// Every occupied room (channel id → members), for live updates.
     pub fn voice_rooms_snapshot(&self) -> HashMap<String, Vec<VoiceMember>> {
-        let ids: Vec<String> = self.voice_rooms.lock().unwrap().keys().cloned().collect();
+        let ids: Vec<String> = self.voice_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect();
         ids.into_iter().map(|id| { let m = self.voice_members(&id); (id, m) }).collect()
     }
 
     pub fn voice_state(&self) -> VoiceCallState {
-        self.voice_state.lock().unwrap().clone()
+        self.voice_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Broadcasts `OP 3 Presence Update` over Spacebar Gateway (`Playing <game>` or `Listening to <track>`).
@@ -1424,13 +1436,13 @@ impl FriendoVoiceManager {
     }
 
     pub fn send_gateway_command(&self, cmd: GatewayCommand) {
-        if let Some(tx) = self.gateway_tx.lock().unwrap().as_ref() {
+        if let Some(tx) = self.gateway_tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
             let _ = tx.send(cmd);
         }
     }
 
     pub fn stop_gateway(&self) {
-        if let Some(tx) = self.gateway_tx.lock().unwrap().take() {
+        if let Some(tx) = self.gateway_tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
             let _ = tx.send(GatewayCommand::Shutdown);
         }
         self.gateway_connected.store(false, Ordering::Relaxed);
@@ -1450,7 +1462,7 @@ impl FriendoVoiceManager {
         self.stop_gateway();
 
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<GatewayCommand>();
-        *self.gateway_tx.lock().unwrap() = Some(cmd_tx);
+        *self.gateway_tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cmd_tx);
 
         let connected_flag = self.gateway_connected.clone();
         let current_user_ref = self.current_user.clone();
@@ -1492,11 +1504,11 @@ impl FriendoVoiceManager {
             // rooms again: the Friendo Voice server only sends user ids in voice states.
             let resolve_room_names = || {
                 let missing = {
-                    let rooms = voice_rooms_ref.lock().unwrap();
-                    let friends = friends_for_rooms.lock().unwrap();
-                    let me = me_for_rooms.lock().unwrap().clone();
-                    let names = names_ref.lock().unwrap();
-                    let mut pending = names_pending.lock().unwrap();
+                    let rooms = voice_rooms_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let friends = friends_for_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let me = me_for_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                    let names = names_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut pending = names_pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let ids: Vec<String> = unnamed_room_users(&rooms, &friends, me.as_ref(), &names)
                         .into_iter()
                         .filter(|id| pending.insert(id.clone()))
@@ -1513,18 +1525,18 @@ impl FriendoVoiceManager {
                     let mut found = false;
                     for id in &missing {
                         if let Some(n) = fetch_user_name(&http, &base, &token, id).await {
-                            names.lock().unwrap().insert(id.clone(), n);
+                            names.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.clone(), n);
                             found = true;
                         }
                         // Not found: try again on the next voice update.
-                        pending.lock().unwrap().remove(id);
+                        pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id);
                     }
                     if found {
                         let payload = {
-                            let rooms = rooms_ref.lock().unwrap();
-                            let friends = friends_ref.lock().unwrap();
-                            let me = me_ref.lock().unwrap().clone();
-                            rooms_view(&rooms, &friends, me.as_ref(), &names.lock().unwrap())
+                            let rooms = rooms_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let friends = friends_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let me = me_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                            rooms_view(&rooms, &friends, me.as_ref(), &names.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
                         };
                         if let Some(h) = handle.as_ref() {
                             let _ = h.emit("social-voice-rooms", &payload);
@@ -1750,18 +1762,18 @@ impl FriendoVoiceManager {
                                                 };
                                                 resume_url = ready.resume_gateway_url.clone();
                                                 gateway_owner.clone_from(&ready.user.id);
-                                                *current_user_ref.lock().unwrap() = Some(ready.user.clone());
+                                                *current_user_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ready.user.clone());
 
                                                 // Servers and who is in each voice room.
                                                 {
-                                                    let mut rooms = voice_rooms_ref.lock().unwrap();
+                                                    let mut rooms = voice_rooms_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                     rooms.clear();
                                                     for g in &ready.guilds {
                                                         for vs in &g.voice_states {
                                                             apply_voice_state(&mut rooms, vs, &api_base);
                                                         }
                                                     }
-                                                    *guild_cache_ref.lock().unwrap() = ready
+                                                    *guild_cache_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = ready
                                                         .guilds
                                                         .iter()
                                                         .map(|g| GuildSummary {
@@ -1791,7 +1803,7 @@ impl FriendoVoiceManager {
                                                     }
                                                 }
 
-                                                let mut cache = friends_cache.lock().unwrap();
+                                                let mut cache = friends_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                 for rel in ready.relationships {
                                                     if rel.kind != 1 {
                                                         continue;
@@ -1905,7 +1917,7 @@ impl FriendoVoiceManager {
                                                         .unwrap()
                                                         .as_ref()
                                                         .is_some_and(|me| me.id == u.id);
-                                                    !is_self && friends_cache.lock().unwrap().contains_key(&u.id)
+                                                    !is_self && friends_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(&u.id)
                                                 });
                                                 if let Some(u) = pres_pkt.user.as_ref().filter(|_| is_friend_update) {
                                                     let (status, act_text, playing, listening) =
@@ -1913,7 +1925,7 @@ impl FriendoVoiceManager {
                                                     let mut notify_info: Option<(String, String, String, String, Option<String>)> = None;
 
                                                     let updated_entry = {
-                                                        let mut cache = friends_cache.lock().unwrap();
+                                                        let mut cache = friends_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                         let prev_status = cache
                                                             .get(&u.id)
                                                             .map(|f| f.presence.clone())
@@ -2007,15 +2019,15 @@ impl FriendoVoiceManager {
                                             // Who was already in each voice room when we connected.
                                             if let Ok(sup) = serde_json::from_value::<SpacebarReadySupplemental>(pkt.d) {
                                                 let rooms_payload: HashMap<String, Vec<VoiceMember>> = {
-                                                    let mut rooms = voice_rooms_ref.lock().unwrap();
+                                                    let mut rooms = voice_rooms_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                     for g in &sup.guilds {
                                                         for vs in &g.voice_states {
                                                             apply_voice_state(&mut rooms, vs, &api_base);
                                                         }
                                                     }
-                                                    let friends = friends_for_rooms.lock().unwrap();
-                                                    let me = me_for_rooms.lock().unwrap().clone();
-                                                    rooms_view(&rooms, &friends, me.as_ref(), &names_ref.lock().unwrap())
+                                                    let friends = friends_for_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                                    let me = me_for_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                                                    rooms_view(&rooms, &friends, me.as_ref(), &names_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
                                                 };
                                                 resolve_room_names();
                                                 if let Some(handle) = app.as_ref() {
@@ -2027,20 +2039,20 @@ impl FriendoVoiceManager {
                                             if let Ok(vs_evt) = serde_json::from_value::<SpacebarVoiceState>(pkt.d) {
                                                 // Rooms of every server (the Friendo Voice screen shows them all).
                                                 let rooms_payload: HashMap<String, Vec<VoiceMember>> = {
-                                                    let mut rooms = voice_rooms_ref.lock().unwrap();
+                                                    let mut rooms = voice_rooms_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                     apply_voice_state(&mut rooms, &vs_evt, &api_base);
-                                                    let friends = friends_for_rooms.lock().unwrap();
-                                                    let me = me_for_rooms.lock().unwrap().clone();
-                                                    rooms_view(&rooms, &friends, me.as_ref(), &names_ref.lock().unwrap())
+                                                    let friends = friends_for_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                                    let me = me_for_rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                                                    rooms_view(&rooms, &friends, me.as_ref(), &names_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
                                                 };
                                                 resolve_room_names();
                                                 if let Some(handle) = app.as_ref() {
                                                     let _ = handle.emit("social-voice-rooms", &rooms_payload);
                                                 }
-                                                let active_ch = active_voice_ch_ref.lock().unwrap().clone();
+                                                let active_ch = active_voice_ch_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
                                                 if let Some(ch_id) = active_ch {
                                                     let updated = {
-                                                        let mut state = voice_state_ref.lock().unwrap();
+                                                        let mut state = voice_state_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                                                         if vs_evt.channel_id.as_deref() == Some(ch_id.as_str()) {
                                                             let friend_name = friends_cache
                                                                 .lock()
@@ -2053,7 +2065,7 @@ impl FriendoVoiceManager {
                                                                             .or_else(|| mb.user.as_ref().map(|u| u.display_name()))
                                                                     })
                                                                 })
-                                                                .or_else(|| names_ref.lock().unwrap().get(&vs_evt.user_id).map(|n| n.name.clone()))
+                                                                .or_else(|| names_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&vs_evt.user_id).map(|n| n.name.clone()))
                                                                 .unwrap_or_else(|| "Alguém".to_string());
                                                             if let Some(p) = state
                                                                 .participants
@@ -2186,7 +2198,7 @@ impl FriendoVoiceManager {
                     }
                 }
 
-                let mut cache = self.friends_cache.lock().unwrap();
+                let mut cache = self.friends_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 for rel in rels {
                     if rel.kind != 1 {
                         continue;
@@ -2235,7 +2247,7 @@ impl FriendoVoiceManager {
         }
 
         // Offline fallback: in-memory cache or SQLite cache
-        let mem: Vec<FriendEntry> = self.friends_cache.lock().unwrap().values().cloned().collect();
+        let mem: Vec<FriendEntry> = self.friends_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
         if !mem.is_empty() {
             let mut out = mem;
             sort_friends(&mut out);
@@ -2300,7 +2312,7 @@ impl FriendoVoiceManager {
             .or_else(|| games.iter().max_by_key(|g| g.play_time_ms));
 
         let friends_count = {
-            let mem = self.friends_cache.lock().unwrap().len();
+            let mem = self.friends_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
             if mem > 0 {
                 mem as u32
             } else {
@@ -2312,7 +2324,7 @@ impl FriendoVoiceManager {
             }
         };
 
-        let remote_user = self.current_user.lock().unwrap().clone();
+        let remote_user = self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let connected_fv = self.is_connected();
 
         SocialProfile {
@@ -3203,6 +3215,77 @@ mod tests {
         assert_eq!(s2.token, "legacy_token_0987654321");
         assert_eq!(s2.email.as_deref(), Some("legacy@example.com"));
         assert_eq!(s2.api_url, DEFAULT_SPACEBAR_API);
+    }
+
+    #[test]
+    fn stale_join_after_leave_never_overwrites_state_or_sends_voice_state() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+            let (got_req_tx, got_req_rx) = tokio::sync::oneshot::channel::<()>();
+
+            // Fake media server that holds the token response until leave_voice_channel runs.
+            let server = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = got_req_tx.send(());
+                    let _ = release_rx.await;
+                    let body = r#"{"token":"tok_late","url":"wss://voice.example"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            let tmp = std::env::temp_dir().join(format!("friendo_fv_race_{}", uuid::Uuid::new_v4()));
+            let vault = SecretVault::new(tmp.clone());
+            vault.set_secret(VAULT_TOKEN_KEY, "test_token").unwrap();
+            let settings = ShellSettings {
+                friendo_voice_media_url: format!("http://{addr}"),
+                ..Default::default()
+            };
+
+            let mgr = Arc::new(FriendoVoiceManager::new().unwrap());
+            let (gw_tx, mut gw_rx) = mpsc::unbounded_channel::<GatewayCommand>();
+            *mgr.gateway_tx.lock().unwrap() = Some(gw_tx);
+
+            let mgr_join = Arc::clone(&mgr);
+            let join_task = tokio::spawn(async move {
+                mgr_join
+                    .join_voice_channel(&vault, &settings, "ch_old", "Sala Antiga", Some("g1"))
+                    .await
+            });
+
+            got_req_rx.await.unwrap();
+            let left = mgr.leave_voice_channel();
+            assert!(!left.connected);
+            let _ = release_tx.send(());
+
+            let (state, token) = join_task.await.unwrap().unwrap();
+            assert!(!state.connected, "stale join must not re-mark voice state connected");
+            assert!(token.is_none(), "stale join must not return a LiveKit token");
+            assert!(!mgr.voice_state().connected);
+            assert!(mgr.active_voice_channel_id.lock().unwrap().is_none());
+
+            // Only the leave VoiceState(None) should have been queued on the gateway, never ch_old.
+            let mut sent_channels = Vec::new();
+            while let Ok(cmd) = gw_rx.try_recv() {
+                if let GatewayCommand::VoiceState { channel_id, .. } = cmd {
+                    sent_channels.push(channel_id);
+                }
+            }
+            assert_eq!(sent_channels, vec![None]);
+
+            let _ = server.await;
+            let _ = std::fs::remove_dir_all(&tmp);
+        });
     }
 
     #[test]

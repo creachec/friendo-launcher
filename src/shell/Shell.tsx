@@ -9,7 +9,7 @@ import { dispatchAction, useGlobalActions } from "../nav/dispatch";
 import { ensureFocus, focusById, onFocusMoved, setFocusReduceMotion, setPointerModeProbe } from "../nav/focus";
 import { inputSource, installInput, lastInputAt } from "../nav/input";
 import { closeScreen, popScreen, pushScreen, resetToRoot, screenStack, topScreen } from "../nav/router";
-import { setFullscreen, syncFullscreenState, toggleFullscreen } from "../nav/window";
+import { isFullscreen, setFullscreen, syncFullscreenState, toggleFullscreen } from "../nav/window";
 import {
   achievements,
   activeSession,
@@ -28,6 +28,7 @@ import {
   runLibraryScan,
   syncPlatformStats,
   fillMissingArt,
+  fillPlayModes,
   sessionRecap,
   settings,
   updateSettingsPatch,
@@ -69,6 +70,7 @@ import { IdleClock } from "../views/system/IdleClock";
 import { PowerMenu } from "../views/system/PowerMenu";
 import { Outlet, type ScreenRegistry } from "./Outlet";
 import { stageGame } from "./stage";
+import { startControllerBattery } from "../input/battery";
 
 const SCREENS: ScreenRegistry = {
   home: HomeScreen,
@@ -157,7 +159,8 @@ export function Shell() {
       swapConfirmBack: () => settings.value.swapConfirmBack,
       bindings: () => padBindings.value,
       onToggleFullscreen: () => {
-        void toggleFullscreen().then(() => updateSettingsPatch({ startFullscreen: !settings.value.startFullscreen }));
+        // Save what the window actually did, so the setting never drifts from the screen.
+        void toggleFullscreen().then(() => updateSettingsPatch({ startFullscreen: isFullscreen.value }));
       },
       onAction: (action) => {
         if (!hydrated.value) return;
@@ -235,6 +238,20 @@ export function Shell() {
   // 3. Load everything from the backend, then follow its events.
   useEffect(() => {
     const unsubs: Array<() => void> = [];
+    let disposed = false;
+    // `listen` resolves later: if the effect was already cleaned up, drop the listener at once.
+    const keepUnsub = (u: () => void) => {
+      if (disposed) u();
+      else unsubs.push(u);
+    };
+    // Each boot step on its own: one failure must not skip the library refresh or the art fill.
+    const step = async (name: string, run: () => unknown) => {
+      try {
+        await run();
+      } catch (e) {
+        console.error(`[boot] ${name}`, e);
+      }
+    };
     void (async () => {
       try {
         await hydrateStoreFromBackend();
@@ -243,14 +260,16 @@ export function Shell() {
       }
       if (api.isTauriRuntime()) void api.focusMainWindow(true);
       soundEngine.setVolumes(settings.value.sfxVolume, settings.value.bgmVolume);
-      if (!settings.value.startFullscreen) await setFullscreen(false);
-      else await syncFullscreenState();
+      await step("fullscreen", () => (settings.value.startFullscreen ? syncFullscreenState() : setFullscreen(false)));
       if (api.isTauriRuntime()) {
-        if (!games.value.length) await runLibraryScan();
-        else if (await api.refreshLocalInstalls().catch(() => 0)) games.value = await api.listGames();
+        await step("library", async () => {
+          if (!games.value.length) await runLibraryScan();
+          else if (await api.refreshLocalInstalls().catch(() => 0)) games.value = await api.listGames();
+        });
+        void step("platform stats", () => syncPlatformStats(true));
+        // Art first (it may learn play modes on the way), then the modes still missing.
+        void step("art", () => fillMissingArt()).finally(() => void step("play modes", () => fillPlayModes()));
       }
-      if (api.isTauriRuntime()) void syncPlatformStats(true);
-      if (api.isTauriRuntime()) void fillMissingArt();
     })();
 
     void api
@@ -261,12 +280,12 @@ export function Shell() {
         void syncPlatformStats(true);
         void api.reportVoiceSession(recap).catch(() => false);
       })
-      .then((u) => unsubs.push(u));
+      .then(keepUnsub);
     void api
       .subscribeEvent<ActiveGameSession | null>("standby-changed", (sess) => {
         activeSession.value = sess;
       })
-      .then((u) => unsubs.push(u));
+      .then(keepUnsub);
     void api
       .subscribeEvent<DashNotification>("quick-toast", (n) => {
         if (document.hasFocus()) {
@@ -275,27 +294,27 @@ export function Shell() {
         const st = settings.peek();
         if (!document.hasFocus() && !overlayOpen.peek() && st.notificationSoundEnabled && !st.doNotDisturb) soundEngine.playNotify();
       })
-      .then((u) => unsubs.push(u));
+      .then(keepUnsub);
     void api
       .subscribeEvent<DashNotification>("dash-notification", (n) => pushNotification(n))
-      .then((u) => unsubs.push(u));
+      .then(keepUnsub);
     // All native windows receive this event. Only this one plays the sound.
     void api
       .subscribeEvent<AchievementRecord>("achievement-unlocked", (a) => {
         announceTrophies([a]);
         pushToast({ id: `ach-${a.id}`, kind: "achievement", title: a.title, body: `${a.gameTitle}${a.points ? ` · ${a.points} pts` : ""}` });
       })
-      .then((u) => unsubs.push(u));
-    void api.subscribeEvent<boolean>("overlay-toggled", (open) => (overlayOpen.value = open)).then((u) => unsubs.push(u));
+      .then(keepUnsub);
+    void api.subscribeEvent<boolean>("overlay-toggled", (open) => (overlayOpen.value = open)).then(keepUnsub);
     void api.subscribeEvent<boolean>("main-window-hidden", () => {
       windowHidden.value = true;
       soundEngine.stopAmbientBgm();
-    }).then((u) => unsubs.push(u));
+    }).then(keepUnsub);
     void api.subscribeEvent<boolean>("main-window-restored", () => {
       windowHidden.value = false;
       window.focus();
       window.requestAnimationFrame(() => ensureFocus());
-    }).then((u) => unsubs.push(u));
+    }).then(keepUnsub);
     const onVisibility = () => {
       windowHidden.value = document.hidden;
     };
@@ -313,10 +332,14 @@ export function Shell() {
     });
     void api.subscribeEvent<number>("library-art-updated", () => {
       void api.listGames().then((list) => (games.value = list)).catch(() => {});
-    }).then((u) => unsubs.push(u));
+    }).then(keepUnsub);
     // Friendo Voice live: messages, presence, voice rooms.
     unsubs.push(startSocialLive());
-    return () => unsubs.forEach((u) => u());
+    unsubs.push(startControllerBattery());
+    return () => {
+      disposed = true;
+      unsubs.forEach((u) => u());
+    };
   }, []);
 
   // 4. Screens that follow app state: onboarding, standby, recap.

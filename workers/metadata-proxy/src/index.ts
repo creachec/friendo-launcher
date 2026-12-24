@@ -25,6 +25,8 @@ export interface MetadataResponse {
   screenshots: string[];
   trailerUrl: string | null;
   igdbRating: number | null;
+  playModes: string[];
+  maxLocalPlayers: number | null;
   sourcesUsed: string[];
 }
 
@@ -277,7 +279,8 @@ export function createHandler(deps?: {
       const effIgdb = useIgdb && Boolean(igdbId && igdbSecret && cleanedTitle);
       const sourceKey = `${effSgdb ? "s" : ""}${effIgdb ? "i" : ""}` || "none";
 
-      const cacheKeyUrl = new URL("/__cache/v1/metadata", url.origin);
+      // v2: responses now carry play modes; old cached entries lack them.
+      const cacheKeyUrl = new URL("/__cache/v2/metadata", url.origin);
       cacheKeyUrl.searchParams.set("q", normTitle);
       if (steamAppId) cacheKeyUrl.searchParams.set("appid", String(steamAppId));
       if (rawPlatform) cacheKeyUrl.searchParams.set("p", rawPlatform.toLowerCase());
@@ -333,6 +336,8 @@ export function createHandler(deps?: {
         screenshots: igdb?.screenshots ?? [],
         trailerUrl: igdb?.trailerUrl ?? null,
         igdbRating: igdb?.igdbRating ?? null,
+        playModes: igdb?.playModes ?? [],
+        maxLocalPlayers: igdb?.maxLocalPlayers ?? null,
         sourcesUsed,
       };
 

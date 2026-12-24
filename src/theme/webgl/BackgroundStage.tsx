@@ -268,6 +268,8 @@ export function BackgroundStage(props: BackgroundStageProps) {
     let rafId = 0;
     const prog = createProgram(gl);
     if (!prog) {
+      // Release the context we just made, or every retry leaks one (browsers cap them at ~16).
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
       setWebglFailed(true);
       return;
     }

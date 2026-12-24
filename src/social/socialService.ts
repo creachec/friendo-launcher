@@ -175,6 +175,12 @@ interface LkGlobal {
 
 let lkPromise: Promise<LkGlobal> | null = null;
 let room: LkRoom | null = null;
+/** Bumped on every connect/disconnect: a connect that finishes after the user left is discarded. */
+let audioGen = 0;
+/** Bumped on every join/leave/remote-disconnect: stale `joinVoiceChannel` replies are discarded. */
+let voiceOpGen = 0;
+let pendingChannelId: string | null = null;
+let leavingLocallyOp: number | null = null;
 const audioEls = new Map<string, HTMLMediaElement>();
 const videoTracks = new Map<string, LkTrack>();
 
@@ -197,12 +203,26 @@ function applyDeafen(): void {
 }
 
 async function connectAudio(access: { url: string; token: string }): Promise<void> {
+  const gen = ++audioGen;
+  const stale = () => gen !== audioGen;
+  // Release any previously connected room before opening a new one so rapid joins never leak an open mic.
+  const prev = room;
+  room = null;
+  for (const el of audioEls.values()) el.remove();
+  audioEls.clear();
+  videoTracks.clear();
+  streams.value = [];
+  speakingIds.value = new Set();
   voiceAudio.value = "connecting";
+  if (prev) await prev.disconnect().catch(() => {});
+  if (stale()) return;
   try {
     const Lk = await loadLivekit();
+    if (stale()) return;
     const r = new Lk.Room({ adaptiveStream: true, dynacast: true });
     const E = Lk.RoomEvent;
     r.on(E.TrackSubscribed, (...args) => {
+      if (stale()) return;
       const [track, , participant] = args as [LkTrack, unknown, LkParticipant];
       const key = `${participant.identity}:${track.source ?? track.kind}`;
       if (track.kind === "audio") {
@@ -227,27 +247,45 @@ async function connectAudio(access: { url: string; token: string }): Promise<voi
       }
     });
     r.on(E.ActiveSpeakersChanged, (...args) => {
+      if (stale()) return;
       const [speakers] = args as [LkParticipant[]];
       speakingIds.value = new Set(speakers.map((p) => baseIdentity(p.identity)));
     });
     r.on(E.Disconnected, () => {
-      voiceAudio.value = "off";
-      speakingIds.value = new Set();
-      streams.value = [];
+      if (stale()) return;
+      // Dropped by the network: release the dead room and its <audio> elements too.
+      if (room === r) void disconnectAudio();
+      else {
+        voiceAudio.value = "off";
+        speakingIds.value = new Set();
+        streams.value = [];
+      }
     });
     await r.connect(access.url, access.token);
+    // The user left or switched rooms while we were connecting: never open the mic here.
+    if (stale()) {
+      await r.disconnect().catch(() => {});
+      return;
+    }
     room = r;
     await r.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {
       pushToast({ kind: "error", title: "Microfone indisponível", body: "Você entra ouvindo; confira a permissão do microfone." });
     });
+    if (stale()) {
+      if (room === r) room = null;
+      await r.disconnect().catch(() => {});
+      return;
+    }
     voiceAudio.value = "on";
   } catch (e) {
+    if (stale()) return;
     voiceAudio.value = "unavailable";
     pushToast({ kind: "error", title: "Sem áudio na sala", body: String(e instanceof Error ? e.message : e) });
   }
 }
 
 async function disconnectAudio(): Promise<void> {
+  audioGen++;
   const r = room;
   room = null;
   for (const el of audioEls.values()) el.remove();
@@ -260,24 +298,57 @@ async function disconnectAudio(): Promise<void> {
 }
 
 export async function joinRoom(channel: { id: string; name: string; guildId?: string | null }): Promise<void> {
-  if (currentRoom.value?.channelId === channel.id) return;
-  if (currentRoom.value) await leaveRoom();
+  const activeInChannel =
+    currentRoom.value?.channelId === channel.id &&
+    (voiceAudio.value === "on" || voiceAudio.value === "connecting");
+  if (activeInChannel || pendingChannelId === channel.id) return;
+  const op = ++voiceOpGen;
+  const stale = () => op !== voiceOpGen;
+  const hadRoom = Boolean(currentRoom.value || voiceCall.value.connected);
+  pendingChannelId = channel.id;
   try {
+    await disconnectAudio();
+    if (stale()) return;
+    currentRoom.value = null;
     const res = await api.joinVoiceChannel(channel.id, channel.name, channel.guildId ?? null);
+    if (stale()) return;
     voiceCall.value = res.call;
     currentRoom.value = { guildId: channel.guildId ?? null, channelId: channel.id, name: channel.name };
     soundEngine.playConfirm();
     if (res.livekit) void connectAudio(res.livekit);
     else voiceAudio.value = api.isTauriRuntime() ? "unavailable" : "off";
   } catch (e) {
+    if (stale()) return;
+    if (hadRoom) {
+      leavingLocallyOp = op;
+      try {
+        const vc = await api.leaveVoiceChannel();
+        if (!stale()) voiceCall.value = vc;
+      } catch {
+        /* ignore cleanup errors */
+      } finally {
+        if (leavingLocallyOp === op) leavingLocallyOp = null;
+      }
+    }
     pushToast({ kind: "error", title: "Não foi possível entrar na sala", body: String(e) });
+  } finally {
+    if (pendingChannelId === channel.id && !stale()) pendingChannelId = null;
   }
 }
 
 export async function leaveRoom(): Promise<void> {
-  await disconnectAudio();
-  voiceCall.value = await api.leaveVoiceChannel();
+  const op = ++voiceOpGen;
+  pendingChannelId = null;
   currentRoom.value = null;
+  await disconnectAudio();
+  if (op !== voiceOpGen) return;
+  leavingLocallyOp = op;
+  try {
+    const vc = await api.leaveVoiceChannel();
+    if (op === voiceOpGen) voiceCall.value = vc;
+  } finally {
+    if (leavingLocallyOp === op) leavingLocallyOp = null;
+  }
 }
 
 export async function toggleMute(): Promise<void> {
@@ -331,12 +402,19 @@ export function startSocialLive(): () => void {
     }),
     api.subscribeEvent<VoiceCallState>("social-voice-state", (vc) => {
       // Also changed from the in-game overlay: keep the audio in step.
-      voiceCall.value = vc;
-      if (!vc.connected && room) {
-        currentRoom.value = null;
-        void disconnectAudio();
+      if (!vc.connected) {
+        // Only ignore the echo of our own active leave_voice_channel call, never a HUD leave after a newer join.
+        if (leavingLocallyOp !== null && leavingLocallyOp === voiceOpGen) return;
+        voiceCall.value = vc;
+        if (currentRoom.value || pendingChannelId || room || voiceAudio.value !== "off") {
+          voiceOpGen++;
+          pendingChannelId = null;
+          currentRoom.value = null;
+          void disconnectAudio();
+        }
         return;
       }
+      voiceCall.value = vc;
       applyDeafen();
       void room?.localParticipant.setMicrophoneEnabled(!vc.muted).catch(() => {});
     }),

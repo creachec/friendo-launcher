@@ -78,7 +78,7 @@ export function RecapScreen({ entry }: ScreenProps) {
           <ul class="trophy-list">
             {recap.trophiesEarned.slice(0, 4).map((t) => (
               <li key={t.id}>
-                {t.iconUrl ? <img src={t.iconUrl} alt="" /> : <Trophy />}
+                {t.iconUrl ? <img src={t.iconUrl} alt="" loading="lazy" decoding="async" /> : <Trophy />}
                 <span>
                   <strong>{t.title}</strong>
                   <span class="t-caption">{t.description}</span>

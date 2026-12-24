@@ -1,8 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
-import { BadgeCheck, Bookmark, Folders, HardDrive, Plus, Star, Pencil, Trash2, FolderOpen, RefreshCw } from "lucide-preact";
+import { BadgeCheck, Bookmark, Folders, HardDrive, Plus, Star, Pencil, Trash2, FolderOpen, RefreshCw, Sofa } from "lucide-preact";
 import type { GameRecord, SmartList } from "../../types";
 import * as api from "../../api/tauri";
-import { libraryGames, providerDisplayName, resolveGameArtwork, settings, updateSettingsPatch } from "../../state/appStore";
+import { fillPlayModes, libraryGames, providerDisplayName, resolveGameArtwork, settings, updateSettingsPatch } from "../../state/appStore";
+import { PLAY_MODE_FILTERS, PLAYER_OPTIONS, playModeBadges } from "../../state/playModes";
 import { emptyList, selectGames, sizeLabel } from "../../state/organizer";
 import { useFocusable, focusById } from "../../nav/focus";
 import { SplitPage } from "../../ui/Page";
@@ -19,8 +20,9 @@ const options = [
 ];
 const stars = Array.from({length:6}, (_,i)=>({id:String(i),label:i ? "★".repeat(i) + " ou mais" : "Qualquer nota"}));
 const failed = (e:unknown) => pushToast({kind:"error", title:"Armazenamento",body:String(e)});
+const modeOptions = [{id:"",label:"Todos"},...PLAY_MODE_FILTERS.map(f=>({id:f.id,label:f.label}))];
 
-function GameEntry({game,info,storage=false,position}:{game:GameRecord;info?:api.InstallInfo|null;storage?:boolean;position?:number}) {
+function GameEntry({game,info,storage=false,position,modes=false}:{game:GameRecord;info?:api.InstallInfo|null;storage?:boolean;position?:number;modes?:boolean}) {
   const {ref,props} = useFocusable<HTMLButtonElement>({
     id:"org:game:"+game.id, group:"org:results",
     onConfirm:()=> storage && info ? void api.openGameFolder(game.id).catch(failed) : openGameDetails(game),
@@ -30,7 +32,8 @@ function GameEntry({game,info,storage=false,position}:{game:GameRecord;info?:api
   const s = settings.value;
   const rating = s.gameRatings[game.id];
   const sub = storage ? info?.folder || (info === undefined ? "Calculando…" : "Pasta indisponível") :
-    [game.platformLabel || providerDisplayName(game.provider),s.completedGames.includes(game.id) && "Zerado",
+    [game.platformLabel || providerDisplayName(game.provider),...(modes ? playModeBadges(game,2) : []),
+      s.completedGames.includes(game.id) && "Zerado",
       !position && s.playLater.includes(game.id) && "Na fila"].filter(Boolean).join(" · ");
   return <button type="button" ref={ref} {...props} class="form-row org-game" data-hint-confirm={storage && info ? "Abrir pasta" : "Ver jogo"} data-hint-options="Opções">
     {position && <span class="org-position">{position}</span>}
@@ -87,17 +90,23 @@ export function Organizer() {
   const [tab,setTab] = useState("later");
   const [draft,setDraft] = useState<SmartList|null>(null);
   const [editing,setEditing] = useState(-1);
+  const [couchPlayers,setCouchPlayers] = useState("0");
+  const [couchController,setCouchController] = useState(false);
+  const [lookingUp,setLookingUp] = useState(false);
   const s = settings.value;
   const games = libraryGames.value;
   const lists = s.smartLists;
   const index = tab.startsWith("custom:") ? Number(tab.slice(7)) : -1;
   const saved = lists[index];
-  const rules = draft || saved || {...emptyList,state:tab,minRating:tab==="ratings" ? 1 : 0};
+  const rules = draft || saved || (tab==="couch" ? {...emptyList,mode:"couch",players:+couchPlayers,controller:couchController} :
+    {...emptyList,state:tab,minRating:tab==="ratings" ? 1 : 0});
+  const showModes = tab==="couch" || !!rules.mode || !!rules.players || !!rules.controller;
   const results = selectGames(rules,games,s);
   const nav = [
     {id:"later",label:"Jogar depois",icon:Bookmark},
     {id:"done",label:"Zerados",icon:BadgeCheck},
     {id:"ratings",label:"Minhas notas",icon:Star},
+    {id:"couch",label:"No sofá",icon:Sofa},
     {id:"create",label:"Nova coleção",icon:Plus},
     ...lists.map((l,i)=>({id:"custom:"+i,label:l.name,icon:Folders})),
     {id:"storage",label:"Armazenamento",icon:HardDrive},
@@ -128,7 +137,18 @@ export function Organizer() {
   const genres = Array.from(new Set(games.flatMap(g=>g.genres || []).concat(rules.genre).filter(Boolean))).sort();
   const empty = tab==="later" ? "Em um jogo, abra Opções e escolha Jogar depois." :
     tab==="done" ? "Abra as opções de um jogo e escolha Marcar como zerado." :
-    tab==="ratings" ? "Escolha Minha nota nas opções de um jogo." : "Nenhum jogo atende a esses filtros agora.";
+    tab==="ratings" ? "Escolha Minha nota nas opções de um jogo." :
+    tab==="couch" ? "Nenhum jogo da biblioteca tem modo local registrado ainda. Os modos vêm da loja Steam e do IGDB." :
+    "Nenhum jogo atende a esses filtros agora.";
+  const lookUpModes = async () => {
+    setLookingUp(true);
+    try {
+      const found = await fillPlayModes(true);
+      pushToast({kind:"info",title:"Modos de jogo",body:found ? `${found} jogos ganharam modos de jogo.` : "Nada novo encontrado agora."});
+    } finally {
+      setLookingUp(false);
+    }
+  };
   useHints([{action:"back",label:"Voltar"}]);
   return <SplitPage kicker="Biblioteca" title="Listas e armazenamento" nav={nav} active={tab} onSelect={select}>
     {tab==="storage" ? <Storage games={games} /> : <>
@@ -139,6 +159,9 @@ export function Organizer() {
         <PickerRow id="org:state" label="Progresso" value={rules.state} options={options} onChange={state=>patch({state})} />
         <PickerRow id="org:stars" label="Minha nota" options={stars} value={String(rules.minRating)} onChange={v=>patch({minRating:+v})} />
         <ToggleRow id="org:fav" label="Só favoritos" value={rules.favorites} onChange={favorites=>patch({favorites})} />
+        <PickerRow id="org:mode" label="Modo de jogo" value={rules.mode ?? ""} options={modeOptions} onChange={mode=>patch({mode})} />
+        <PickerRow id="org:players" label="Jogadores no sofá" desc="3 ou mais usa o número de jogadores do IGDB." value={String(rules.players ?? 0)} options={PLAYER_OPTIONS} onChange={v=>patch({players:+v})} />
+        <ToggleRow id="org:controller" label="Só com suporte completo a controle" value={!!rules.controller} onChange={controller=>patch({controller})} />
         <ActionRow id="org:save" icon={Folders} label="Salvar coleção" value={results.length+" jogos"} onConfirm={()=>void save()} />
         {editing>=0 && <ActionRow id="org:cancel" label="Cancelar edição" onConfirm={()=>go(tab)} />}
       </FormSection> : saved && <FormSection title="Coleção automática">
@@ -148,9 +171,15 @@ export function Organizer() {
           onConfirm:async()=>{ const next=lists.filter((_,i)=>i!==index); const updated=await updateSettingsPatch({smartLists:next}); if(updated.smartLists.length===next.length)go("later"); }
         })} />
       </FormSection>}
+      {!draft && tab==="couch" && <FormSection title="Jogar junto" desc="Jogos para mais de uma pessoa na mesma TV: co-op, competitivo e tela dividida.">
+        <PickerRow id="org:couch-players" label="Quantas pessoas" options={PLAYER_OPTIONS} value={couchPlayers} onChange={setCouchPlayers} />
+        <ToggleRow id="org:couch-controller" label="Só com suporte completo a controle" value={couchController} onChange={setCouchController} />
+        <ActionRow id="org:modes-refresh" icon={RefreshCw} label={lookingUp ? "Procurando modos de jogo…" : "Procurar modos de jogo de novo"}
+          disabled={lookingUp} onConfirm={()=>void lookUpModes()} />
+      </FormSection>}
       <FormSection title={(draft ? "Prévia" : nav.find(n=>n.id===tab)?.label)+" · "+results.length}
         desc={results.length ? tab==="later" ? "Na ordem em que você adicionou. Use Opções para tirar um jogo da fila." : "Por nota, da maior para a menor." : empty}>
-        {results.map((g,i)=><GameEntry key={g.id} game={g} position={rules.state==="later" ? i+1 : undefined} />)}
+        {results.map((g,i)=><GameEntry key={g.id} game={g} modes={showModes} position={rules.state==="later" ? i+1 : undefined} />)}
       </FormSection>
     </>}
   </SplitPage>;

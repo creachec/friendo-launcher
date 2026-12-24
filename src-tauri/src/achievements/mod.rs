@@ -490,11 +490,11 @@ pub async fn resolve_ra_game_id(rom_hash: &str) -> Result<Option<u64>> {
         .user_agent("FriendoLauncher/1.0")
         .timeout(Duration::from_secs(10))
         .build()?;
-    let resp = client.get(&url).send().await?;
+    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
     if !resp.status().is_success() {
         return Ok(None);
     }
-    let json: serde_json::Value = resp.json().await?;
+    let json: serde_json::Value = resp.json().await.map_err(reqwest::Error::without_url)?;
     let gid = json.get("GameID").and_then(|v| v.as_u64()).filter(|&id| id > 0);
     Ok(gid)
 }
@@ -517,11 +517,11 @@ pub async fn fetch_ra_game_progress(
         .user_agent("FriendoLauncher/1.0")
         .timeout(Duration::from_secs(12))
         .build()?;
-    let resp = client.get(&url).send().await?;
+    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
     if !resp.status().is_success() {
         return Ok(Vec::new());
     }
-    let json: serde_json::Value = resp.json().await?;
+    let json: serde_json::Value = resp.json().await.map_err(reqwest::Error::without_url)?;
     let total_players = json
         .get("NumDistinctPlayersCasual")
         .and_then(|v| v.as_f64())
@@ -600,8 +600,8 @@ pub async fn fetch_ra_user_summary(username: &str, api_key: &str) -> Result<serd
         .user_agent("FriendoLauncher/1.0")
         .timeout(Duration::from_secs(10))
         .build()?;
-    let resp = client.get(&url).send().await?;
-    Ok(resp.json().await?)
+    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
+    Ok(resp.json().await.map_err(reqwest::Error::without_url)?)
 }
 
 /// Fetches recent RetroAchievements unlocks (`API_GetUserRecentAchievements.php`) for live polling.
@@ -621,7 +621,7 @@ pub async fn fetch_ra_recent_achievements(
         .user_agent("FriendoLauncher/1.0")
         .timeout(Duration::from_secs(10))
         .build()?;
-    let resp = client.get(&url).send().await?;
+    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
     if !resp.status().is_success() {
         return Ok(Vec::new());
     }
@@ -689,11 +689,11 @@ pub async fn fetch_ra_friends(
         .user_agent("FriendoLauncher/1.0")
         .timeout(Duration::from_secs(10))
         .build()?;
-    let resp = client.get(&url).send().await?;
+    let resp = client.get(&url).send().await.map_err(reqwest::Error::without_url)?;
     if !resp.status().is_success() {
         return Ok(Vec::new());
     }
-    let json: serde_json::Value = resp.json().await?;
+    let json: serde_json::Value = resp.json().await.map_err(reqwest::Error::without_url)?;
     let results = json
         .get("Results")
         .and_then(|v| v.as_array())
@@ -766,7 +766,7 @@ pub async fn fetch_xbox_achievements(
     if !resp.status().is_success() {
         return Ok(Vec::new());
     }
-    let json: serde_json::Value = resp.json().await?;
+    let json: serde_json::Value = resp.json().await.map_err(reqwest::Error::without_url)?;
     let mut out = Vec::new();
     if let Some(arr) = json.get("achievements").and_then(|v| v.as_array()) {
         for item in arr {
@@ -875,10 +875,14 @@ pub async fn fetch_game_achievements(
             if settings.ra_enabled {
                 // 1. Compute rcheevos ROM hash if missing
                 if updated_game.rom_hash_ra.is_none() {
-                    if let Some(rom_path) = updated_game.executable_path.as_deref() {
-                        if let Ok(hash) =
-                            rcheevos_hash::hash_rom_for_platform(Path::new(rom_path), &game.platform_id)
-                        {
+                    if let Some(rom_path) = updated_game.executable_path.clone() {
+                        // Hashing reads up to 64 MiB (and may unzip): keep it off the async runtime.
+                        let platform_id = game.platform_id.clone();
+                        let hashed = tokio::task::spawn_blocking(move || {
+                            rcheevos_hash::hash_rom_for_platform(Path::new(&rom_path), &platform_id)
+                        })
+                        .await;
+                        if let Ok(Ok(hash)) = hashed {
                             updated_game.rom_hash_ra = Some(hash);
                             game_dirty = true;
                         }

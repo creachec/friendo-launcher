@@ -171,16 +171,16 @@ fn stream_log() -> Stdio {
 impl GameStreamManager {
     pub fn state(&self) -> GameStreamState {
         self.refresh_exit();
-        self.state.lock().unwrap().clone()
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Notices a stream program that died without saying so.
     fn refresh_exit(&self) {
-        let mut guard = self.running.lock().unwrap();
+        let mut guard = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(r) = guard.as_mut() {
             if let Ok(Some(_)) = r.child.try_wait() {
                 *guard = None;
-                let mut s = self.state.lock().unwrap();
+                let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if s.live || s.starting {
                     s.live = false;
                     s.starting = false;
@@ -215,7 +215,7 @@ impl GameStreamManager {
         }
         let stdout = child.stdout.take();
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *s = GameStreamState {
                 live: false,
                 starting: true,
@@ -231,7 +231,7 @@ impl GameStreamManager {
             std::thread::spawn(move || {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
                     let snapshot = {
-                        let mut s = state.lock().unwrap();
+                        let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         let before = s.clone();
                         apply_event(&mut s, &line, chrono::Utc::now().timestamp_millis());
                         (before != *s).then(|| s.clone())
@@ -242,7 +242,7 @@ impl GameStreamManager {
                 }
                 // The program ended: make sure the state says so.
                 let s = {
-                    let mut s = state.lock().unwrap();
+                    let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if s.live || s.starting {
                         s.live = false;
                         s.starting = false;
@@ -253,13 +253,13 @@ impl GameStreamManager {
                 on_change(s);
             });
         }
-        *self.running.lock().unwrap() = Some(Running { child, stdin });
-        Ok(self.state.lock().unwrap().clone())
+        *self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Running { child, stdin });
+        Ok(self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
     }
 
     /// Asks the program to leave the room cleanly, then kills it after 4 s.
     pub fn stop(&self) -> GameStreamState {
-        let taken = self.running.lock().unwrap().take();
+        let taken = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         if let Some(mut r) = taken {
             if let Some(mut w) = r.stdin.take() {
                 let _ = writeln!(w, "stop");
@@ -277,7 +277,7 @@ impl GameStreamManager {
                 let _ = r.child.wait();
             }
         }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         s.live = false;
         s.starting = false;
         s.clone()

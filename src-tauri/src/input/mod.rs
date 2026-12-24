@@ -1,3 +1,4 @@
+pub mod battery;
 pub mod gamebar_helper;
 pub mod gamepad;
 pub mod guide_chord;

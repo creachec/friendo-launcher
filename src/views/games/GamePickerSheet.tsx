@@ -52,7 +52,7 @@ export function GamePickerSheet({ entry }: ScreenProps) {
             <>
               <div class="np-cover" style={{ width: "100%", height: "18rem", margin: "1rem 0" }}>
                 {art && failed !== art
-                  ? <img src={art} alt="" style={{ objectFit: hero ? "cover" : "contain" }} onError={() => setFailed(art)} />
+                  ? <img src={art} alt="" loading="lazy" decoding="async" style={{ objectFit: hero ? "cover" : "contain" }} onError={() => setFailed(art)} />
                   : <Gamepad2 aria-hidden="true" />}
               </div>
               <h2 class="t-title" style={{ overflowWrap: "anywhere" }}>{game.title}</h2>

@@ -625,6 +625,14 @@ export function fillMissingArt(force = false): Promise<number> {
   return safeInvoke("fill_missing_art", { force }, () => 0);
 }
 
+/**
+ * Looks up play modes (co-op, split screen, online...) for games that don't have them.
+ * `refresh` asks again for every game. Resolves to how many games got new modes.
+ */
+export function fillPlayModes(refresh = false): Promise<number> {
+  return safeInvoke("fill_play_modes", { refresh }, () => 0);
+}
+
 /** Prefetches short game music themes in the background after library sync. */
 export function prefetchGameThemes(limit = 10): Promise<number> {
   return safeInvoke("prefetch_game_themes", { limit }, () => 0);
@@ -1254,6 +1262,20 @@ export function nvidiaStatus(): Promise<NvidiaStatus> {
 }
 
 /** The game going out to a Friendo Voice room (native capture, published as "<id>~tela"). */
+/** One connected XInput pad's power (see `src-tauri/src/input/battery.rs`). */
+export interface ControllerBattery {
+  /** XInput slot 0-3 (player 1-4). */
+  slot: number;
+  source: "wired" | "battery" | "unknown";
+  level: "empty" | "low" | "medium" | "full" | null;
+  percent: number | null;
+}
+
+/** Battery of the connected pads. Outside Tauri (preview/tests) there are none. */
+export function getControllerBattery(): Promise<ControllerBattery[]> {
+  return safeInvoke("get_controller_battery", undefined, () => []);
+}
+
 export interface GameStreamState {
   live: boolean;
   channelId?: string | null;
@@ -1629,7 +1651,8 @@ export async function pickFile(filters?: FileDialogFilter[]): Promise<string | n
     });
     return typeof selected === "string" ? selected : null;
   } catch {
-    return safeInvoke<string | null>("pick_file", { filters }, () => null);
+    // There is no `pick_file` backend command: treat a failed dialog as "nothing picked".
+    return null;
   }
 }
 
@@ -1642,7 +1665,8 @@ export async function pickSaveFile(
     const selected = await dialogSave({ defaultPath, filters });
     return selected ?? null;
   } catch {
-    return defaultPath;
+    // Never write somewhere the user didn't choose (a bare file name lands in the process folder).
+    return null;
   }
 }
 
@@ -1656,7 +1680,8 @@ export async function pickFolder(): Promise<string | null> {
     if (typeof selected === "string") return selected;
     return null;
   } catch {
-    return safeInvoke<string | null>("pick_folder", undefined, () => null);
+    // There is no `pick_folder` backend command: treat a failed dialog as "nothing picked".
+    return null;
   }
 }
 

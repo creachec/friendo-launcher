@@ -220,7 +220,7 @@ function GuildCard(p: { id: string; name: string; icon?: string | null; sub?: st
   });
   return (
     <button ref={ref} {...props} type="button" class="guild-card" data-hint-confirm="Abrir servidor">
-      <span class="guild-icon">{p.icon ? <img src={p.icon} alt="" /> : <span>{initials(p.name)}</span>}</span>
+      <span class="guild-icon">{p.icon ? <img src={p.icon} alt="" loading="lazy" decoding="async" /> : <span>{initials(p.name)}</span>}</span>
       <span class="guild-name">{p.name}</span>
       {p.sub && <span class="t-caption">{p.sub}</span>}
     </button>

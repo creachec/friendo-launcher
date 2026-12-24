@@ -510,8 +510,10 @@ fn is_script_host(path: &Path) -> bool {
 
 /// Pulls the script path out of `-ExecutionPolicy Bypass -File "x.ps1"` or `/c "x.bat"`.
 fn script_from_args(args: &str) -> Option<PathBuf> {
-    let re = Regex::new(r#"(?i)"([^"]+\.(?:ps1|bat|cmd))"|(\S+\.(?:ps1|bat|cmd))\b"#).ok()?;
-    let caps = re.captures(args)?;
+    static SCRIPT_RE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?i)"([^"]+\.(?:ps1|bat|cmd))"|(\S+\.(?:ps1|bat|cmd))\b"#).ok()
+    });
+    let caps = SCRIPT_RE.as_ref()?.captures(args)?;
     let raw = caps.get(1).or_else(|| caps.get(2))?.as_str();
     Some(PathBuf::from(win_util::expand_env_vars(raw)))
 }
@@ -1361,8 +1363,11 @@ pub fn launch_emulator_game(
         .to_lowercase();
 
     let mut cmd = if ext == "bat" || ext == "cmd" {
-        let mut c = Command::new("cmd.exe");
-        c.arg("/C").arg(emu_exe).arg(rom_path);
+        // Let std run the script: since Rust 1.77 it escapes batch arguments for cmd.exe and
+        // refuses unsafe ones. Building `cmd.exe /C` by hand let ROM names with `&`, `|` or `^`
+        // break the launch or run as commands.
+        let mut c = Command::new(emu_exe);
+        c.arg(rom_path);
         c
     } else {
         let mut c = Command::new(emu_exe);

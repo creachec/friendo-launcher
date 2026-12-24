@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { soundEngine } from "../audio/soundEngine";
-import type { AchievementRecord, SessionRecap } from "../types";
-import { pushNotification, announceTrophies, completeSessionWithRecap, sessionRecap, settings } from "./appStore";
+import type { AchievementRecord, ActiveGameSession, SessionRecap } from "../types";
+import { activeSession, announceTrophies, completeSessionWithRecap, musicPlaying, pushNotification, sessionRecap, settings } from "./appStore";
 
 const defaults = settings.value;
 const first = {id:"first", hardcore:false} as AchievementRecord;
@@ -44,5 +44,70 @@ describe("sons de conquistas", () => {
     announceTrophies([first]);
     completeSessionWithRecap(recap("muted-"+doNotDisturb));
     expect(sound).not.toHaveBeenCalled();
+  });
+
+  it("retoma o player de música com volume após encerrar sessão mesmo com stopAmbientBgm do Shell", async () => {
+    vi.useFakeTimers();
+    const created: FakeAudio[] = [];
+    class FakeAudio extends EventTarget {
+      src = "";
+      preload = "";
+      volume = 1;
+      currentTime = 0;
+      duration = 180;
+      paused = true;
+      play = vi.fn(async () => {
+        this.paused = false;
+        this.dispatchEvent(new Event("play"));
+      });
+      pause = vi.fn(() => {
+        this.paused = true;
+        this.dispatchEvent(new Event("pause"));
+      });
+      removeAttribute = vi.fn(() => { this.src = ""; });
+      load = vi.fn();
+      constructor() { super(); created.push(this); }
+    }
+    vi.stubGlobal("Audio", FakeAudio);
+    try {
+      settings.value = { ...defaults, allowMusicDuringStandby: false, musicVolume: 0.75, bgmVolume: 0.5 };
+      const music = await import("../media/musicService");
+      music.playTrack({ id: "t1", title: "Faixa", artist: "", album: "", folderName: "", filePath: "/faixa.mp3", durationSec: 180, coverPath: null });
+      const player = created[0];
+      await Promise.resolve();
+      player.currentTime = 33;
+      expect(musicPlaying.value).toBe(true);
+
+      // Game opens: musicService fades out and pauses the player.
+      soundEngine.fadeOutAndRememberPosition();
+      activeSession.value = { sessionId: "s-music", gameId: "g1", gameTitle: "Jogo", provider: "steam", platformId: "pc_steam", startedAt: 0, elapsedMs: 0, standbyActive: true, standbyRssMb: 0, achievementsAtStart: 0, achievementsNow: 0, screenshotsCount: 0, missedAlertsCount: 0, modoGamerActive: false };
+      await vi.advanceTimersByTimeAsync(400);
+      expect(player.paused).toBe(true);
+
+      // Game closes: completeSessionWithRecap clears activeSession (resuming player) and Shell reacts by stopping ambient BGM.
+      completeSessionWithRecap({ sessionId: "s-music", gameId: "g1", gameTitle: "Jogo", platformLabel: "Steam", startedAt: 0, endedAt: 1000, durationMs: 1000, totalPlayTimeMs: 1000, newScreenshots: [], trophiesEarned: [], missedAlertsCount: 0, resumeMusicTimestampSec: 0 });
+      soundEngine.stopAmbientBgm();
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(player.paused).toBe(false);
+      expect(player.currentTime).toBe(33);
+      expect(player.volume).toBeCloseTo(0.75, 5);
+
+      // Volume changed mid-fade-out must still finish pausing and resume at the new volume.
+      activeSession.value = { sessionId: "s-music-vol", gameId: "g1", gameTitle: "Jogo", provider: "steam", platformId: "pc_steam", startedAt: 0, elapsedMs: 0, standbyActive: true, standbyRssMb: 0, achievementsAtStart: 0, achievementsNow: 0, screenshotsCount: 0, missedAlertsCount: 0, modoGamerActive: false };
+      await vi.advanceTimersByTimeAsync(100);
+      settings.value = { ...settings.value, musicVolume: 0.4 };
+      expect(player.paused).toBe(true);
+      completeSessionWithRecap({ sessionId: "s-music-vol", gameId: "g1", gameTitle: "Jogo", platformLabel: "Steam", startedAt: 0, endedAt: 2000, durationMs: 2000, totalPlayTimeMs: 2000, newScreenshots: [], trophiesEarned: [], missedAlertsCount: 0, resumeMusicTimestampSec: 0 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(player.paused).toBe(false);
+      expect(player.currentTime).toBe(33);
+      expect(player.volume).toBeCloseTo(0.4, 5);
+      music.stopMusic();
+    } finally {
+      activeSession.value = null;
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });
