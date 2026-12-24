@@ -300,6 +300,20 @@ describe("quiet mix across all windows", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(music.currentTime).toBe(55);
     expect(music.volume).toBeCloseTo(.6, 5);
+
+    // Starting another game mid-fade-in must ramp down from current volume without spiking louder,
+    // and still restore the full target volume (.6) on pause and next resume.
+    engine.fadeOutAndRememberPosition(music as unknown as HTMLAudioElement);
+    await vi.advanceTimersByTimeAsync(400);
+    engine.resumeExactPosition(music as unknown as HTMLAudioElement);
+    await vi.advanceTimersByTimeAsync(80); // 2/10 of fade-in -> volume = 0.12
+    const midVol = music.volume;
+    expect(midVol).toBeCloseTo(.12, 5);
+    engine.fadeOutAndRememberPosition(music as unknown as HTMLAudioElement);
+    await vi.advanceTimersByTimeAsync(35); // first tick of fade-out must go DOWN from 0.12
+    expect(music.volume).toBeLessThan(midVol);
+    await vi.advanceTimersByTimeAsync(350);
+    expect(music.volume).toBeCloseTo(.6, 5);
   });
 
   it("holds the quieter music level through ducking, handoff and mute", async () => {
