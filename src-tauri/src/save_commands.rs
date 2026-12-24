@@ -1,0 +1,569 @@
+//! IPC of the save backups. The screens send a game and which backup was picked; every
+//! folder is checked here, and nothing is replaced while the game is open.
+use crate::db::Database;
+use crate::downloads::files::clean_name;
+use crate::models::{GameProviderId, GameRecord};
+use crate::saves::backup::{self, Backup, Header, Reason, Stats, KEEP};
+use crate::saves::drive::{valid_id, CloudBackup, Credentials, Drive, Expired, Label};
+use crate::saves::{overlap, suggest, GameHints, Places, Suggestion};
+use crate::session::SessionManager;
+use crate::vault::SecretVault;
+use crate::{providers, system, AppState};
+use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const CONFIG_KEY: &str = "save_backups_v1";
+const CLIENT_ID: &str = "google_drive_client_id";
+const CLIENT_SECRET: &str = "google_drive_client_secret";
+const REFRESH_TOKEN: &str = "google_drive_refresh_token";
+const MAX_FOLDERS: usize = 5;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct GameSaves {
+    folders: Vec<String>,
+    auto: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Config {
+    /// By [`game_key`], so the same game in another store or after a new scan keeps its saves.
+    games: HashMap<String, GameSaves>,
+    pc_id: String,
+    account: Option<String>,
+}
+
+pub struct Saves {
+    db: Arc<Database>,
+    vault: Arc<SecretVault>,
+    sessions: Arc<SessionManager>,
+    app_data: PathBuf,
+    store: PathBuf,
+    drive: Drive,
+    /// One backup or restore at a time.
+    busy: Mutex<()>,
+    config_lock: Mutex<()>,
+    /// Serializes credential persistence, disconnect, and Expired invalidation.
+    auth_lock: Mutex<()>,
+    uploading: tokio::sync::Mutex<()>,
+    cancel_login: tokio::sync::Notify,
+    login_gen: AtomicU64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderView {
+    path: String,
+    stats: Option<Stats>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavesView {
+    folders: Vec<FolderView>,
+    auto: bool,
+    backups: Vec<Backup>,
+    drive_connected: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupDone {
+    /// Whether the saves had changed since the last backup.
+    changed: bool,
+    cloud: CloudResult,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state", content = "error")]
+pub enum CloudResult {
+    Off,
+    Sent,
+    Failed(String),
+}
+
+/// What came of a restore, or what the user has to decide first.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum Restored {
+    Done,
+    Same,
+    /// The saves of this PC were written after the backup.
+    #[serde(rename_all = "camelCase")]
+    Newer { current: Option<i64>, backup: Option<i64> },
+    /// No folder was picked on this PC yet; these are where the backup says they go.
+    NeedsFolder { folders: Vec<String> },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveStatus {
+    has_client: bool,
+    connected: bool,
+    account: Option<String>,
+}
+
+fn err_str(e: impl std::fmt::Display) -> String {
+    format!("{e:#}")
+}
+
+fn game_key(game: &GameRecord) -> String {
+    let platform = if game.provider == GameProviderId::Emulator { game.platform_id.as_str() } else { "pc" };
+    let plain: String = game.title.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    let title = if plain.is_empty() { &game.title } else { &plain };
+    format!("{:x}", Sha256::digest(format!("{platform}|{title}")))[..24].to_string()
+}
+
+fn install_dir(game: &GameRecord) -> Option<PathBuf> {
+    // An emulator's "install" is the ROM or the emulator, not the game.
+    if game.provider == GameProviderId::Emulator {
+        return None;
+    }
+    let dir = game.install_dir.as_ref().map(PathBuf::from).or_else(|| Path::new(game.executable_path.as_ref()?).parent().map(Path::to_path_buf))?;
+    (dir.is_absolute() && dir.parent().is_some()).then_some(dir)
+}
+
+fn places() -> Result<Places> {
+    Places::of_this_pc(providers::steam::get_steam_path()).ok_or_else(|| anyhow!("não deu para achar as pastas do Windows"))
+}
+
+fn pc_name() -> String {
+    std::env::var("COMPUTERNAME").ok().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Este PC".into())
+}
+
+impl Saves {
+    pub fn new(db: Arc<Database>, vault: Arc<SecretVault>, sessions: Arc<SessionManager>, app_data: &Path) -> Result<Self> {
+        Ok(Self {
+            db,
+            vault,
+            sessions,
+            app_data: app_data.to_path_buf(),
+            store: app_data.join("save-backups"),
+            drive: Drive::new(Default::default())?,
+            busy: Mutex::default(),
+            config_lock: Mutex::default(),
+            auth_lock: Mutex::default(),
+            uploading: Default::default(),
+            cancel_login: Default::default(),
+            login_gen: AtomicU64::new(0),
+        })
+    }
+
+    fn config(&self) -> Result<Config> {
+        Ok(self.db.get_kv(CONFIG_KEY)?.unwrap_or_default())
+    }
+
+    fn change<T>(&self, f: impl FnOnce(&mut Config) -> T) -> Result<T> {
+        let _guard = self.config_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut config = self.config()?;
+        let out = f(&mut config);
+        self.db.set_kv(CONFIG_KEY, &config)?;
+        Ok(out)
+    }
+
+    fn pc_id(&self) -> Result<String> {
+        self.change(|c| {
+            if c.pc_id.is_empty() {
+                c.pc_id = uuid::Uuid::new_v4().to_string();
+            }
+            c.pc_id.clone()
+        })
+    }
+
+    fn game(&self, id: &str) -> Result<GameRecord> {
+        self.db.get_game(id)?.ok_or_else(|| anyhow!("jogo não encontrado"))
+    }
+
+    fn saves_of(&self, game: &GameRecord) -> Result<GameSaves> {
+        Ok(self.config()?.games.remove(&game_key(game)).unwrap_or_default())
+    }
+
+    fn folders_of(&self, game: &GameRecord) -> Result<Vec<PathBuf>> {
+        Ok(self.saves_of(game)?.folders.into_iter().map(PathBuf::from).collect())
+    }
+
+    fn store_of(&self, game: &GameRecord) -> PathBuf {
+        self.store.join(game_key(game))
+    }
+
+    fn check(&self, game: &GameRecord, folders: &[PathBuf]) -> Result<()> {
+        let places = places()?;
+        for (i, folder) in folders.iter().enumerate() {
+            places.check(folder, install_dir(game).as_deref(), &self.app_data).map_err(|e| anyhow!(e))?;
+            if folders[..i].iter().any(|f| overlap(f, folder)) {
+                bail!("Uma das pastas já está dentro da outra.");
+            }
+        }
+        Ok(())
+    }
+
+    /// Backs up what changed. `Ok(false)` when the last backup already has it.
+    fn back_up(&self, game: &GameRecord, reason: Reason) -> Result<bool> {
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let _save_guard = self.sessions.begin_save_op(game, &self.db, "guardar")?;
+        let folders = self.folders_of(game)?;
+        self.back_up_folders(game, &folders, reason)
+    }
+
+    fn back_up_folders(&self, game: &GameRecord, folders: &[PathBuf], reason: Reason) -> Result<bool> {
+        if folders.is_empty() {
+            bail!("Escolha primeiro a pasta dos saves.");
+        }
+        self.check(game, folders)?;
+        let (places, install) = (places()?, install_dir(game));
+        let portable = folders.iter().map(|f| places.portable(f, install.as_deref())).collect();
+        let store = self.store_of(game);
+        let last = backup::list(&store).into_iter().find(|b| reason == Reason::BeforeRestore || b.reason != Reason::BeforeRestore);
+        let header = Header { title: &game.title, pc: &pc_name(), reason };
+        Ok(backup::create(&store, &header, folders, portable, last.as_ref().map(|b| b.hash.as_str()))?.is_some())
+    }
+
+    /// Restores the backup in `file`, a copy that this function may use up.
+    fn put_back(&self, game: &GameRecord, file: &Path, overwrite_newer: bool) -> Result<Restored> {
+        let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let _save_guard = self.sessions.begin_save_op(game, &self.db, "restaurar")?;
+        let chosen = backup::read(file)?;
+        let (places, install) = (places()?, install_dir(game));
+        let folders = self.folders_of(game)?;
+        if folders.is_empty() {
+            let there: Option<Vec<PathBuf>> = chosen.folders.iter().map(|p| places.on_this_pc(p, install.as_deref())).collect();
+            let there = there.filter(|f| !f.is_empty() && self.check(game, f).is_ok()).ok_or_else(|| anyhow!("Escolha primeiro a pasta dos saves deste jogo neste PC."))?;
+            return Ok(Restored::NeedsFolder { folders: there.iter().map(|f| f.to_string_lossy().into_owned()).collect() });
+        }
+        self.check(game, &folders)?;
+        let targets: Option<Vec<PathBuf>> = if folders.len() == 1 && chosen.folders.len() == 1 {
+            Some(folders)
+        } else {
+            chosen.folders.iter().map(|p| folders.iter().find(|f| places.portable(f, install.as_deref()).eq_ignore_ascii_case(p)).cloned()).collect()
+        };
+        let targets = targets.ok_or_else(|| anyhow!("As pastas escolhidas neste PC não são as do backup: {}.", chosen.folders.join(", ")))?;
+        let now = backup::stats(&targets)?;
+        if now.files > 0 {
+            if backup::current_hash(&targets)? == chosen.hash {
+                return Ok(Restored::Same);
+            }
+            if now.newest > chosen.stats.newest && !overwrite_newer {
+                return Ok(Restored::Newer { current: now.newest, backup: chosen.stats.newest });
+            }
+            // Without a copy of the exact target folders about to be swapped, nothing is replaced.
+            self.back_up_folders(game, &targets, Reason::BeforeRestore)?;
+        }
+        backup::restore(file, &targets)?;
+        Ok(Restored::Done)
+    }
+
+    fn credentials(&self) -> Result<Option<Credentials>> {
+        let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let get = |k: &str| self.vault.get_secret(k).map(|v| v.unwrap_or_default());
+        let who = Credentials { client_id: get(CLIENT_ID)?, client_secret: get(CLIENT_SECRET)?, refresh_token: get(REFRESH_TOKEN)? };
+        Ok((!who.client_id.is_empty() && !who.refresh_token.is_empty()).then_some(who))
+    }
+
+    fn connected(&self) -> bool {
+        [CLIENT_ID, REFRESH_TOKEN].iter().all(|k| self.vault.has_secret(k))
+    }
+
+    /// Forgets a connection that Google no longer accepts, only if it is still the active token.
+    fn noticed<T>(&self, used_refresh: &str, result: Result<T>) -> Result<T> {
+        if result.as_ref().err().is_some_and(|e| e.downcast_ref::<Expired>().is_some()) {
+            let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.vault.get_secret(REFRESH_TOKEN).ok().flatten().as_deref() == Some(used_refresh) {
+                let _ = self.vault.set_secret(REFRESH_TOKEN, "");
+                let _ = self.change(|c| c.account = None);
+                self.drive.clear_cache();
+            }
+        }
+        result
+    }
+
+    /// Sends the last backup, unless this PC already sent it.
+    async fn send_last(&self, game: &GameRecord) -> CloudResult {
+        let who = match self.credentials() {
+            Ok(Some(who)) => who,
+            Ok(None) => return CloudResult::Off,
+            Err(e) => return CloudResult::Failed(err_str(e)),
+        };
+        let sent = async {
+            let _one = self.uploading.lock().await;
+            let store = self.store_of(game);
+            let Some(last) = backup::list(&store).into_iter().find(|b| b.reason != Reason::BeforeRestore) else { return Ok(CloudResult::Off) };
+            let (key, pc_id) = (game_key(game), self.pc_id()?);
+            let there = self.drive.list(&who, &key).await?;
+            let mine = there.iter().filter(|b| b.pc_id == pc_id);
+            if mine.clone().next().is_some_and(|b| b.hash == last.hash) {
+                return Ok(CloudResult::Sent);
+            }
+            let when = chrono::DateTime::from_timestamp_millis(last.created_at).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %Hh%M").to_string()).unwrap_or_default();
+            let label = Label {
+                name: format!("{} - {when} - {}.zip", clean_name(&game.title, "Jogo"), last.pc),
+                game: &key,
+                pc: &last.pc,
+                pc_id: &pc_id,
+                created_at: last.created_at,
+                newest: last.stats.newest,
+                hash: &last.hash,
+            };
+            self.drive.upload(&who, &store.join(&last.id), &label).await?;
+            // Only this PC's old ones: another PC looks after its own.
+            for old in mine.skip(KEEP - 1) {
+                let _ = self.drive.delete(&who, &old.id).await;
+            }
+            Ok(CloudResult::Sent)
+        };
+        let result = sent.await;
+        self.noticed(&who.refresh_token, result).unwrap_or_else(|e| CloudResult::Failed(err_str(e)))
+    }
+}
+
+/// After a game closes: backs up its saves when the user turned that on for it.
+pub fn after_session(app: &AppHandle, game: &GameRecord) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    let saves = state.saves.clone();
+    if !saves.saves_of(game).is_ok_and(|s| s.auto && !s.folders.is_empty()) {
+        return;
+    }
+    let (app, game) = (app.clone(), game.clone());
+    tauri::async_runtime::spawn(async move {
+        // Some games write the last save while they close.
+        let mut result = Ok(false);
+        for wait in [5, 20, 60] {
+            tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            let (s, g) = (saves.clone(), game.clone());
+            result = match tauri::async_runtime::spawn_blocking(move || s.back_up(&g, Reason::Auto)).await {
+                Ok(r) => r,
+                Err(e) => Err(e.into()),
+            };
+            if result.is_ok() {
+                break;
+            }
+        }
+        let (changed, error, cloud) = match result {
+            Ok(changed) => (changed, None, saves.send_last(&game).await),
+            Err(e) => (false, Some(err_str(e)), CloudResult::Off),
+        };
+        let _ = app.emit("save-backup", serde_json::json!({ "title": game.title, "changed": changed, "error": error, "cloud": cloud }));
+    });
+}
+
+/// Runs disk work off the UI thread.
+async fn blocking<T: Send + 'static>(state: &State<'_, AppState>, f: impl FnOnce(&Saves) -> Result<T> + Send + 'static) -> Result<T, String> {
+    let saves = state.saves.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&saves)).await.map_err(err_str)?.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn saves_state(state: State<'_, AppState>, game_id: String) -> Result<SavesView, String> {
+    blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        let saves = s.saves_of(&game)?;
+        let folders = saves
+            .folders
+            .into_iter()
+            .map(|path| match backup::stats(&[PathBuf::from(&path)]) {
+                Ok(stats) => FolderView { path, stats: Some(stats), error: None },
+                Err(e) => FolderView { path, stats: None, error: Some(err_str(e)) },
+            })
+            .collect();
+        Ok(SavesView { folders, auto: saves.auto, backups: backup::list(&s.store_of(&game)), drive_connected: s.connected() })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_suggestions(state: State<'_, AppState>, game_id: String) -> Result<Vec<Suggestion>, String> {
+    blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        if game.provider == GameProviderId::Emulator {
+            // The saves are the emulator's: only the user knows the folder.
+            return Ok(vec![]);
+        }
+        let hints = GameHints {
+            title: game.title.clone(),
+            developer: game.developer.clone(),
+            install: install_dir(&game),
+            exe_stem: game.executable_path.as_ref().and_then(|p| Path::new(p).file_stem()).map(|s| s.to_string_lossy().into_owned()),
+            steam_app: (game.provider == GameProviderId::Steam).then(|| game.provider_game_id.clone()),
+        };
+        Ok(suggest(&places()?, &hints, &s.app_data))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_save_folders(state: State<'_, AppState>, game_id: String, folders: Vec<String>, auto: bool) -> Result<(), String> {
+    blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        if folders.len() > MAX_FOLDERS {
+            bail!("São no máximo {MAX_FOLDERS} pastas por jogo.");
+        }
+        let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+        s.check(&game, &paths)?;
+        backup::stats(&paths)?;
+        s.change(|c| {
+            let key = game_key(&game);
+            if folders.is_empty() {
+                c.games.remove(&key);
+            } else {
+                c.games.insert(key, GameSaves { folders, auto });
+            }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn backup_saves(state: State<'_, AppState>, game_id: String) -> Result<BackupDone, String> {
+    let (game, changed) = blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        let changed = s.back_up(&game, Reason::Manual)?;
+        Ok((game, changed))
+    })
+    .await?;
+    Ok(BackupDone { changed, cloud: state.saves.send_last(&game).await })
+}
+
+#[tauri::command]
+pub async fn cloud_saves(state: State<'_, AppState>, game_id: String) -> Result<Vec<CloudBackup>, String> {
+    let saves = &state.saves;
+    let key = game_key(&saves.game(&game_id).map_err(err_str)?);
+    let Some(who) = saves.credentials().map_err(err_str)? else { return Ok(vec![]) };
+    saves.noticed(&who.refresh_token, saves.drive.list(&who, &key).await).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn restore_saves(state: State<'_, AppState>, game_id: String, backup_id: String, cloud: bool, overwrite_newer: bool) -> Result<Restored, String> {
+    let saves = state.saves.clone();
+    let game = saves.game(&game_id).map_err(err_str)?;
+    // A copy: making room for the safety backup may remove the one being restored.
+    let copy = saves.store.join(format!("restaurar-{}.tmp", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&saves.store).map_err(err_str)?;
+    let ready = async {
+        if cloud {
+            let who = saves.credentials()?.ok_or_else(|| anyhow!("O Google Drive não está conectado."))?;
+            return saves.noticed(&who.refresh_token, saves.drive.download(&who, &backup_id, &copy).await);
+        }
+        if !valid_id(backup_id.strip_suffix(".zip").unwrap_or_default()) {
+            bail!("backup inválido");
+        }
+        tokio::fs::copy(saves.store_of(&game).join(&backup_id), &copy).await.map_err(|_| anyhow!("backup não encontrado"))?;
+        Ok(())
+    };
+    let result = match ready.await {
+        Ok(()) => {
+            let file = copy.clone();
+            blocking(&state, move |s| s.put_back(&game, &file, overwrite_newer)).await
+        }
+        Err(e) => Err(err_str(e)),
+    };
+    let _ = std::fs::remove_file(copy);
+    result
+}
+
+fn status(saves: &Saves) -> DriveStatus {
+    let connected = saves.connected();
+    DriveStatus {
+        has_client: saves.vault.has_secret(CLIENT_ID) && saves.vault.has_secret(CLIENT_SECRET),
+        connected,
+        account: saves.config().ok().and_then(|c| c.account).filter(|_| connected),
+    }
+}
+
+#[tauri::command]
+pub fn drive_status(state: State<'_, AppState>) -> DriveStatus {
+    status(&state.saves)
+}
+
+#[tauri::command]
+pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, String> {
+    let saves = &state.saves;
+    let secret = |k: &str| saves.vault.get_secret(k).map(|v| v.unwrap_or_default().trim().to_string()).map_err(err_str);
+    let mut who = Credentials { client_id: secret(CLIENT_ID)?, client_secret: secret(CLIENT_SECRET)?, refresh_token: String::new() };
+    if who.client_id.is_empty() || who.client_secret.is_empty() {
+        return Err("Informe primeiro o Client ID e o Client Secret.".into());
+    }
+    let my_gen = saves.login_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    saves.cancel_login.notify_waiters();
+    let account = tokio::select! {
+        r = async {
+            who.refresh_token = saves.drive.connect(&who, system::open::open_target).await?;
+            // Also proves that the Drive API is on before saying "connected".
+            saves.drive.account(&who).await
+        } => r.map_err(err_str)?,
+        () = saves.cancel_login.notified() => return Err("Conexão cancelada.".into()),
+    };
+    {
+        let _guard = saves.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if saves.login_gen.load(Ordering::SeqCst) != my_gen {
+            return Err("Conexão cancelada.".into());
+        }
+        saves.vault.set_secret(REFRESH_TOKEN, &who.refresh_token).map_err(err_str)?;
+        saves.change(|c| c.account = Some(account)).map_err(err_str)?;
+    }
+    Ok(status(saves))
+}
+
+#[tauri::command]
+pub fn cancel_drive(state: State<'_, AppState>) {
+    state.saves.login_gen.fetch_add(1, Ordering::SeqCst);
+    state.saves.cancel_login.notify_waiters();
+}
+
+/// Forgets the account on this PC only. Backups in Google Drive and other PCs using the same
+/// OAuth project keep working (we do not call Google's global `/revoke` endpoint).
+#[tauri::command]
+pub async fn disconnect_drive(state: State<'_, AppState>) -> Result<DriveStatus, String> {
+    let saves = &state.saves;
+    saves.login_gen.fetch_add(1, Ordering::SeqCst);
+    saves.cancel_login.notify_waiters();
+    {
+        let _guard = saves.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
+        saves.vault.set_secret(REFRESH_TOKEN, "").map_err(err_str)?;
+        saves.change(|c| c.account = None).map_err(err_str)?;
+        saves.drive.clear_cache();
+    }
+    Ok(status(saves))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_game_has_one_key_on_every_store_and_pc() {
+        let game = |provider, platform: &str, title: &str| GameRecord { provider, platform_id: platform.into(), title: title.into(), ..Default::default() };
+        let a = game_key(&game(GameProviderId::Steam, "steam", "Nave: Livre™"));
+        assert_eq!(a, game_key(&game(GameProviderId::Epic, "epic", "nave livre")));
+        assert_ne!(a, game_key(&game(GameProviderId::Emulator, "ps2", "Nave Livre")));
+        assert_eq!(a.len(), 24);
+    }
+
+    #[test]
+    fn stale_expired_does_not_wipe_a_newer_connection() {
+        let dir = std::env::temp_dir().join(format!("friendo-saves-auth-{}", uuid::Uuid::new_v4()));
+        let db = Arc::new(Database::open(&dir).unwrap());
+        let vault = Arc::new(SecretVault::new(dir.clone()));
+        let sessions = Arc::new(SessionManager::new());
+        let saves = Saves::new(db, vault.clone(), sessions, &dir).unwrap();
+        vault.set_secret(CLIENT_ID, "cid").unwrap();
+        vault.set_secret(REFRESH_TOKEN, "R2").unwrap();
+
+        let stale: Result<()> = Err(Expired.into());
+        assert!(saves.noticed("R1", stale).is_err());
+        assert_eq!(vault.get_secret(REFRESH_TOKEN).unwrap().as_deref(), Some("R2"), "newer token R2 must survive stale R1 error");
+
+        let current: Result<()> = Err(Expired.into());
+        assert!(saves.noticed("R2", current).is_err());
+        assert!(vault.get_secret(REFRESH_TOKEN).unwrap().is_none(), "matching token R2 must be cleared");
+
+        drop(saves);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

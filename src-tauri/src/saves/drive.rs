@@ -1,0 +1,577 @@
+//! Google Drive with the user's own OAuth client. Scope `drive.file`: the launcher only sees
+//! the files it created, never the rest of the Drive.
+use anyhow::{anyhow, bail, Context, Result};
+use base64::Engine;
+use reqwest::{Client, Response, StatusCode, Url};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+const FOLDER: &str = "Friendo Launcher Saves";
+/// Google asks for multiples of 256 KB.
+const CHUNK: u64 = 8 * 1024 * 1024;
+const LOGIN_WAIT: Duration = Duration::from_secs(5 * 60);
+const MAX_DOWNLOAD: u64 = 3 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    pub login: String,
+    pub token: String,
+    pub revoke: String,
+    pub api: String,
+    pub upload: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Self {
+            login: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            token: "https://oauth2.googleapis.com/token".into(),
+            revoke: "https://oauth2.googleapis.com/revoke".into(),
+            api: "https://www.googleapis.com/drive/v3".into(),
+            upload: "https://www.googleapis.com/upload/drive/v3".into(),
+        }
+    }
+}
+
+/// The user's OAuth client ("App para computador") and, after connecting, the refresh token.
+#[derive(Clone, Default)]
+pub struct Credentials {
+    pub client_id: String,
+    pub client_secret: String,
+    pub refresh_token: String,
+}
+
+/// Google no longer accepts the saved connection: the user has to connect again.
+#[derive(Debug)]
+pub struct Expired;
+impl std::fmt::Display for Expired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A ligação com o Google Drive venceu. Conecte de novo em Ajustes › Contas.")
+    }
+}
+impl std::error::Error for Expired {}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudBackup {
+    pub id: String,
+    pub created_at: i64,
+    pub newest: Option<i64>,
+    pub pc: String,
+    pub size: u64,
+    pub hash: String,
+    #[serde(skip)]
+    pub pc_id: String,
+}
+
+/// What goes beside an uploaded backup, to list it without downloading.
+pub struct Label<'a> {
+    pub name: String,
+    pub game: &'a str,
+    pub pc: &'a str,
+    pub pc_id: &'a str,
+    pub created_at: i64,
+    pub newest: Option<i64>,
+    pub hash: &'a str,
+}
+
+pub struct Drive {
+    http: Client,
+    at: Endpoints,
+    /// Refresh token it came from, the access token, and when it ends.
+    access: Mutex<Option<(String, String, Instant)>>,
+}
+
+fn random() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// Google's own error, in the user's words.
+async fn checked(response: Response) -> Result<Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let text = response.text().await.unwrap_or_default();
+    bail!(match status {
+        _ if text.contains("accessNotConfigured") || text.contains("SERVICE_DISABLED") => "Falta ativar a Google Drive API no seu projeto do Google.".into(),
+        _ if text.contains("storageQuotaExceeded") => "O seu Google Drive está cheio.".into(),
+        StatusCode::NOT_FOUND => "Este backup não está mais no Google Drive.".into(),
+        s => format!("O Google Drive respondeu com erro {}.", s.as_u16()),
+    })
+}
+
+/// One value of a Drive search, quoted as Google asks.
+fn quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl Drive {
+    pub fn new(at: Endpoints) -> Result<Self> {
+        let http = Client::builder().connect_timeout(Duration::from_secs(20)).read_timeout(Duration::from_secs(90)).build()?;
+        Ok(Self { http, at, access: Mutex::default() })
+    }
+
+    fn remember(&self, refresh: &str, token: &Value) -> Result<String> {
+        let access = token["access_token"].as_str().ok_or_else(|| anyhow!("resposta inesperada do Google"))?.to_string();
+        let ends = Instant::now() + Duration::from_secs(token["expires_in"].as_u64().unwrap_or(3600).saturating_sub(120));
+        *self.access.lock().unwrap_or_else(|e| e.into_inner()) = Some((refresh.into(), access.clone(), ends));
+        Ok(access)
+    }
+
+    async fn token(&self, form: &[(&str, &str)]) -> Result<Value> {
+        let response = self.http.post(&self.at.token).form(form).send().await.context("sem conexão com o Google")?;
+        let ok = response.status().is_success();
+        let body: Value = response.json().await.context("resposta inesperada do Google")?;
+        if ok {
+            return Ok(body);
+        }
+        match body["error"].as_str().unwrap_or_default() {
+            "invalid_grant" => Err(Expired.into()),
+            "invalid_client" | "unauthorized_client" => bail!("O Google não reconheceu o Client ID e o Client Secret. Confira os dois."),
+            other => bail!("O Google recusou a ligação ({other})."),
+        }
+    }
+
+    /// Opens Google's sign-in in the user's browser and waits for the answer on this PC only.
+    /// Returns the refresh token.
+    pub async fn connect(&self, who: &Credentials, open: impl FnOnce(&str) -> Result<()>) -> Result<String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let redirect = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+        let (verifier, state) = (random(), random());
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
+        let url = Url::parse_with_params(
+            &self.at.login,
+            [
+                ("client_id", who.client_id.as_str()),
+                ("redirect_uri", &redirect),
+                ("response_type", "code"),
+                ("scope", SCOPE),
+                ("access_type", "offline"),
+                ("code_challenge", &challenge),
+                ("code_challenge_method", "S256"),
+                ("state", &state),
+                ("prompt", "consent"),
+            ],
+        )?;
+        open(url.as_str())?;
+        let code = tokio::time::timeout(LOGIN_WAIT, answer(&listener, &state)).await.map_err(|_| anyhow!("O tempo para permitir no navegador acabou."))??;
+        let token = self
+            .token(&[
+                ("client_id", &who.client_id),
+                ("client_secret", &who.client_secret),
+                ("code", &code),
+                ("code_verifier", &verifier),
+                ("grant_type", "authorization_code"),
+                ("redirect_uri", &redirect),
+            ])
+            .await?;
+        if !token["scope"].as_str().unwrap_or_default().split(' ').any(|s| s == SCOPE) {
+            bail!("Faltou marcar a permissão do Google Drive na tela do Google.");
+        }
+        let refresh = token["refresh_token"].as_str().ok_or_else(|| anyhow!("O Google não devolveu uma ligação duradoura. Tente de novo."))?;
+        self.remember(refresh, &token)?;
+        Ok(refresh.into())
+    }
+
+    async fn access(&self, who: &Credentials) -> Result<String> {
+        if let Some((refresh, access, ends)) = self.access.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *refresh == who.refresh_token && *ends > Instant::now() {
+                return Ok(access.clone());
+            }
+        }
+        let token = self
+            .token(&[
+                ("client_id", &who.client_id),
+                ("client_secret", &who.client_secret),
+                ("refresh_token", &who.refresh_token),
+                ("grant_type", "refresh_token"),
+            ])
+            .await?;
+        self.remember(&who.refresh_token, &token)
+    }
+
+    /// Drops the cached access token on this PC without revoking other PCs' tokens at Google.
+    pub fn clear_cache(&self) {
+        *self.access.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Takes the permission back at Google (revokes all tokens for this OAuth project on the account).
+    pub async fn disconnect(&self, refresh_token: &str) -> Result<()> {
+        self.clear_cache();
+        checked(self.http.post(&self.at.revoke).form(&[("token", refresh_token)]).send().await?).await?;
+        Ok(())
+    }
+
+    async fn get(&self, who: &Credentials, path: &str, query: &[(&str, &str)]) -> Result<Response> {
+        let access = self.access(who).await?;
+        checked(self.http.get(format!("{}/{path}", self.at.api)).bearer_auth(access).query(query).send().await.context("sem conexão com o Google Drive")?).await
+    }
+
+    /// The address of the connected account, to show whose Drive it is.
+    pub async fn account(&self, who: &Credentials) -> Result<String> {
+        let about: Value = self.get(who, "about", &[("fields", "user(emailAddress)")]).await?.json().await?;
+        Ok(about["user"]["emailAddress"].as_str().unwrap_or("conta do Google").into())
+    }
+
+    async fn folder(&self, who: &Credentials) -> Result<String> {
+        let q = "appProperties has { key='friendo' and value='saves' } and mimeType='application/vnd.google-apps.folder' and trashed=false";
+        let found: Value = self.get(who, "files", &[("q", q), ("fields", "files(id)"), ("pageSize", "1")]).await?.json().await?;
+        if let Some(id) = found["files"][0]["id"].as_str() {
+            return Ok(id.into());
+        }
+        let body = json!({ "name": FOLDER, "mimeType": "application/vnd.google-apps.folder", "appProperties": { "friendo": "saves" } });
+        let made = self.http.post(format!("{}/files", self.at.api)).bearer_auth(self.access(who).await?).json(&body).send().await?;
+        let made: Value = checked(made).await?.json().await?;
+        made["id"].as_str().map(Into::into).ok_or_else(|| anyhow!("resposta inesperada do Google Drive"))
+    }
+
+    /// The backups of a game, from every PC, the newest first.
+    pub async fn list(&self, who: &Credentials, game: &str) -> Result<Vec<CloudBackup>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct File {
+            id: String,
+            #[serde(default)]
+            size: String,
+            #[serde(default)]
+            app_properties: std::collections::HashMap<String, String>,
+        }
+        let q = format!("appProperties has {{ key='game' and value={} }} and trashed=false", quoted(game));
+        let mut all = Vec::new();
+        let mut page_token: Option<String> = None;
+        for _ in 0..100 {
+            let mut query: Vec<(&str, &str)> = vec![
+                ("q", &q),
+                ("fields", "nextPageToken,files(id,size,appProperties)"),
+                ("pageSize", "200"),
+                ("orderBy", "createdTime desc"),
+            ];
+            if let Some(ref token) = page_token {
+                query.push(("pageToken", token.as_str()));
+            }
+            let page: Value = self.get(who, "files", &query).await?.json().await?;
+            let files: Vec<File> = match page.get("files") {
+                Some(v) => serde_json::from_value(v.clone()).context("resposta inesperada do Google Drive")?,
+                None => vec![],
+            };
+            all.extend(files.into_iter().map(|f| {
+                let get = |k: &str| f.app_properties.get(k).cloned().unwrap_or_default();
+                CloudBackup {
+                    created_at: get("created").parse().unwrap_or(0),
+                    newest: get("newest").parse().ok(),
+                    pc: get("pc"),
+                    pc_id: get("pcId"),
+                    hash: get("hash"),
+                    size: f.size.parse().unwrap_or(0),
+                    id: f.id,
+                }
+            }));
+            page_token = page["nextPageToken"].as_str().filter(|t| !t.is_empty()).map(str::to_string);
+            if page_token.is_none() {
+                break;
+            }
+        }
+        all.sort_by_key(|b| std::cmp::Reverse(b.created_at));
+        Ok(all)
+    }
+
+    /// Uploads a backup in pieces, continuing from what Google received after a failure.
+    pub async fn upload(&self, who: &Credentials, file: &Path, label: &Label<'_>) -> Result<()> {
+        let total = tokio::fs::metadata(file).await?.len();
+        if total == 0 {
+            bail!("O backup está vazio.");
+        }
+        let folder = self.folder(who).await?;
+        // Google allows 124 bytes for each key with its value.
+        let mut pc = label.pc.to_string();
+        while pc.len() > 100 {
+            pc.pop();
+        }
+        let body = json!({
+            "name": label.name,
+            "parents": [folder],
+            "appProperties": {
+                "game": label.game, "pc": pc, "pcId": label.pc_id, "hash": label.hash,
+                "created": label.created_at.to_string(), "newest": label.newest.unwrap_or(0).to_string(),
+            },
+        });
+        let started = self
+            .http
+            .post(format!("{}/files?uploadType=resumable&fields=id", self.at.upload))
+            .bearer_auth(self.access(who).await?)
+            .header("X-Upload-Content-Type", "application/zip")
+            .header("X-Upload-Content-Length", total)
+            .json(&body)
+            .send()
+            .await
+            .context("sem conexão com o Google Drive")?;
+        let session = checked(started).await?.headers().get("location").and_then(|l| l.to_str().ok()).map(String::from).ok_or_else(|| anyhow!("resposta inesperada do Google Drive"))?;
+        // The session address carries permission to write: only Google may have given it.
+        let (to, from) = (Url::parse(&session)?, Url::parse(&self.at.upload)?);
+        if to.scheme() != from.scheme() || to.host_str() != from.host_str() {
+            bail!("resposta inesperada do Google Drive");
+        }
+        let mut input = tokio::fs::File::open(file).await?;
+        let (mut at, mut failures) = (0u64, 0u32);
+        loop {
+            let size = CHUNK.min(total - at);
+            let mut piece = vec![0u8; size as usize];
+            input.seek(std::io::SeekFrom::Start(at)).await?;
+            input.read_exact(&mut piece).await?;
+            let sent = self.http.put(&session).header("Content-Range", format!("bytes {at}-{}/{total}", at + size - 1)).body(piece).send().await;
+            let answer = match sent {
+                Ok(r) if !r.status().is_server_error() => Ok(r),
+                other => {
+                    failures += 1;
+                    if failures > 4 {
+                        return Err(other.err().map(Into::into).unwrap_or_else(|| anyhow!("O Google Drive está fora do ar."))).context("O envio para o Google Drive falhou");
+                    }
+                    tokio::time::sleep(Duration::from_millis(500 << failures)).await;
+                    // Asks how much arrived.
+                    self.http.put(&session).header("Content-Range", format!("bytes */{total}")).header("Content-Length", 0).send().await
+                }
+            };
+            let Ok(answer) = answer else { continue };
+            match answer.status() {
+                StatusCode::PERMANENT_REDIRECT => {
+                    let received = answer.headers().get("range").and_then(|r| r.to_str().ok()).and_then(|r| r.rsplit_once('-')).and_then(|(_, n)| n.parse::<u64>().ok());
+                    let next = received.map_or(0, |n| n + 1);
+                    if next >= total {
+                        bail!("resposta inesperada do Google Drive");
+                    }
+                    if next > at {
+                        failures = 0;
+                    } else {
+                        failures += 1;
+                        if failures > 4 {
+                            bail!("O envio para o Google Drive não avança.");
+                        }
+                    }
+                    at = next;
+                }
+                s if s.is_server_error() => {}
+                _ => {
+                    checked(answer).await?;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    pub async fn download(&self, who: &Credentials, id: &str, to: &Path) -> Result<()> {
+        if !valid_id(id) {
+            bail!("backup inválido");
+        }
+        let mut response = self.get(who, &format!("files/{id}"), &[("alt", "media")]).await?;
+        let mut out = tokio::fs::File::create(to).await?;
+        let mut total = 0u64;
+        while let Some(bytes) = response.chunk().await.context("a conexão com o Google Drive caiu")? {
+            total += bytes.len() as u64;
+            if total > MAX_DOWNLOAD {
+                bail!("O backup é grande demais.");
+            }
+            out.write_all(&bytes).await?;
+        }
+        out.flush().await?;
+        Ok(())
+    }
+
+    pub async fn delete(&self, who: &Credentials, id: &str) -> Result<()> {
+        if !valid_id(id) {
+            bail!("backup inválido");
+        }
+        checked(self.http.delete(format!("{}/files/{id}", self.at.api)).bearer_auth(self.access(who).await?).send().await?).await?;
+        Ok(())
+    }
+}
+
+/// Waits for Google to send the browser back with the code.
+async fn answer(listener: &TcpListener, state: &str) -> Result<String> {
+    loop {
+        let (mut socket, _) = listener.accept().await?;
+        let (mut request, mut buf) = (Vec::new(), [0u8; 4096]);
+        let read = async {
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 32 * 1024 {
+                match socket.read(&mut buf).await {
+                    Ok(n @ 1..) => request.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+        };
+        // The browser may open a connection and send nothing in it.
+        let _ = tokio::time::timeout(Duration::from_secs(3), read).await;
+        let request = String::from_utf8_lossy(&request);
+        let target = request.strip_prefix("GET ").and_then(|r| r.split(' ').next()).unwrap_or("/");
+        let params: std::collections::HashMap<String, String> =
+            Url::parse("http://127.0.0.1").and_then(|u| u.join(target)).map(|u| u.query_pairs().into_owned().collect()).unwrap_or_default();
+        let ours = params.get("state").is_some_and(|s| s == state);
+        let (status, text) = match (ours, params.get("code")) {
+            (true, Some(_)) => ("200 OK", "Pronto! Pode fechar esta aba e voltar ao Friendo Launcher."),
+            (true, None) => ("200 OK", "O Google Drive não foi conectado. Volte ao Friendo Launcher para tentar de novo."),
+            _ => ("404 Not Found", ""),
+        };
+        let page = format!("<!doctype html><meta charset=utf-8><title>Friendo Launcher</title><body style=\"font:20px system-ui;padding:3rem\">{text}");
+        let _ = socket.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len()).as_bytes()).await;
+        let _ = socket.shutdown().await;
+        if ours {
+            return params.get("code").cloned().ok_or_else(|| anyhow!("A permissão não foi dada no Google."));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[derive(Default)]
+    struct Fake {
+        seen: Vec<String>,
+        stored: Vec<u8>,
+        failed: bool,
+        expired: bool,
+    }
+
+    /// A small stand-in for Google: login token, one folder, one resumable upload.
+    async fn google(state: Arc<Mutex<Fake>>) -> Endpoints {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let location = format!("{base}/sessao");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let (state, location) = (state.clone(), location.clone());
+                tokio::spawn(async move {
+                    let mut req = vec![];
+                    let mut buf = vec![0u8; 65536];
+                    let head = loop {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 { return; }
+                        req.extend_from_slice(&buf[..n]);
+                        if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") { break i + 4; }
+                    };
+                    let text = String::from_utf8_lossy(&req[..head]).to_string();
+                    let header = |k: &str| text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix(&format!("{k}: ")).map(String::from));
+                    let len: usize = header("content-length").and_then(|l| l.parse().ok()).unwrap_or(0);
+                    while req.len() < head + len {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 { return; }
+                        req.extend_from_slice(&buf[..n]);
+                    }
+                    let body = req[head..].to_vec();
+                    let line = text.lines().next().unwrap().to_string();
+                    let (status, extra, out): (&str, String, Vec<u8>) = {
+                        let mut s = state.lock().unwrap();
+                        s.seen.push(format!("{line} {}", if body.len() < 3000 { String::from_utf8_lossy(&body).to_string() } else { String::new() }));
+                        if line.contains("/token") {
+                            if s.expired { ("400 Bad Request", String::new(), br#"{"error":"invalid_grant"}"#.to_vec()) }
+                            else { ("200 OK", String::new(), format!(r#"{{"access_token":"a","expires_in":3600,"refresh_token":"r","scope":"{SCOPE}"}}"#).into_bytes()) }
+                        } else if line.starts_with("GET /api/files?") && line.contains("friendo") {
+                            ("200 OK", String::new(), br#"{"files":[]}"#.to_vec())
+                        } else if line.starts_with("POST /api/files") {
+                            ("200 OK", String::new(), br#"{"id":"pasta"}"#.to_vec())
+                        } else if line.starts_with("POST /up/files") {
+                            ("200 OK", format!("location: {location}\r\n"), vec![])
+                        } else if line.starts_with("PUT /sessao") {
+                            let range = header("content-range").unwrap();
+                            let total: usize = range.rsplit('/').next().unwrap().parse().unwrap();
+                            if !range.contains('*') {
+                                let from: usize = range.trim_start_matches("bytes ").split('-').next().unwrap().parse().unwrap();
+                                assert_eq!(from, s.stored.len());
+                                s.stored.extend_from_slice(&body);
+                                if !s.failed {
+                                    s.failed = true;
+                                    // It arrived, but the answer was lost.
+                                    ("503 Unavailable", String::new(), vec![])
+                                } else if s.stored.len() == total { ("200 OK", String::new(), b"{}".to_vec()) }
+                                else { ("308 Resume", format!("range: bytes=0-{}\r\n", s.stored.len() - 1), vec![]) }
+                            } else { ("308 Resume", format!("range: bytes=0-{}\r\n", s.stored.len() - 1), vec![]) }
+                        } else if line.starts_with("GET /api/files/") {
+                            ("200 OK", String::new(), s.stored.clone())
+                        } else if line.starts_with("GET /api/files") && line.contains("pageToken=p2") {
+                            ("200 OK", String::new(), br#"{"files":[],"nextPageToken":"p3"}"#.to_vec())
+                        } else if line.starts_with("GET /api/files") && line.contains("pageToken=p3") {
+                            ("200 OK", String::new(), br#"{"files":[{"id":"x3","size":"12","appProperties":{"game":"g","pc":"Quarto","pcId":"p2","hash":"h3","created":"15","newest":"14"}}]}"#.to_vec())
+                        } else if line.starts_with("GET /api/files") {
+                            ("200 OK", String::new(), br#"{"nextPageToken":"p2","files":[{"id":"x1","size":"9","appProperties":{"game":"g","pc":"Sala","pcId":"p","hash":"h","created":"5","newest":"4"}},{"id":"x2","appProperties":{"created":"9"}}]}"#.to_vec())
+                        } else { ("404 Not Found", String::new(), vec![]) }
+                    };
+                    let _ = socket.write_all(format!("HTTP/1.1 {status}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n", out.len()).as_bytes()).await;
+                    let _ = socket.write_all(&out).await;
+                });
+            }
+        });
+        Endpoints { login: format!("{base}/login"), token: format!("{base}/token"), revoke: format!("{base}/revoke"), api: format!("{base}/api"), upload: format!("{base}/up") }
+    }
+
+    fn who() -> Credentials {
+        Credentials { client_id: "id".into(), client_secret: "s".into(), refresh_token: "r".into() }
+    }
+
+    #[tokio::test]
+    async fn connects_only_with_the_answer_to_its_own_question() {
+        let fake = Arc::new(Mutex::new(Fake::default()));
+        let drive = Drive::new(google(fake.clone()).await).unwrap();
+        let refresh = drive
+            .connect(&who(), |url| {
+                let url = Url::parse(url)?;
+                let p: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+                assert_eq!(p["scope"], SCOPE);
+                assert_eq!(p["code_challenge_method"], "S256");
+                assert!(!url.as_str().contains("client_secret"));
+                let back = p["redirect_uri"].clone();
+                assert!(back.starts_with("http://127.0.0.1:"));
+                let state = p["state"].clone();
+                tokio::spawn(async move {
+                    let forged = reqwest::get(format!("{back}/?state=outro&code=roubado")).await.unwrap();
+                    assert_eq!(forged.status(), 404);
+                    reqwest::get(format!("{back}/?state={state}&code=certo")).await.unwrap();
+                });
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(refresh, "r");
+        let seen = fake.lock().unwrap().seen.join("\n");
+        assert!(seen.contains("code=certo") && seen.contains("code_verifier=") && !seen.contains("roubado"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn uploads_in_pieces_survives_a_failure_and_downloads_the_same() {
+        let fake = Arc::new(Mutex::new(Fake::default()));
+        let drive = Drive::new(google(fake.clone()).await).unwrap();
+        let file = std::env::temp_dir().join(format!("friendo-drive-{}", uuid::Uuid::new_v4()));
+        let body: Vec<u8> = (0..CHUNK as u32 + 70_000).map(|n| (n / 7) as u8).collect();
+        std::fs::write(&file, &body).unwrap();
+        let label = Label { name: "Nave".into(), game: "g", pc: &"é".repeat(90), pc_id: "p", created_at: 1, newest: None, hash: "h" };
+        drive.upload(&who(), &file, &label).await.unwrap();
+        assert!(fake.lock().unwrap().stored == body);
+        drive.download(&who(), "x1", &file).await.unwrap();
+        assert!(std::fs::read(&file).unwrap() == body);
+        assert!(drive.download(&who(), "../about", &file).await.is_err());
+        std::fs::remove_file(file).unwrap();
+        let list = drive.list(&who(), "g").await.unwrap();
+        assert_eq!(list.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["x3", "x2", "x1"]);
+        assert_eq!((list[2].pc.as_str(), list[2].newest), ("Sala", Some(4)));
+    }
+
+    #[tokio::test]
+    async fn an_ended_connection_is_told_apart() {
+        let fake = Arc::new(Mutex::new(Fake { expired: true, ..Default::default() }));
+        let drive = Drive::new(google(fake).await).unwrap();
+        assert!(drive.list(&who(), "g").await.unwrap_err().downcast_ref::<Expired>().is_some());
+        assert_eq!(quoted("a'b\\"), "'a\\'b\\\\'");
+    }
+}

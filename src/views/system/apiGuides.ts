@@ -17,6 +17,24 @@ export function showSteamGridDbGuide(): void {
   });
 }
 
+export function showGoogleDriveGuide(): void {
+  askConfirm({
+    title: "Como ligar o Google Drive",
+    body: [
+      "Você cria uma chave sua no Google, de graça, uma vez só. O launcher só vê os arquivos que ele mesmo criou no Drive.",
+      "",
+      "1. No Google Cloud, crie um projeto (ex.: Friendo Saves).",
+      "2. Em APIs e serviços › Biblioteca, procure Google Drive API e clique em Ativar.",
+      "3. Em Google Auth Platform, preencha nome e e-mail e escolha o público Externo.",
+      "4. Em Público-alvo, clique em Publicar app. No modo de teste a ligação vence em 7 dias.",
+      "5. Em Clientes, crie um cliente do tipo App para computador. Copie o Client ID e o Client Secret na hora.",
+      "6. Cole os dois aqui e escolha Conectar. Em outro PC, use a mesma chave.",
+    ].join("\n"),
+    confirmLabel: "Abrir Google Cloud",
+    onConfirm: () => api.openExternalUrl("https://console.cloud.google.com/projectcreate"),
+  });
+}
+
 export function showIgdbGuide(): void {
   askConfirm({
     title: "Como pegar as chaves da IGDB",

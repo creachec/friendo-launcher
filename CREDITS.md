@@ -107,6 +107,7 @@ Usados apenas quando o usuário ativa a integração correspondente.
 |---|---|
 | [RetroAchievements](https://retroachievements.org) (`rcheevos`) | Conquistas de jogos retrô e identificação de ROMs por hash |
 | [Steam](https://store.steampowered.com) | Biblioteca, conquistas e catálogo da tela Descobrir |
+| [Google Drive](https://developers.google.com/workspace/drive) | Backup dos saves, com a chave do próprio usuário |
 | [SteamGridDB](https://www.steamgriddb.com) | Capas e artes |
 | [IGDB](https://www.igdb.com) | Metadados de jogos |
 | Xbox DisplayCatalog | Metadados de jogos da Microsoft Store e Game Pass |

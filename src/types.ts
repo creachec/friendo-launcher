@@ -734,3 +734,66 @@ export interface CatalogDetails {
   score: number | null;
   screenshots: string[];
 }
+
+// ----------------------------------------------------------------------------
+// Save backups (src-tauri/src/save_commands.rs)
+// ----------------------------------------------------------------------------
+export interface SaveStats {
+  files: number;
+  bytes: number;
+  newest: number | null;
+}
+
+export interface SaveBackup {
+  id: string;
+  createdAt: number;
+  reason: "manual" | "auto" | "beforeRestore";
+  pc: string;
+  stats: SaveStats;
+  hash: string;
+}
+
+export interface CloudSave {
+  id: string;
+  createdAt: number;
+  newest: number | null;
+  pc: string;
+  size: number;
+  hash: string;
+}
+
+export interface SavesState {
+  folders: Array<{ path: string; stats: SaveStats | null; error: string | null }>;
+  auto: boolean;
+  backups: SaveBackup[];
+  driveConnected: boolean;
+}
+
+export interface SaveSuggestion {
+  path: string;
+  stats: SaveStats;
+}
+
+export type CloudResult = { state: "off" } | { state: "sent" } | { state: "failed"; error: string };
+
+export type RestoreResult =
+  | { state: "done" }
+  | { state: "same" }
+  /** This PC's saves were written after the backup: the user decides. */
+  | { state: "newer"; current: number | null; backup: number | null }
+  /** No folder picked on this PC yet; these are where the backup says they go. */
+  | { state: "needsFolder"; folders: string[] };
+
+export interface DriveStatus {
+  hasClient: boolean;
+  connected: boolean;
+  account: string | null;
+}
+
+/** `save-backup` event, after a game closes. */
+export interface SaveBackupEvent {
+  title: string;
+  changed: boolean;
+  error: string | null;
+  cloud: CloudResult;
+}

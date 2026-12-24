@@ -54,10 +54,42 @@ struct ActiveSessionState {
     xbox_pfn: Option<String>,
 }
 
+#[derive(Default)]
+struct OpReservation {
+    /// Games currently undergoing save backup or restore.
+    saving: HashSet<String>,
+    /// Games currently in the middle of launching (before `active` is populated).
+    launching: HashSet<String>,
+}
+
+/// Releases a save-operation reservation when dropped.
+pub(crate) struct SaveOpGuard<'a> {
+    ops: &'a Mutex<OpReservation>,
+    game_id: String,
+}
+
+impl Drop for SaveOpGuard<'_> {
+    fn drop(&mut self) {
+        self.ops.lock().unwrap_or_else(std::sync::PoisonError::into_inner).saving.remove(&self.game_id);
+    }
+}
+
+struct LaunchOpGuard<'a> {
+    ops: &'a Mutex<OpReservation>,
+    game_id: String,
+}
+
+impl Drop for LaunchOpGuard<'_> {
+    fn drop(&mut self) {
+        self.ops.lock().unwrap_or_else(std::sync::PoisonError::into_inner).launching.remove(&self.game_id);
+    }
+}
+
 /// Manages the active launched game lifecycle, Standby Mode RAM trimming, live playtime &
 /// trophy/screenshot tracking, Modo Gamer activation/restoration, and Session Recap generation.
 pub struct SessionManager {
     active: Arc<Mutex<Option<ActiveSessionState>>>,
+    ops: Mutex<OpReservation>,
     pub modo_gamer: Arc<ModoGamerManager>,
 }
 
@@ -71,6 +103,7 @@ impl SessionManager {
     pub fn new() -> Self {
         Self {
             active: Arc::new(Mutex::new(None)),
+            ops: Mutex::new(OpReservation::default()),
             modo_gamer: Arc::new(ModoGamerManager::new()),
         }
     }
@@ -147,7 +180,7 @@ impl SessionManager {
         args_for_this_run: Option<String>,
         netplay: bool,
     ) -> Result<ActiveGameSession> {
-        {
+        let _launch_guard = {
             let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(existing) = guard.as_ref() {
                 return Err(anyhow!(
@@ -155,7 +188,18 @@ impl SessionManager {
                     existing.game.title
                 ));
             }
-        }
+            let mut ops = self.ops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ops.saving.contains(&game.id) {
+                return Err(anyhow!(
+                    "Os saves de {} estão sendo guardados ou restaurados agora. Espere terminar.",
+                    game.title
+                ));
+            }
+            if !ops.launching.insert(game.id.clone()) {
+                return Err(anyhow!("{} já está abrindo.", game.title));
+            }
+            LaunchOpGuard { ops: &self.ops, game_id: game.id.clone() }
+        };
 
         // The cache can hold emulators that were uninstalled since the last scan (or broken
         // EmuDeck shortcuts to powershell.exe): detect again when any entry is not usable.
@@ -317,6 +361,71 @@ impl SessionManager {
         let (game, pid, pfn) = target;
         close_game_processes(&game, pid, pfn.as_deref(), close_grace_for(&game.provider));
         self.force_end_session_with_app(app_handle, db)
+    }
+}
+
+/// Resolves the emulator executable filename for an emulated ROM record.
+fn emulator_exe_name(game: &GameRecord, emulators: &[EmulatorProfile]) -> Option<String> {
+    if game.provider != GameProviderId::Emulator {
+        return None;
+    }
+    let emu = game
+        .emulator_id
+        .as_deref()
+        .and_then(|id| emulators.iter().find(|e| e.id == id && providers::emulators::is_usable_emulator(e)))
+        .or_else(|| providers::emulators::pick_best_emulator(&game.platform_id, emulators).filter(|e| providers::emulators::is_usable_emulator(e)))?;
+    Path::new(&emu.executable_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_lowercase())
+}
+
+fn is_emulator_process_running(sys: &System, emu_exe_lower: &str) -> bool {
+    sys.processes().values().any(|p| {
+        let name = p.name().to_string_lossy().to_lowercase();
+        name == emu_exe_lower
+            || p.exe()
+                .and_then(|e| e.file_name())
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case(emu_exe_lower))
+    })
+}
+
+impl SessionManager {
+    /// Reserves `game` for a save backup or restore, preventing concurrent game launch and
+    /// verifying that neither an active session nor an external game/emulator process is running.
+    pub(crate) fn begin_save_op<'a>(&'a self, game: &GameRecord, db: &Database, verb: &str) -> Result<SaveOpGuard<'a>> {
+        let active_info = {
+            let active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut ops = self.ops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ops.launching.contains(&game.id) {
+                return Err(anyhow!("Feche o jogo antes de {verb} os saves."));
+            }
+            let same_active = active.as_ref().filter(|st| st.game.id == game.id);
+            if same_active.is_some() {
+                return Err(anyhow!("Feche o jogo antes de {verb} os saves."));
+            }
+            ops.saving.insert(game.id.clone());
+            active.as_ref().map(|st| (st.spawned_pid, st.xbox_pfn.clone()))
+        };
+        let guard = SaveOpGuard { ops: &self.ops, game_id: game.id.clone() };
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let (pid, pfn) = active_info.unwrap_or((None, None));
+        let running = if game.provider == GameProviderId::Emulator {
+            let emulators = db.get_kv::<Vec<EmulatorProfile>>("detected_emulators").ok().flatten().unwrap_or_default();
+            emulator_exe_name(game, &emulators).is_some_and(|exe| is_emulator_process_running(&sys, &exe))
+        } else {
+            is_game_running_now(&sys, game, pid, pfn.as_deref())
+        };
+        if running {
+            return Err(anyhow!("Feche o jogo antes de {verb} os saves."));
+        }
+        Ok(guard)
     }
 }
 
@@ -899,6 +1008,7 @@ fn finalize_taken_session(
         crate::restore_main_window(app);
         let _ = app.emit("standby-changed", Option::<ActiveGameSession>::None);
         let _ = app.emit("session-recap", &recap);
+        crate::save_commands::after_session(app, &updated_game);
     }
 
     recap
@@ -1219,5 +1329,55 @@ mod tests {
         assert!(!should_pull_game_front(33, 555, 22, own), "the user went to another app");
         assert!(!should_pull_game_front(22, 777, 22, own), "already in front");
         assert!(!should_pull_game_front(11, own, 0, own), "no game window yet");
+    }
+
+    #[tokio::test]
+    async fn save_op_blocks_concurrent_game_launch_and_detects_emulator_exe() {
+        let tmp = std::env::temp_dir().join(format!("friendo-save-lock-{}", uuid::Uuid::new_v4()));
+        let db = Arc::new(Database::open(&tmp).unwrap());
+        let vault = Arc::new(SecretVault::new(tmp.clone()));
+        let mgr = SessionManager::new();
+        let game = GameRecord {
+            id: "manual:save-lock-test".into(),
+            provider: GameProviderId::Manual,
+            platform_id: "pc".into(),
+            title: "Save Lock Test".into(),
+            executable_path: Some(tmp.join("nonexistent-save-lock-game.exe").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let guard = mgr.begin_save_op(&game, &db, "restaurar").unwrap();
+        let err = mgr
+            .launch_game(None, db.clone(), vault.clone(), game.clone(), ShellSettings::default(), None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("guardados ou restaurados"), "{err}");
+        drop(guard);
+
+        // Emulator resolution picks the emulator executable name rather than the ROM filename.
+        let emu_exe = tmp.join("pcsx2-qt.exe");
+        std::fs::write(&emu_exe, b"MZ").unwrap();
+        let emus = vec![EmulatorProfile {
+            id: "pcsx2".into(),
+            name: "PCSX2".into(),
+            executable_path: emu_exe.to_string_lossy().into_owned(),
+            installed: true,
+            platforms: vec!["ps2".into()],
+            args_template: String::new(),
+            save_dir: None,
+            state_dir: None,
+            cores: vec![],
+        }];
+        let rom = GameRecord {
+            id: "emu:ps2:nave".into(),
+            provider: GameProviderId::Emulator,
+            platform_id: "ps2".into(),
+            emulator_id: Some("pcsx2".into()),
+            executable_path: Some(r"D:\ROMs\Nave.iso".into()),
+            ..Default::default()
+        };
+        assert_eq!(emulator_exe_name(&rom, &emus).as_deref(), Some("pcsx2-qt.exe"));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

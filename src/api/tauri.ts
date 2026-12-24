@@ -22,6 +22,12 @@ import type {
   ExtractionOptions,
   ExtractMethod,
   TorrentFileChoice,
+  CloudResult,
+  CloudSave,
+  DriveStatus,
+  RestoreResult,
+  SavesState,
+  SaveSuggestion,
   EmulatorProfile,
   FriendEntry,
   GameAchievementsSummary,
@@ -462,6 +468,13 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "run_download_installer",
   "open_download_folder",
   "torrent_file_choice",
+  "saves_state",
+  "set_save_folders",
+  "backup_saves",
+  "cloud_saves",
+  "restore_saves",
+  "connect_drive",
+  "disconnect_drive",
   "choose_torrent_files",
   "catalog_shelves",
   "catalog_search",
@@ -1831,6 +1844,48 @@ export function torrentFileChoice(downloadId: string): Promise<TorrentFileChoice
 
 export function chooseTorrentFiles(downloadId: string, picked: number[]): Promise<void> {
   return safeInvoke("choose_torrent_files", { downloadId, picked }, () => undefined);
+}
+
+const driveOff = (): DriveStatus => ({ hasClient: false, connected: false, account: null });
+
+export function savesState(gameId: string): Promise<SavesState> {
+  return safeInvoke("saves_state", { gameId }, () => ({ folders: [], auto: false, backups: [], driveConnected: false }));
+}
+
+export function saveSuggestions(gameId: string): Promise<SaveSuggestion[]> {
+  return safeInvoke("save_suggestions", { gameId }, () => []);
+}
+
+export function setSaveFolders(gameId: string, folders: string[], auto: boolean): Promise<void> {
+  return safeInvoke("set_save_folders", { gameId, folders, auto }, () => undefined);
+}
+
+export function backupSaves(gameId: string): Promise<{ changed: boolean; cloud: CloudResult }> {
+  return safeInvoke("backup_saves", { gameId }, () => ({ changed: false, cloud: { state: "off" as const } }));
+}
+
+export function cloudSaves(gameId: string): Promise<CloudSave[]> {
+  return safeInvoke("cloud_saves", { gameId }, () => []);
+}
+
+export function restoreSaves(gameId: string, backupId: string, cloud: boolean, overwriteNewer: boolean): Promise<RestoreResult> {
+  return safeInvoke("restore_saves", { gameId, backupId, cloud, overwriteNewer }, () => ({ state: "same" as const }));
+}
+
+export function driveStatus(): Promise<DriveStatus> {
+  return safeInvoke("drive_status", undefined, driveOff);
+}
+
+export function connectDrive(): Promise<DriveStatus> {
+  return safeInvoke("connect_drive", undefined, driveOff);
+}
+
+export function cancelDrive(): Promise<void> {
+  return safeInvoke("cancel_drive", undefined, () => undefined);
+}
+
+export function disconnectDrive(): Promise<DriveStatus> {
+  return safeInvoke("disconnect_drive", undefined, driveOff);
 }
 
 export function catalogShelves(): Promise<CatalogShelf[]> {
