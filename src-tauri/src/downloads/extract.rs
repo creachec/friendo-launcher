@@ -68,7 +68,8 @@ fn quiet(program: &Path) -> Command {
 
 /// Runs the installed 7-Zip into a new folder beside the archive.
 pub fn seven_zip(program: &Path, archive: &Path, password: Option<&str>, percent: &Percent) -> Result<PathBuf> {
-    let output = files::free_folder(archive.parent().ok_or_else(|| anyhow!("pasta inválida"))?, &files::archive_stem(archive));
+    let parent = archive.parent().ok_or_else(|| anyhow!("pasta inválida"))?;
+    let output = files::staging_folder(parent);
     let mut switch = std::ffi::OsString::from("-o");
     switch.push(&output);
     let mut child = quiet(program)
@@ -122,8 +123,7 @@ pub fn seven_zip(program: &Path, archive: &Path, password: Option<&str>, percent
         });
     }
     remove_links(&output);
-    files::mark_from_internet(&output);
-    Ok(output)
+    files::finish_extraction(&output, parent, &files::archive_stem(archive))
 }
 
 fn friendly(e: &anyhow::Error) -> String {

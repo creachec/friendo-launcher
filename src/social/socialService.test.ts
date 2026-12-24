@@ -224,7 +224,7 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
     await Promise.resolve();
     finishB(makeJoin("ch2", "Sala 2", "tok2"));
     await p2;
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("on"));
     // Stale response from Sala 1 arrives after Sala 2 is already live.
     finishA(makeJoin("ch1", "Sala 1", "tok1"));
     await p1;
@@ -247,9 +247,9 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
     });
 
     await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("on"));
     await joinRoom({ id: "ch2", name: "Sala 2", guildId: "g1" });
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(rooms.some((r) => r.token === "tok_ch2" && r.mic && !r.disconnected)).toBe(true));
 
     const open = rooms.filter((r) => r.mic && !r.disconnected);
     expect(open).toHaveLength(1);
@@ -294,14 +294,14 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
     });
 
     await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("on"));
 
     holdDisconnect = (tok) => (tok === "tok_ch1" ? new Promise<void>((r) => { releaseDisc = r; }) : Promise.resolve());
     const leaving = leaveRoom();
     await Promise.resolve();
     const joiningB = joinRoom({ id: "ch2", name: "Sala 2", guildId: "g1" });
     await joiningB;
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(rooms.some((r) => r.token === "tok_ch2" && r.mic && !r.disconnected)).toBe(true));
 
     releaseDisc();
     await leaving;
@@ -330,13 +330,11 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
     });
 
     await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
-    await new Promise((r) => setTimeout(r, 15));
-    expect(voiceAudio.value).toBe("unavailable");
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("unavailable"));
 
     // Clicking the same room again retries instead of being deduplicated.
     await joinRoom({ id: "ch1", name: "Sala 1", guildId: "g1" });
-    await new Promise((r) => setTimeout(r, 15));
-    expect(voiceAudio.value).toBe("on");
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("on"));
     expect(rooms.filter((r) => r.mic && !r.disconnected)).toHaveLength(1);
   });
 
@@ -353,14 +351,12 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
     const oldLeave = leaveRoom();
     await Promise.resolve();
     await joinRoom({ id: "chB", name: "Sala B", guildId: "g1" });
-    await new Promise((r) => setTimeout(r, 15));
-    expect(voiceAudio.value).toBe("on");
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("on"));
 
     // HUD disconnects Sala B while oldLeave's IPC is still pending.
     await emit("social-voice-state", { connected: false, muted: false, deafened: false, participants: [] });
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("off"));
     expect(currentRoom.value).toBeNull();
-    expect(voiceAudio.value).toBe("off");
     expect(rooms.every((r) => r.disconnected && !r.mic)).toBe(true);
 
     finishOldLeave({ connected: false, muted: false, deafened: false, participants: [] });

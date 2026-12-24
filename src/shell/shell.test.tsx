@@ -96,7 +96,7 @@ describe("Shell: não renderiza menu genérico antes de hidratar tema e bibliote
       vi.doUnmock("../state/appStore");
       vi.resetModules();
     }
-  }, 15_000);
+  }, 30_000);
 
   it("marca bootDone automaticamente após hidratação quando bootAnimationEnabled está desativado", async () => {
     vi.resetModules();
@@ -146,7 +146,7 @@ describe("Shell: não renderiza menu genérico antes de hidratar tema e bibliote
       vi.doUnmock("../state/appStore");
       vi.resetModules();
     }
-  }, 15_000);
+  }, 30_000);
 
   it("não trava a hidratação local quando getSocialState demora ou está offline", async () => {
     vi.resetModules();

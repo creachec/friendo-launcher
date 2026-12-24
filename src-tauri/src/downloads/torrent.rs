@@ -19,6 +19,22 @@ use tokio_util::sync::CancellationToken;
 const FIND_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_TORRENT_FILE: usize = 20 << 20;
 
+/// P2P blocklist covering non-public IPv4 and IPv6 ranges so peers on this PC or LAN are refused.
+const PRIVATE_PEER_BLOCKLIST: &str = "\
+private-0:0.0.0.0-0.255.255.255\n\
+private-10:10.0.0.0-10.255.255.255\n\
+private-cgnat:100.64.0.0-100.127.255.255\n\
+private-loopback:127.0.0.0-127.255.255.255\n\
+private-linklocal:169.254.0.0-169.254.255.255\n\
+private-172:172.16.0.0-172.31.255.255\n\
+private-192:192.168.0.0-192.168.255.255\n\
+private-multicast:224.0.0.0-255.255.255.255\n\
+private-v6-unspec:::-::\n\
+private-v6-loopback:::1-::1\n\
+private-v6-ula:fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n\
+private-v6-ll:fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n\
+private-v6-mc:ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n";
+
 pub struct Live {
     pub checking: bool,
     pub done: u64,
@@ -61,11 +77,17 @@ pub struct Engine {
     /// Where the engine keeps what each torrent already has, to continue without rereading it all.
     folder: PathBuf,
     session: OnceCell<Arc<Session>>,
+    /// Tests run a local seeder and tracker on 127.0.0.1.
+    allow_local: bool,
 }
 
 impl Engine {
     pub fn new(folder: PathBuf) -> Self {
-        Self { limit: AtomicU32::new(0), folder, session: OnceCell::new() }
+        Self::new_with_local(folder, false)
+    }
+
+    pub fn new_with_local(folder: PathBuf, allow_local: bool) -> Self {
+        Self { limit: AtomicU32::new(0), folder, session: OnceCell::new(), allow_local }
     }
 
     /// `known` are the hashes of the downloads in the list; anything else the engine
@@ -76,11 +98,20 @@ impl Engine {
                 // reqwest 0.13, inside the engine, asks for the process-wide provider.
                 let _ = rustls::crypto::ring::default_provider().install_default();
                 std::fs::create_dir_all(&self.folder)?;
+                let blocklist_url = if self.allow_local {
+                    None
+                } else {
+                    let bl_path = self.folder.join("private-ranges.p2p");
+                    std::fs::write(&bl_path, PRIVATE_PEER_BLOCKLIST)?;
+                    let url = reqwest::Url::from_file_path(&bl_path).map_err(|()| anyhow!("caminho inválido para lista de bloqueio"))?;
+                    Some(url.to_string())
+                };
                 let options = SessionOptions {
                     dht: Some(librqbit::DhtSessionConfig { persistence: None, ..Default::default() }),
                     fastresume: true,
                     persistence: Some(SessionPersistenceConfig::Json { folder: Some(self.folder.clone()) }),
                     disable_local_service_discovery: true,
+                    blocklist_url,
                     ..Default::default()
                 };
                 let session = Session::new_with_opts(self.folder.clone(), options).await.context("o motor de torrent não iniciou")?;
@@ -174,9 +205,12 @@ impl Engine {
 
     async fn open(&self, session: &Arc<Session>, net: &Net, uri: &str, folder: &Path, host: &dyn Host) -> Result<Arc<ManagedTorrent>> {
         let source = if link::is_magnet(uri) {
-            AddTorrent::from_url(uri.to_string())
+            let clean = if self.allow_local { uri.to_string() } else { sanitize_magnet(uri).await? };
+            AddTorrent::from_url(clean)
         } else {
-            AddTorrent::from_bytes(net.get_limited(net.file_url(uri)?, MAX_TORRENT_FILE).await?)
+            let raw = net.get_limited(net.file_url(uri)?, MAX_TORRENT_FILE).await?;
+            let clean = if self.allow_local { raw } else { sanitize_torrent_bytes(&raw).await? };
+            AddTorrent::from_bytes(clean)
         };
         // Only the list of files first: nothing touches the disk before it is checked.
         let list = AddTorrentOptions { list_only: true, ..Default::default() };
@@ -211,16 +245,31 @@ impl Engine {
         if free.is_some_and(|free| free < total.saturating_sub(used)) {
             bail!(Fatal("Não há espaço no disco para este download.".into()));
         }
+        let seen_peers = if self.allow_local {
+            found.seen_peers
+        } else {
+            found.seen_peers.into_iter().filter(|p| !link::is_private_ip(p.ip())).collect()
+        };
+        let torrent_bytes = if self.allow_local {
+            found.torrent_bytes.to_vec()
+        } else {
+            sanitize_torrent_bytes(&found.torrent_bytes).await?
+        };
         let options = AddTorrentOptions {
             output_folder: Some(folder.to_string_lossy().into_owned()),
             // The folder is this download's own; what is there is what it already has.
             overwrite: true,
             only_files: only,
-            initial_peers: Some(found.seen_peers),
+            initial_peers: Some(seen_peers),
             ..Default::default()
         };
-        match session.add_torrent(AddTorrent::from_bytes(found.torrent_bytes), Some(options)).await? {
-            AddTorrentResponse::Added(_, t) | AddTorrentResponse::AlreadyManaged(_, t) => Ok(t),
+        match session.add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(options)).await? {
+            AddTorrentResponse::Added(_, t) => Ok(t),
+            AddTorrentResponse::AlreadyManaged(_, t) if t.output_folder() == folder => Ok(t),
+            AddTorrentResponse::AlreadyManaged(_, t) => {
+                session.delete(t.id().into(), false).await?;
+                bail!("o torrent estava em outra pasta, tente de novo")
+            }
             AddTorrentResponse::ListOnly(_) => bail!("o torrent não foi aberto"),
         }
     }
@@ -241,6 +290,168 @@ impl Engine {
             let _ = session.delete(id, false).await;
         }
     }
+}
+
+/// Keeps only public http/https/udp trackers whose host is public and resolves only to public IPs.
+async fn tracker_is_public(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else { return false };
+    if !matches!(url.scheme(), "http" | "https" | "udp") || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    let clean = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(ip) = clean.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>() {
+        return !link::is_private_ip(ip);
+    }
+    if !clean.contains('.') || clean.ends_with(".localhost") || clean.ends_with(".local") || clean.ends_with(".internal") {
+        return false;
+    }
+    let port = url.port_or_known_default().unwrap_or(80);
+    let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((clean.as_str(), port))).await else {
+        return false;
+    };
+    let mut any = false;
+    for addr in addrs {
+        if link::is_private_ip(addr.ip()) {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+async fn sanitize_magnet(raw: &str) -> Result<String> {
+    let mut url = reqwest::Url::parse(raw.trim()).map_err(|_| anyhow!("link magnet inválido"))?;
+    let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    let mut kept: Vec<(String, String)> = Vec::with_capacity(pairs.len());
+    for (k, v) in pairs {
+        if k == "tr" || k == "ws" || k == "as" {
+            if tracker_is_public(&v).await {
+                kept.push((k, v));
+            }
+        } else {
+            kept.push((k, v));
+        }
+    }
+    url.query_pairs_mut().clear().extend_pairs(kept);
+    Ok(url.to_string())
+}
+
+fn bencode_bytes(data: &[u8], pos: usize) -> Option<(&[u8], usize)> {
+    let colon = data.get(pos..)?.iter().position(|b| *b == b':')? + pos;
+    let len: usize = std::str::from_utf8(data.get(pos..colon)?).ok()?.parse().ok()?;
+    let start = colon + 1;
+    let end = start.checked_add(len)?;
+    Some((data.get(start..end)?, end))
+}
+
+fn bencode_value_end(data: &[u8], pos: usize, depth: usize) -> Option<usize> {
+    if depth > 64 {
+        return None;
+    }
+    match *data.get(pos)? {
+        b'i' => {
+            let rel = data.get(pos + 1..)?.iter().position(|b| *b == b'e')?;
+            Some(pos + 1 + rel + 1)
+        }
+        b'l' => {
+            let mut cur = pos + 1;
+            while *data.get(cur)? != b'e' {
+                cur = bencode_value_end(data, cur, depth + 1)?;
+            }
+            Some(cur + 1)
+        }
+        b'd' => {
+            let mut cur = pos + 1;
+            while *data.get(cur)? != b'e' {
+                let (_, next) = bencode_bytes(data, cur)?;
+                cur = bencode_value_end(data, next, depth + 1)?;
+            }
+            Some(cur + 1)
+        }
+        b'0'..=b'9' => bencode_bytes(data, pos).map(|(_, end)| end),
+        _ => None,
+    }
+}
+
+fn collect_bencode_strings(data: &[u8], pos: usize, out: &mut Vec<String>, depth: usize) -> Option<usize> {
+    if depth > 8 {
+        return None;
+    }
+    match *data.get(pos)? {
+        b'l' => {
+            let mut cur = pos + 1;
+            while *data.get(cur)? != b'e' {
+                cur = collect_bencode_strings(data, cur, out, depth + 1)?;
+            }
+            Some(cur + 1)
+        }
+        b'0'..=b'9' => {
+            let (bytes, end) = bencode_bytes(data, pos)?;
+            if let Ok(s) = std::str::from_utf8(bytes) {
+                out.push(s.to_string());
+            }
+            Some(end)
+        }
+        _ => bencode_value_end(data, pos, depth + 1),
+    }
+}
+
+fn write_bencode_str(out: &mut Vec<u8>, s: &[u8]) {
+    out.extend_from_slice(s.len().to_string().as_bytes());
+    out.push(b':');
+    out.extend_from_slice(s);
+}
+
+/// Strips private/local trackers and web-seeds from a `.torrent` file while copying the raw
+/// `info` dictionary byte-for-byte so the info hash never changes.
+async fn sanitize_torrent_bytes(data: &[u8]) -> Result<Vec<u8>> {
+    if data.first() != Some(&b'd') {
+        bail!("arquivo .torrent inválido");
+    }
+    let mut cur = 1usize;
+    let mut trackers: Vec<String> = Vec::new();
+    let mut preserved: Vec<(&[u8], &[u8])> = Vec::new();
+    while cur < data.len() && data[cur] != b'e' {
+        let (key, val_start) = bencode_bytes(data, cur).ok_or_else(|| anyhow!("arquivo .torrent inválido"))?;
+        let val_end = bencode_value_end(data, val_start, 0).ok_or_else(|| anyhow!("arquivo .torrent inválido"))?;
+        match key {
+            b"announce" | b"announce-list" => {
+                let _ = collect_bencode_strings(data, val_start, &mut trackers, 0);
+            }
+            // Drop web-seeds (BEP 19) so untrusted torrents cannot direct HTTP requests to LAN.
+            b"url-list" => {}
+            _ => preserved.push((key, &data[val_start..val_end])),
+        }
+        cur = val_end;
+    }
+    let mut public: Vec<String> = Vec::new();
+    for t in trackers {
+        if !public.contains(&t) && tracker_is_public(&t).await {
+            public.push(t);
+        }
+    }
+    let mut entries: Vec<(Vec<u8>, Vec<u8>)> = preserved.into_iter().map(|(k, v)| (k.to_vec(), v.to_vec())).collect();
+    if let Some(first) = public.first() {
+        let mut encoded = Vec::new();
+        write_bencode_str(&mut encoded, first.as_bytes());
+        entries.push((b"announce".to_vec(), encoded));
+        let mut list = vec![b'l', b'l'];
+        for t in &public {
+            write_bencode_str(&mut list, t.as_bytes());
+        }
+        list.extend_from_slice(b"ee");
+        entries.push((b"announce-list".to_vec(), list));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::with_capacity(data.len());
+    out.push(b'd');
+    for (k, v) in entries {
+        write_bencode_str(&mut out, &k);
+        out.extend_from_slice(&v);
+    }
+    out.push(b'e');
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -329,7 +540,7 @@ mod tests {
             }
         });
 
-        let engine = Engine::new(dir.join("motor"));
+        let engine = Engine::new_with_local(dir.join("motor"), true);
         let out = dir.join("saida");
         let (net, uri, stop) = (Net::for_tests(), format!("{base}/nave.torrent"), CancellationToken::new());
         let host = Watcher::default();
@@ -354,6 +565,66 @@ mod tests {
         assert_eq!(std::fs::read(out.join("dados/mapa.bin")).unwrap(), body);
         engine.session.get().unwrap().stop().await;
         seeder.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn production_engine_blocks_private_peers_and_strips_private_trackers() {
+        let dir = std::env::temp_dir().join(format!("friendo-bt-sec-{}", uuid::Uuid::new_v4()));
+        // 1. Magnet tracker & web-seed sanitization
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let dirty_magnet = format!(
+            "magnet:?xt=urn:btih:{hash}&dn=Demo\
+             &tr=http%3A%2F%2F127.0.0.1%3A8080%2Fannounce\
+             &tr=http%3A%2F%2F192.168.1.1%2Fannounce\
+             &tr=udp%3A%2F%2F%5B%3A%3A1%5D%3A6969%2Fannounce\
+             &tr=udp%3A%2F%2F1.1.1.1%3A6969%2Fannounce\
+             &ws=http%3A%2F%2F10.0.0.1%2Ffile.bin"
+        );
+        let clean_magnet = sanitize_magnet(&dirty_magnet).await.unwrap();
+        assert!(clean_magnet.contains("1.1.1.1"), "{clean_magnet}");
+        assert!(!clean_magnet.contains("127.0.0.1") && !clean_magnet.contains("192.168.1.1") && !clean_magnet.contains("10.0.0.1"), "{clean_magnet}");
+
+        // 2. .torrent sanitization keeps exact info_hash while stripping private announce/url-list
+        let origin = dir.join("origem");
+        std::fs::create_dir_all(&origin).unwrap();
+        std::fs::write(origin.join("demo.bin"), b"hello torrent").unwrap();
+        let created = create_torrent(
+            &origin,
+            CreateTorrentOptions {
+                name: Some("Demo"),
+                trackers: vec!["http://127.0.0.1:9999/announce".into(), "udp://1.1.1.1:6969/announce".into()],
+                ..Default::default()
+            },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
+        )
+        .await
+        .unwrap();
+        let raw_bytes = created.as_bytes().unwrap();
+        let orig_hash = created.info_hash();
+        let clean_bytes = sanitize_torrent_bytes(&raw_bytes).await.unwrap();
+        let text = String::from_utf8_lossy(&clean_bytes);
+        assert!(text.contains("1.1.1.1") && !text.contains("127.0.0.1"), "{text}");
+
+        // 3. Production Engine loads private-peer blocklist
+        let prod = Engine::new(dir.join("prod"));
+        let session = prod.session(&[]).await.unwrap();
+        for private_ip in ["127.0.0.1", "10.0.0.5", "172.16.1.1", "192.168.0.1", "100.64.0.1", "169.254.169.254", "::1", "fc00::1", "fe80::1"] {
+            assert!(session.blocklist.has(private_ip.parse().unwrap()), "must block {private_ip}");
+        }
+        for public_ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+            assert!(!session.blocklist.has(public_ip.parse().unwrap()), "must allow {public_ip}");
+        }
+        // Sanity check sanitized torrent parses in librqbit with identical info_hash
+        let resp = session
+            .add_torrent(AddTorrent::from_bytes(clean_bytes), Some(AddTorrentOptions { list_only: true, ..Default::default() }))
+            .await
+            .unwrap();
+        match resp {
+            AddTorrentResponse::ListOnly(info) => assert_eq!(info.info_hash, orig_hash),
+            _ => panic!("expected ListOnly"),
+        }
+        session.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
 }

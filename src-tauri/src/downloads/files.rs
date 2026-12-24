@@ -10,10 +10,14 @@ use walkdir::WalkDir;
 
 const MAX_NAME: usize = 120;
 const MAX_LISTED: usize = 200;
+const EXTRACT_TMP_PREFIX: &str = ".friendo-extract-";
 const PROGRAMS: &[&str] = &["exe", "msi"];
-/// Types Windows can run: they get the "came from the internet" mark, like a browser's download.
+/// Types Windows can run and containers/images whose extracted programs should inherit MotW.
 #[cfg(windows)]
-const RUNNABLE: &[&str] = &["exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "js", "lnk", "reg", "hta"];
+const RUNNABLE: &[&str] = &[
+    "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "js", "lnk", "reg", "hta",
+    "zip", "rar", "7z", "001", "iso", "img",
+];
 
 fn reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
@@ -164,7 +168,12 @@ pub fn list_files(folder: &Path, suggested: Option<&Path>) -> FoundFiles {
     let relative = |p: &Path| p.strip_prefix(folder).ok().map(|r| r.to_string_lossy().into_owned());
     found.suggested = suggested.and_then(relative);
     let walk = WalkDir::new(folder).max_depth(8).follow_links(false).sort_by_file_name();
-    for entry in walk.into_iter().flatten().filter(|e| e.file_type().is_file()) {
+    let entries = walk
+        .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with(EXTRACT_TMP_PREFIX))
+        .flatten()
+        .filter(|e| e.file_type().is_file());
+    for entry in entries {
         let ext = extension(entry.path());
         let mut size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         let list = if PROGRAMS.contains(&ext.as_str()) {
@@ -200,11 +209,33 @@ pub fn resolve_inside(folder: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Where an extraction works until it is complete. Also removes what a crash during a
+/// previous extraction left behind.
+pub fn staging_folder(parent: &Path) -> PathBuf {
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(EXTRACT_TMP_PREFIX) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    parent.join(format!("{EXTRACT_TMP_PREFIX}{}", uuid::Uuid::new_v4().simple()))
+}
+
+/// Gives a complete extraction its final name, beside the archive.
+pub fn finish_extraction(staging: &Path, parent: &Path, stem: &str) -> Result<PathBuf> {
+    mark_from_internet(staging);
+    let target = free_folder(parent, stem);
+    if let Err(e) = fs::rename(staging, &target) {
+        let _ = fs::remove_dir_all(staging);
+        bail!("não deu para concluir a extração: {e}");
+    }
+    Ok(target)
+}
+
 /// Extracts a `.zip` into a new folder beside it. Refuses names that leave the folder,
 /// links, and archives that write more than they declare or than the disk has.
 pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
     let parent = zip_path.parent().ok_or_else(|| anyhow!("pasta inválida"))?;
-    let target = free_folder(parent, &archive_stem(zip_path));
+    let stem = archive_stem(zip_path);
     let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?).context("o arquivo .zip está danificado")?;
 
     let mut total = 0u64;
@@ -224,12 +255,13 @@ pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u6
         bail!("não há espaço no disco para extrair");
     }
 
+    let staging = staging_folder(parent);
     let mut run = || -> Result<()> {
-        fs::create_dir_all(&target)?;
+        fs::create_dir_all(&staging)?;
         let mut done = 0u64;
         let mut buf = vec![0u8; 256 * 1024];
         for (i, (path, is_dir)) in names.iter().enumerate() {
-            let out = target.join(path);
+            let out = staging.join(path);
             if *is_dir {
                 fs::create_dir_all(&out)?;
                 continue;
@@ -261,14 +293,12 @@ pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u6
         }
         Ok(())
     };
-    let result = run();
-    if let Err(e) = result {
+    if let Err(e) = run() {
         // Created by this call, so nothing of the user's is in it.
-        let _ = fs::remove_dir_all(&target);
+        let _ = fs::remove_dir_all(&staging);
         return Err(e);
     }
-    mark_from_internet(&target);
-    Ok(target)
+    finish_extraction(&staging, parent, &stem)
 }
 
 /// Marks programs as downloaded, as browsers do, so Windows (SmartScreen, Explorer) warns
@@ -363,6 +393,13 @@ mod tests {
             assert!(extract_zip(&bad, None, &|_, _| {}).is_err(), "{name}");
             assert!(!dir.join("fora.txt").exists() && !dir.join("mau").exists());
         }
+        // Abandoned staging dirs are ignored by list_files and cleaned up on next extraction.
+        let orphan = dir.join(format!("{EXTRACT_TMP_PREFIX}leftover"));
+        fs::create_dir_all(&orphan).unwrap();
+        fs::write(orphan.join("Parcial.exe"), b"MZ").unwrap();
+        assert!(list_files(&dir, None).programs.iter().all(|f| !f.path.contains("Parcial.exe")));
+        let _ = extract_zip(&good, None, &|_, _| {}).unwrap();
+        assert!(!orphan.exists(), "next extraction cleans abandoned staging folders");
         fs::remove_dir_all(dir).unwrap();
     }
 }
