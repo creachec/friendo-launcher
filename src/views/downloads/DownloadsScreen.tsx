@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
-  Archive, Download, FolderOpen, Gamepad2, Globe, HardDrive, KeyRound, Layers, Library, Link, ListVideo, PackageOpen, Pause, Play, Plus,
+  Archive, Compass, Download, Gauge, ListChecks, FolderOpen, Gamepad2, Globe, HardDrive, KeyRound, Layers, Library, Link, ListVideo, PackageOpen, Pause, Play, Plus,
   RefreshCw, Search, Settings2, Trash2,
 } from "lucide-preact";
 import * as api from "../../api/tauri";
@@ -20,10 +20,12 @@ import { pushToast } from "../../ui/toast";
 import { openGameDetails, playGame } from "../games/gameActions";
 import { askConfirm } from "../system/ConfirmDialog";
 import { chooseDownload, mirrorIcon, mirrorLabel, openInBrowser, quietly, uploadedLabel } from "./downloadActions";
+import { Discover } from "./CatalogScreens";
 import "../../ui/downloads.css";
 
 const NAV = [
   { id: "queue", label: "Meus downloads", icon: Download },
+  { id: "discover", label: "Descobrir", icon: Compass },
   { id: "search", label: "Procurar", icon: Search },
   { id: "sources", label: "Fontes", icon: Layers },
   { id: "settings", label: "Pasta e fila", icon: Settings2 },
@@ -49,6 +51,7 @@ export function DownloadsScreen({ entry }: ScreenProps) {
       nav={NAV.map((n) => (n.id === "queue" && running ? { ...n, badge: running } : n))}
     >
       {section === "queue" && <Queue />}
+      {section === "discover" && <Discover />}
       {section === "search" && <SourceSearch />}
       {section === "sources" && <SourceList />}
       {section === "settings" && <FolderAndQueue />}
@@ -61,6 +64,9 @@ function openItemMenu(item: DownloadItem): void {
   const control = (action: "pause" | "resume" | "remove") => quietly(api.controlDownload(item.id, action));
   if (item.status === "queued" || item.status === "downloading") {
     items.push({ id: "pause", icon: Pause, label: "Pausar", onConfirm: () => control("pause") });
+  }
+  if (item.fileCount > 1 && item.status !== "completed" && item.status !== "extracting") {
+    items.push({ id: "pick", icon: ListChecks, label: "Escolher arquivos", onConfirm: () => pushScreen("torrent-files", { downloadId: item.id }) });
   }
   if (item.status === "failed" && item.pageUrl) {
     items.push({ id: "page", icon: Globe, label: "Abrir no navegador", onConfirm: () => openInBrowser(item.pageUrl!, item.title) });
@@ -102,7 +108,7 @@ function QueueRow({ item }: { item: DownloadItem }) {
       <span class="form-text">
         <span class="form-label">{item.title}</span>
         <span class="form-desc">{downloadDetail(item)}</span>
-        {item.status !== "completed" && item.status !== "failed" && (
+        {item.status !== "completed" && item.status !== "failed" && item.status !== "choosing" && (
           <span class="progress" role="progressbar" aria-label={item.title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
             <span style={{ width: `${pct ?? 0}%` }} />
           </span>
@@ -137,7 +143,7 @@ function Queue() {
   );
 }
 
-function OptionRows(p: { options: DownloadOption[]; gameId: string | null; autoFocus?: boolean }) {
+export function OptionRows(p: { options: DownloadOption[]; gameId: string | null; autoFocus?: boolean }) {
   return (
     <>
       {p.options.map((o, i) => {
@@ -280,11 +286,16 @@ function SourceList() {
   );
 }
 
+const LIMITS = [
+  { id: "0", label: "Sem limite" },
+  ...[1, 2, 5, 10, 25, 50].map((mb) => ({ id: String(mb * 1024), label: `${mb} MB/s` })),
+];
+
 function FolderAndQueue() {
   const d = downloads.value;
-  const save = async (folder: string, maxActive: number) => {
+  const save = async (folder: string, maxActive: number, limitKbps = d.limitKbps) => {
     try {
-      downloads.value = await api.saveDownloadSettings(folder, maxActive);
+      downloads.value = await api.saveDownloadSettings(folder, maxActive, limitKbps);
     } catch {
       // The reason is already on screen.
     }
@@ -311,6 +322,15 @@ function FolderAndQueue() {
         value={String(d.maxActive)}
         options={["1", "2", "3"].map((id) => ({ id, label: id }))}
         onChange={(v) => void save(d.folder, Number(v))}
+      />
+      <PickerRow
+        id="dl:limit"
+        icon={Gauge}
+        label="Limite de velocidade"
+        desc="Soma de todos os downloads. Bom para jogar online ou ver vídeo enquanto baixa."
+        value={String(d.limitKbps)}
+        options={LIMITS.some((l) => l.id === String(d.limitKbps)) ? LIMITS : [...LIMITS, { id: String(d.limitKbps), label: `${d.limitKbps} KB/s` }]}
+        onChange={(v) => void save(d.folder, d.maxActive, Number(v))}
       />
     </FormSection>
   );
@@ -392,15 +412,6 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
       confirmLabel: "Executar",
       onConfirm: () => api.runDownloadInstaller(id, path).catch(() => {}),
     });
-  const extract = async (path: string) => {
-    try {
-      await api.extractDownload(id, path);
-      setReloadTick((n) => n + 1);
-      pushToast({ kind: "success", title: "Arquivos extraídos", body: item.title });
-    } catch {
-      // The reason is already on screen.
-    }
-  };
 
   const ready = files && files !== "error" ? files : null;
   const programs = ready ? ready.programs.filter((f) => !f.installer) : [];
@@ -409,7 +420,7 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   programs.sort((a, b) => Number(b.path === ready?.suggested) - Number(a.path === ready?.suggested));
   return (
     <Page kicker={item.sourceName} title={item.title}>
-      {extracting && <p class="t-body" role="status">Extraindo os arquivos. Isto pode demorar em jogos grandes.</p>}
+      {extracting && <p class="t-body" role="status">Extraindo os arquivos{item.extractPercent ? `: ${item.extractPercent}%` : ""}. Isto pode demorar em jogos grandes.</p>}
       {!files && !extracting && <p class="t-body" role="status">Lendo a pasta…</p>}
       {files === "error" && <p class="t-body" role="alert">Não deu para ler a pasta deste download.</p>}
       {ready && !extracting && (
@@ -421,10 +432,20 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
               ))}
             </FormSection>
           )}
-          {ready.zips.length > 0 && (
-            <FormSection title="Arquivos .zip" desc="São extraídos numa pasta nova ao lado do arquivo.">
-              {ready.zips.map((f) => (
-                <ActionRow key={f.path} id={`dlf:z:${f.path}`} icon={Archive} label={f.path} value={formatBytes(f.size)} hint="Extrair" onConfirm={() => void extract(f.path)} />
+          {(ready.archives.length > 0 || ready.unfinished) && (
+            <FormSection title="Extrair" desc="Você escolhe entre 7-Zip e HatchZip. Os arquivos vão para uma pasta nova ao lado.">
+              {ready.unfinished && (
+                <ActionRow
+                  id="dlf:resume"
+                  icon={Archive}
+                  label={`Continuar ${ready.unfinished}`}
+                  desc="Esta extração parou no meio. O HatchZip continua de onde parou."
+                  hint="Continuar"
+                  onConfirm={() => quietly(api.extractDownload(id, ready.unfinished!, "hatchZip"))}
+                />
+              )}
+              {ready.archives.filter((f) => f.path !== ready.unfinished).map((f) => (
+                <ActionRow key={f.path} id={`dlf:z:${f.path}`} icon={Archive} label={f.path} value={formatBytes(f.size)} hint="Extrair" onConfirm={() => pushScreen("extract", { downloadId: id, path: f.path, size: f.size }, { overlay: true })} />
               ))}
             </FormSection>
           )}
@@ -435,7 +456,7 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
               ))}
             </FormSection>
           )}
-          <FormSection title="Pasta" desc={ready.otherArchives ? "Há arquivos .rar ou .7z: extraia com o seu programa e volte aqui para adicionar o jogo." : undefined}>
+          <FormSection title="Pasta">
             {item.password && <ActionRow id="dlf:pass" icon={KeyRound} label="Senha do arquivo" value={item.password} hint="Ver senha" onConfirm={() => pushToast({ kind: "info", title: "Senha informada pela fonte", body: item.password! })} />}
             <ActionRow id="dlf:folder" icon={FolderOpen} label="Abrir pasta" desc={item.folder ?? undefined} onConfirm={() => quietly(api.openDownloadFolder(id))} />
           </FormSection>

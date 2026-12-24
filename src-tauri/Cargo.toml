@@ -58,6 +58,8 @@ tokio-util = "0.7"
 # and TLS from the ring provider the rest of the app already uses.
 librqbit = { version = "=9.1.0", default-features = false }
 librqbit-core = { version = "=9.1.0", default-features = false, features = ["sha1-crypto-hash"] }
+# In-place extraction of downloads (MIT/Apache-2.0).
+hatchzip-core = "=0.1.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 
@@ -94,6 +96,11 @@ windows = { version = "0.58", features = [
     "Win32_System_Memory",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+# `rar` compiles UnRAR's own C++ source: free for extracting, not for creating RAR files.
+# It does not build with MinGW, and the launcher ships from MSVC only.
+[target.'cfg(target_env = "msvc")'.dependencies]
+hatchzip-core = { version = "=0.1.14", features = ["rar"] }
 
 [profile.dev]
 incremental = true

@@ -366,7 +366,7 @@ function Controle() {
 // ---------------------------------------------------------------------------
 // Bibliotecas
 // ---------------------------------------------------------------------------
-const ROOT_KIND_LABEL: Record<string, string> = { roms: "ROMs", music: "Música", photos: "Fotos", videos: "Vídeos", manual: "Manuais" };
+const ROOT_KIND_LABEL: Record<string, string> = { roms: "ROMs", games: "Jogos instalados", music: "Música", photos: "Fotos", videos: "Vídeos", manual: "Manuais" };
 
 function Bibliotecas() {
   const s = settings.value;
@@ -383,6 +383,8 @@ function Bibliotecas() {
     const next = [...roots, { id: `user:${Date.now()}`, path, kind, label, forcedPlatformId: null, recursive: true }];
     try {
       setRoots(await api.saveLibraryRoots(next));
+      // Installed games show up right away; music and ROMs keep waiting for a scan.
+      if (kind === "games") void scanLibraries({ queueIfBusy: true });
       pushToast({ kind: "success", title: "Pasta adicionada", body: path });
     } catch (e) {
       fail("Não foi possível salvar a pasta")(e);
@@ -479,13 +481,14 @@ function Bibliotecas() {
           <ActionRow
             key={r.id}
             id={`lib:root:${r.id}`}
-            icon={r.kind === "music" ? Music : r.kind === "roms" ? Gamepad2 : ImageIcon}
+            icon={r.kind === "music" ? Music : r.kind === "roms" || r.kind === "games" ? Gamepad2 : ImageIcon}
             label={r.label}
             desc={`${ROOT_KIND_LABEL[r.kind] ?? r.kind} · ${r.path}${r.id.startsWith("auto:") ? " · encontrada sozinha" : ""}`}
             hint="Detalhes"
             onConfirm={() => pushToast({ kind: "info", title: r.label, body: r.path })}
           />
         ))}
+        <ActionRow id="lib:add-games" icon={FolderPlus} label="Adicionar pasta de jogos instalados" desc="Cada pasta dentro dela é um jogo. C:\Games já é procurada sozinha." onConfirm={() => void addRoot("games")} />
         <ActionRow id="lib:add-roms" icon={FolderPlus} label="Adicionar pasta de ROMs" onConfirm={() => void addRoot("roms")} />
         <ActionRow id="lib:add-music" icon={FolderPlus} label="Adicionar pasta de música" onConfirm={() => void addRoot("music")} />
       </FormSection>

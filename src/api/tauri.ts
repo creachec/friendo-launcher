@@ -12,10 +12,16 @@ import type {
   ChirperMascot,
   DashNotification,
   DirectMessage,
+  CatalogDetails,
+  CatalogGame,
+  CatalogShelf,
   DownloadFiles,
   DownloadOption,
   DownloadSource,
   DownloadsSnapshot,
+  ExtractionOptions,
+  ExtractMethod,
+  TorrentFileChoice,
   EmulatorProfile,
   FriendEntry,
   GameAchievementsSummary,
@@ -455,6 +461,13 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "add_download_to_library",
   "run_download_installer",
   "open_download_folder",
+  "torrent_file_choice",
+  "choose_torrent_files",
+  "catalog_shelves",
+  "catalog_search",
+  "catalog_details",
+  "catalog_download_options",
+  "save_library_roots",
 ]);
 
 async function safeInvoke<T>(
@@ -1753,7 +1766,7 @@ export function countUnlockedRecords(records: AchievementRecord[]): number {
 // ============================================================================
 // Download sources and queue
 // ============================================================================
-const emptyDownloads = (): DownloadsSnapshot => ({ items: [], folder: "", maxActive: 1, freeBytes: null });
+const emptyDownloads = (): DownloadsSnapshot => ({ items: [], folder: "", maxActive: 1, limitKbps: 0, freeBytes: null });
 const onlyInApp = (): never => {
   throw new Error("Disponível só no aplicativo.");
 };
@@ -1787,25 +1800,53 @@ export function listDownloads(): Promise<DownloadsSnapshot> {
   return safeInvoke("list_downloads", undefined, emptyDownloads);
 }
 
-export function startDownload(option: DownloadOption, mirror: number, gameId: string | null): Promise<string> {
+export function startDownload(option: DownloadOption, mirror: number, gameId: string | null, askFiles = false): Promise<string> {
   const { sourceId, index, title } = option;
-  return safeInvoke("start_download", { sourceId, index, title, mirror, gameId }, onlyInApp);
+  return safeInvoke("start_download", { sourceId, index, title, mirror, gameId, askFiles }, onlyInApp);
 }
 
 export function controlDownload(downloadId: string, action: "pause" | "resume" | "remove"): Promise<void> {
   return safeInvoke("control_download", { downloadId, action }, () => undefined);
 }
 
-export function saveDownloadSettings(folder: string, maxActive: number): Promise<DownloadsSnapshot> {
-  return safeInvoke("save_download_settings", { folder, maxActive }, () => ({ ...emptyDownloads(), folder, maxActive }));
+export function saveDownloadSettings(folder: string, maxActive: number, limitKbps: number): Promise<DownloadsSnapshot> {
+  return safeInvoke("save_download_settings", { folder, maxActive, limitKbps }, () => ({ ...emptyDownloads(), folder, maxActive, limitKbps }));
 }
 
 export function downloadFiles(downloadId: string): Promise<DownloadFiles> {
-  return safeInvoke("download_files", { downloadId }, () => ({ suggested: null, programs: [], zips: [], otherArchives: 0 }));
+  return safeInvoke("download_files", { downloadId }, () => ({ suggested: null, programs: [], archives: [], unfinished: null }));
 }
 
-export function extractDownload(downloadId: string, path: string): Promise<void> {
-  return safeInvoke("extract_download", { downloadId, path }, () => undefined);
+export function extractDownload(downloadId: string, path: string, method: ExtractMethod): Promise<void> {
+  return safeInvoke("extract_download", { downloadId, path, method }, () => undefined);
+}
+
+export function extractionOptions(downloadId: string): Promise<ExtractionOptions> {
+  return safeInvoke("extraction_options", { downloadId }, () => ({ sevenZip: false, freeBytes: null }));
+}
+
+export function torrentFileChoice(downloadId: string): Promise<TorrentFileChoice> {
+  return safeInvoke("torrent_file_choice", { downloadId }, () => ({ files: [], picked: [] }));
+}
+
+export function chooseTorrentFiles(downloadId: string, picked: number[]): Promise<void> {
+  return safeInvoke("choose_torrent_files", { downloadId, picked }, () => undefined);
+}
+
+export function catalogShelves(): Promise<CatalogShelf[]> {
+  return safeInvoke("catalog_shelves", undefined, () => []);
+}
+
+export function catalogSearch(query: string): Promise<CatalogGame[]> {
+  return safeInvoke("catalog_search", { query }, () => []);
+}
+
+export function catalogDetails(appId: number): Promise<CatalogDetails | null> {
+  return safeInvoke("catalog_details", { appId }, () => null);
+}
+
+export function catalogDownloadOptions(appId: number, title: string): Promise<DownloadOption[]> {
+  return safeInvoke("catalog_download_options", { appId, title }, () => []);
 }
 
 export function addDownloadToLibrary(downloadId: string, path: string, title: string): Promise<GameRecord> {

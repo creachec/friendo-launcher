@@ -7,7 +7,7 @@ import { pushToast } from "../ui/toast";
 // Download sources and queue: what the Rust side last said, plus the texts.
 // ============================================================================
 
-export const downloads = signal<DownloadsSnapshot>({ items: [], folder: "", maxActive: 1, freeBytes: null });
+export const downloads = signal<DownloadsSnapshot>({ items: [], folder: "", maxActive: 1, limitKbps: 0, freeBytes: null });
 export const downloadSources = signal<DownloadSource[]>([]);
 
 function receive(next: DownloadsSnapshot): void {
@@ -18,6 +18,8 @@ function receive(next: DownloadsSnapshot): void {
     if (before.get(item.id) !== "downloading") continue;
     if (item.status === "completed") {
       pushToast({ id: `dl-${item.id}`, kind: "success", title: "Download concluído", body: `${item.title} · abra Downloads para adicionar à biblioteca.` });
+    } else if (item.status === "choosing") {
+      pushToast({ id: `dl-${item.id}`, kind: "info", title: "Escolha os arquivos", body: `${item.title} · em Downloads.` });
     } else if (item.status === "failed") {
       pushToast({ id: `dl-${item.id}`, kind: "error", title: `Download parou: ${item.title}`, body: item.error ?? undefined });
     }
@@ -58,6 +60,8 @@ export function formatBytes(bytes: number): string {
 
 export function downloadPercent(item: DownloadItem): number | null {
   if (item.status === "completed") return 100;
+  if (item.status === "extracting") return item.extractPercent;
+  if (item.status === "choosing") return null;
   if (!item.totalBytes) return null;
   // 100% is only for what ended.
   return Math.min(99, Math.floor((item.doneBytes / item.totalBytes) * 100));
@@ -81,6 +85,9 @@ export function downloadDetail(item: DownloadItem): string {
     case "queued":
       parts.push("Na fila", item.doneBytes ? size : null);
       break;
+    case "choosing":
+      parts.push(`Escolha entre ${item.fileCount} arquivos`);
+      break;
     case "downloading":
       if (item.checking && !item.speed) {
         parts.push(item.doneBytes ? "Conferindo o que já foi baixado" : "Procurando quem compartilha");
@@ -96,11 +103,12 @@ export function downloadDetail(item: DownloadItem): string {
       parts.push(item.error ?? "O download parou");
       break;
     case "extracting":
-      parts.push("Extraindo os arquivos");
+      parts.push(`Extraindo os arquivos${item.extractPercent ? ` · ${item.extractPercent}%` : ""}`);
       break;
     case "completed":
       parts.push(item.libraryGameId ? "Na biblioteca" : "Concluído", item.totalBytes ? formatBytes(item.totalBytes) : null);
   }
+  if (item.pickedCount < item.fileCount && item.status !== "choosing") parts.push(`${item.pickedCount} de ${item.fileCount} arquivos`);
   parts.push(item.sourceName);
   return parts.filter(Boolean).join(" · ");
 }

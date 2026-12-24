@@ -102,28 +102,65 @@ pub struct FoundFiles {
     /// The program that looks like the game, for "Adicionar à biblioteca".
     pub suggested: Option<String>,
     pub programs: Vec<FoundFile>,
-    /// `.zip` files the launcher can extract.
-    pub zips: Vec<FoundFile>,
-    /// `.rar` and `.7z` files, extracted by the user's own program.
-    pub other_archives: usize,
+    /// Archives to extract; a split one shows only its first volume.
+    pub archives: Vec<FoundFile>,
+    /// The archive a HatchZip run left halfway.
+    pub unfinished: Option<String>,
 }
 
 fn extension(path: &Path) -> String {
     path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
 }
 
-/// The first volume of a split `.rar`, or an archive in one file.
+/// Whether it is an archive to offer: a whole one, or the first volume of a split one.
 fn counts_as_archive(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     match extension(path).as_str() {
-        "7z" => true,
-        "001" => name.contains(".7z.") || name.contains(".rar."),
-        "rar" => match name.rsplit(".part").next().and_then(|t| t.strip_suffix(".rar")) {
-            Some(n) if name.contains(".part") && n.bytes().all(|b| b.is_ascii_digit()) => n.parse() == Ok(1),
+        "7z" | "zip" => true,
+        "001" => [".7z.001", ".zip.001"].iter().any(|e| name.ends_with(e)),
+        "rar" => match name.trim_end_matches(".rar").rsplit_once(".part") {
+            Some((_, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => n.parse() == Ok(1),
             _ => true,
         },
         _ => false,
     }
+}
+
+/// The archive's name without its extensions: "jogo.part1.rar" and "jogo.7z.001" are "jogo".
+pub fn archive_stem(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut stem = name.as_str();
+    for _ in 0..2 {
+        let Some((rest, ext)) = stem.rsplit_once('.') else { break };
+        let ext = ext.to_ascii_lowercase();
+        let part = ext.strip_prefix("part").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if rest.is_empty() || !(part || matches!(ext.as_str(), "zip" | "7z" | "rar" | "001")) {
+            break;
+        }
+        stem = rest;
+    }
+    stem.to_string()
+}
+
+/// Bytes of an archive with all its volumes ("x.part2.rar", "x.r00", "x.7z.002", "x.z01").
+fn archive_size(first: &Path) -> u64 {
+    let own = |p: &Path| p.metadata().map(|m| m.len()).unwrap_or(0);
+    let stem = format!("{}.", archive_stem(first)).to_lowercase();
+    let (Some(parent), Some(name)) = (first.parent(), first.file_name()) else { return own(first) };
+    let numbered = |rest: &str, before: &str, after: &str| {
+        rest.strip_prefix(before).and_then(|r| r.strip_suffix(after)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let kind = extension(first);
+    let volumes = std::fs::read_dir(parent).into_iter().flatten().flatten().filter(|e| e.file_name() != name).filter(|e| {
+        let other = e.file_name().to_string_lossy().to_lowercase();
+        other.strip_prefix(&stem).is_some_and(|rest| match kind.as_str() {
+            "rar" => numbered(rest, "part", ".rar") || numbered(rest, "r", ""),
+            "zip" => numbered(rest, "z", ""),
+            "001" => numbered(rest, "7z.", "") || numbered(rest, "zip.", ""),
+            _ => false,
+        })
+    });
+    own(first) + volumes.map(|e| own(&e.path())).sum::<u64>()
 }
 
 pub fn list_files(folder: &Path, suggested: Option<&Path>) -> FoundFiles {
@@ -138,24 +175,24 @@ pub fn list_files(folder: &Path, suggested: Option<&Path>) -> FoundFiles {
         .filter(|e| e.file_type().is_file());
     for entry in entries {
         let ext = extension(entry.path());
-        if counts_as_archive(entry.path()) {
-            found.other_archives += 1;
+        let is_program = PROGRAMS.contains(&ext.as_str());
+        let is_archive = !is_program && counts_as_archive(entry.path());
+        if !is_program && !is_archive {
             continue;
         }
-        let list = if PROGRAMS.contains(&ext.as_str()) {
-            &mut found.programs
-        } else if ext == "zip" {
-            &mut found.zips
-        } else {
-            continue;
-        };
+        let list = if is_program { &mut found.programs } else { &mut found.archives };
         if list.len() >= MAX_LISTED {
             continue;
         }
+        let size = if is_archive {
+            archive_size(entry.path())
+        } else {
+            entry.metadata().map(|m| m.len()).unwrap_or(0)
+        };
         let Some(path) = relative(entry.path()) else { continue };
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         let installer = ext == "msi" || ["setup", "install"].iter().any(|w| name.contains(w));
-        list.push(FoundFile { path, size: entry.metadata().map(|m| m.len()).unwrap_or(0), installer });
+        list.push(FoundFile { path, size, installer });
     }
     // The shallow ones first: the game is rarely the deepest program.
     found.programs.sort_by_key(|f| f.path.matches(['/', '\\']).count());
@@ -174,11 +211,33 @@ pub fn resolve_inside(folder: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Where an extraction works until it is complete. Also removes what a crash during a
+/// previous extraction left behind.
+pub fn staging_folder(parent: &Path) -> PathBuf {
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(EXTRACT_TMP_PREFIX) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    parent.join(format!("{EXTRACT_TMP_PREFIX}{}", uuid::Uuid::new_v4().simple()))
+}
+
+/// Gives a complete extraction its final name, beside the archive.
+pub fn finish_extraction(staging: &Path, parent: &Path, stem: &str) -> Result<PathBuf> {
+    mark_from_internet(staging);
+    let target = free_folder(parent, stem);
+    if let Err(e) = fs::rename(staging, &target) {
+        let _ = fs::remove_dir_all(staging);
+        bail!("não deu para concluir a extração: {e}");
+    }
+    Ok(target)
+}
+
 /// Extracts a `.zip` into a new folder beside it. Refuses names that leave the folder,
 /// links, and archives that write more than they declare or than the disk has.
 pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
     let parent = zip_path.parent().ok_or_else(|| anyhow!("pasta inválida"))?;
-    let stem = zip_path.file_stem().unwrap_or_default().to_string_lossy();
+    let stem = archive_stem(zip_path);
     let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?).context("o arquivo .zip está danificado")?;
 
     let mut total = 0u64;
@@ -198,16 +257,7 @@ pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u6
         bail!("não há espaço no disco para extrair");
     }
 
-    // Remove abandoned staging folders left by a crash during a previous extraction.
-    if let Ok(read) = fs::read_dir(parent) {
-        for entry in read.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(EXTRACT_TMP_PREFIX) {
-                let _ = fs::remove_dir_all(entry.path());
-            }
-        }
-    }
-
-    let staging = parent.join(format!("{EXTRACT_TMP_PREFIX}{}", uuid::Uuid::new_v4().simple()));
+    let staging = staging_folder(parent);
     let mut run = || -> Result<()> {
         fs::create_dir_all(&staging)?;
         let mut done = 0u64;
@@ -250,13 +300,7 @@ pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u6
         let _ = fs::remove_dir_all(&staging);
         return Err(e);
     }
-    mark_from_internet(&staging);
-    let target = free_folder(parent, &stem);
-    if let Err(e) = fs::rename(&staging, &target) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(anyhow!("não deu para concluir a extração: {e}"));
-    }
-    Ok(target)
+    finish_extraction(&staging, parent, &stem)
 }
 
 /// Marks programs as downloaded, as browsers do, so Windows (SmartScreen, Explorer) warns
@@ -311,7 +355,7 @@ mod tests {
     #[test]
     fn lists_the_game_and_never_resolves_outside_the_folder() {
         let dir = temp();
-        for f in ["Jogo.exe", "setup.exe", "Data/deep/tool.exe", "a.part1.rar", "a.part2.rar", "b.7z", "c.zip", "leia.txt"] {
+        for f in ["Jogo.exe", "setup.exe", "Data/deep/tool.exe", "a.part1.rar", "a.part2.rar", "b.7z", "d.7z.001", "d.7z.002", "c.zip", "leia.txt"] {
             let p = dir.join("dl").join(f);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, b"x").unwrap();
@@ -323,7 +367,10 @@ mod tests {
         assert_eq!(found.programs.len(), 3);
         assert!(found.programs.iter().any(|f| f.path == "setup.exe" && f.installer));
         assert!(found.programs[2].path.contains("tool.exe"), "deep programs last");
-        assert_eq!((found.zips.len(), found.other_archives), (1, 2));
+        let archives: Vec<_> = found.archives.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(archives, ["a.part1.rar", "b.7z", "c.zip", "d.7z.001"]);
+        assert_eq!(found.archives.iter().map(|f| f.size).collect::<Vec<_>>(), [2, 1, 1, 2], "a split one counts all its volumes");
+        assert_eq!(["a.part1.rar", "d.7z.001", "Jogo v1.2.zip", ".zip"].map(|f| archive_stem(Path::new(f))), ["a", "d", "Jogo v1.2", ".zip"]);
         assert!(resolve_inside(&root, "Jogo.exe").is_ok());
         assert!(resolve_inside(&root, "Data/deep/tool.exe").is_ok());
         for bad in ["../fora.exe", r"..\fora.exe", "nada.exe", "Data", "C:/Windows/notepad.exe", ""] {

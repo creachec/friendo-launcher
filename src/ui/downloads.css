@@ -6,3 +6,29 @@
 .dl-row[data-status="paused"] .progress > span, .dl-row[data-status="queued"] .progress > span { background: var(--text-dim); }
 .dl-row .form-value { min-width: 5rem; text-align: right; }
 .dl-note { max-width: 60rem; margin: 0; padding: 0 1rem; color: var(--text-dim); }
+
+/* Choosing how to extract: two cards side by side. */
+.ex-dialog { width: 72rem; }
+.ex-file { margin: 0; color: var(--text-dim); overflow-wrap: anywhere; }
+.ex-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; }
+.ex-card { display: flex; flex-direction: column; gap: 0.75rem; padding: 1.5rem; text-align: left; border-radius: calc(var(--r-panel) * 0.6); background: var(--surface); border: 1px solid var(--border); transition: transform var(--dur) var(--ease-spring), box-shadow var(--dur); }
+.ex-card[data-focused] { background: var(--surface-strong); border-color: var(--focus); box-shadow: 0 0 0 0.25rem color-mix(in srgb, var(--focus) 35%, transparent); transform: scale(1.01); }
+.ex-card[data-disabled] { opacity: 0.45; }
+.ex-kind { margin-top: 0.5rem; font-size: 1.125rem; font-weight: 700; color: var(--text-dim); }
+.ex-point { display: flex; gap: 0.75rem; font-size: 1.25rem; line-height: 1.4; }
+.ex-point svg { flex: none; width: 1.5rem; height: 1.5rem; color: var(--focus); }
+.ex-con svg { color: var(--text-dim); }
+
+/* Catalogue */
+.cat-shelf { margin: 0 0 2rem; }
+.cat-shelf > .t-title { padding: 0 1rem; margin: 0 0 1rem; }
+.cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 1.25rem; padding: 0.5rem; }
+.cat-tile { display: flex; flex-direction: column; gap: 0.375rem; padding: 0.5rem; text-align: left; border-radius: calc(var(--r-panel) * 0.6); border: 1px solid transparent; transition: transform var(--dur) var(--ease-spring); min-width: 0; }
+.cat-tile[data-focused] { background: var(--surface-strong); border-color: var(--focus); box-shadow: 0 0 0 0.25rem color-mix(in srgb, var(--focus) 35%, transparent); transform: scale(1.03); }
+.cat-art { display: grid; place-items: center; aspect-ratio: 460 / 215; border-radius: calc(var(--r-panel) * 0.4); overflow: hidden; background: var(--surface-strong); }
+.cat-art img { width: 100%; height: 100%; object-fit: cover; }
+.cat-name { padding: 1rem; text-align: center; font-weight: 700; }
+.cat-title { font-size: 1.25rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cat-head { display: grid; grid-template-columns: minmax(20rem, 32rem) 1fr; gap: 2rem; align-items: center; margin-bottom: 2rem; }
+.cat-hero { width: 100%; border-radius: calc(var(--r-panel) * 0.6); }
+.cat-page .form-section, .cat-page .read-block { margin-top: 2rem; }

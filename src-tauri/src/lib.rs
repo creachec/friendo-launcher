@@ -2326,7 +2326,16 @@ fn list_library_roots(state: State<'_, AppState>) -> Vec<LibraryRoot> {
         .flatten()
         .unwrap_or_default();
     let known: std::collections::HashSet<String> = roots.iter().map(|r| r.path.to_lowercase()).collect();
-    for auto in providers::emulators::default_rom_roots() {
+    let games = LibraryRoot {
+        id: "auto:games".into(),
+        path: providers::loose::ROOT.into(),
+        kind: "games".into(),
+        label: "Games".into(),
+        forced_platform_id: None,
+        recursive: true,
+    };
+    let games = std::path::Path::new(providers::loose::ROOT).is_dir().then_some(games);
+    for auto in games.into_iter().chain(providers::emulators::default_rom_roots()) {
         if !known.contains(&auto.path.to_lowercase()) {
             roots.push(auto);
         }
@@ -2338,6 +2347,10 @@ fn list_library_roots(state: State<'_, AppState>) -> Vec<LibraryRoot> {
 fn save_library_roots(state: State<'_, AppState>, roots: Vec<LibraryRoot>) -> Result<Vec<LibraryRoot>, String> {
     // Auto-detected folders are not stored: they are found again on every scan.
     let user: Vec<LibraryRoot> = roots.into_iter().filter(|r| !r.id.starts_with("auto:")).collect();
+    let before: std::collections::HashSet<String> = list_library_roots(state.clone()).into_iter().map(|r| r.id).collect();
+    for new in user.iter().filter(|r| r.kind == "games" && !before.contains(&r.id)) {
+        providers::loose::check_folder(std::path::Path::new(&new.path))?;
+    }
     state.db.set_kv("library_roots", &user).map_err(err_str)?;
     Ok(list_library_roots(state))
 }
@@ -2867,6 +2880,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            download_commands::torrent_file_choice,
+            download_commands::choose_torrent_files,
+            download_commands::extraction_options,
+            download_commands::catalog_shelves,
+            download_commands::catalog_search,
+            download_commands::catalog_details,
+            download_commands::catalog_download_options,
             download_commands::list_download_sources,
             download_commands::add_download_source,
             download_commands::remove_download_source,

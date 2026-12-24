@@ -225,7 +225,7 @@ export interface EmulatorProfile {
 export interface LibraryRoot {
   id: string;
   path: string;
-  kind: "roms" | "music" | "photos" | "videos" | "manual";
+  kind: "roms" | "games" | "music" | "photos" | "videos" | "manual";
   label: string;
   forcedPlatformId?: string | null;
   recursive: boolean;
@@ -640,7 +640,7 @@ export interface DownloadOption {
   mirrors: DownloadMirror[];
 }
 
-export type DownloadStatus = "queued" | "downloading" | "paused" | "extracting" | "completed" | "failed";
+export type DownloadStatus = "queued" | "choosing" | "downloading" | "paused" | "extracting" | "completed" | "failed";
 
 export interface DownloadItem {
   id: string;
@@ -662,12 +662,18 @@ export interface DownloadItem {
   peers: number;
   finishedAt: number | null;
   libraryGameId: string | null;
+  extractPercent: number | null;
+  /** Files inside the torrent (0 until known) and how many are picked. */
+  fileCount: number;
+  pickedCount: number;
 }
 
 export interface DownloadsSnapshot {
   items: DownloadItem[];
   folder: string;
   maxActive: number;
+  /** KB/s for all downloads together; 0 is no limit. */
+  limitKbps: number;
   /** Only when asked for, not in the progress events. */
   freeBytes: number | null;
 }
@@ -681,6 +687,50 @@ export interface DownloadFile {
 export interface DownloadFiles {
   suggested: string | null;
   programs: DownloadFile[];
-  zips: DownloadFile[];
-  otherArchives: number;
+  archives: DownloadFile[];
+  /** The archive a HatchZip extraction left halfway. */
+  unfinished: string | null;
+}
+
+export interface TorrentFileChoice {
+  files: Array<{ path: string; size: number }>;
+  picked: number[];
+}
+
+/** `simple` is the launcher's own `.zip` reader, for a PC without 7-Zip. */
+export type ExtractMethod = "sevenZip" | "hatchZip" | "simple";
+
+export interface ExtractionOptions {
+  sevenZip: boolean;
+  freeBytes: number | null;
+}
+
+// ----------------------------------------------------------------------------
+// Catalogue (src-tauri/src/scrapers/catalog.rs)
+// ----------------------------------------------------------------------------
+export interface CatalogGame {
+  appId: number;
+  title: string;
+  image: string;
+  price: string | null;
+  discount: number;
+}
+
+export interface CatalogShelf {
+  id: string;
+  title: string;
+  games: CatalogGame[];
+}
+
+export interface CatalogDetails {
+  appId: number;
+  title: string;
+  description: string;
+  hero: string | null;
+  genres: string[];
+  developer: string | null;
+  release: string | null;
+  price: string | null;
+  score: number | null;
+  screenshots: string[];
 }
