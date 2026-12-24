@@ -604,3 +604,83 @@ export interface ShellSettings {
   /** Controller Guide-chord overrides (`screenshot`, `instantReplay`, `toggleMouse`, `altTab`). */
   guideChordRemap: GuideChordRemap;
 }
+
+// ----------------------------------------------------------------------------
+// Download sources and queue (src-tauri/src/downloads)
+// ----------------------------------------------------------------------------
+export interface DownloadSource {
+  id: string;
+  url: string;
+  name: string;
+  count: number;
+  addedAt: number;
+  updatedAt: number;
+  /** Why the last refresh failed; the previous list still works. */
+  error: string | null;
+}
+
+/** `page` links only work in the browser. */
+export type DownloadLinkKind = "torrent" | "direct" | "page";
+
+export interface DownloadMirror {
+  kind: DownloadLinkKind;
+  label: string;
+  parts: number;
+  url: string | null;
+}
+
+export interface DownloadOption {
+  sourceId: string;
+  sourceName: string;
+  index: number;
+  title: string;
+  fileSize: string;
+  uploadedAt: number;
+  platform: string | null;
+  mirrors: DownloadMirror[];
+}
+
+export type DownloadStatus = "queued" | "downloading" | "paused" | "extracting" | "completed" | "failed";
+
+export interface DownloadItem {
+  id: string;
+  title: string;
+  gameId: string | null;
+  sourceName: string;
+  kind: DownloadLinkKind;
+  label: string;
+  password: string | null;
+  status: DownloadStatus;
+  /** Looking for the torrent, or checking what is already on disk. */
+  checking: boolean;
+  error: string | null;
+  pageUrl: string | null;
+  folder: string | null;
+  doneBytes: number;
+  totalBytes: number | null;
+  speed: number;
+  peers: number;
+  finishedAt: number | null;
+  libraryGameId: string | null;
+}
+
+export interface DownloadsSnapshot {
+  items: DownloadItem[];
+  folder: string;
+  maxActive: number;
+  /** Only when asked for, not in the progress events. */
+  freeBytes: number | null;
+}
+
+export interface DownloadFile {
+  path: string;
+  size: number;
+  installer: boolean;
+}
+
+export interface DownloadFiles {
+  suggested: string | null;
+  programs: DownloadFile[];
+  zips: DownloadFile[];
+  otherArchives: number;
+}

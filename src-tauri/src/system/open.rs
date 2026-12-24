@@ -82,6 +82,29 @@ pub fn open_target(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// Starts a program the user picked and confirmed, from its own folder. The caller checks
+/// that it is one of the files it offered.
+pub fn run_program(path: &Path) -> Result<()> {
+    if !is_drive_path(&path.to_string_lossy()) || !path.is_file() {
+        bail!("programa não encontrado");
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::{w, HSTRING};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let folder = HSTRING::from(path.parent().unwrap_or(path).as_os_str());
+        let r = ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, &folder, SW_SHOWNORMAL);
+        match r.0 as isize {
+            // The user said no to the administrator question.
+            5 => bail!("o Windows não abriu o programa (sem permissão ou cancelado)"),
+            code if code <= 32 => bail!("o Windows não conseguiu abrir ({code})"),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

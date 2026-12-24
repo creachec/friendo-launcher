@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { playModeBadges } from "../../state/playModes";
-import { Clock3, Heart, HeartOff, Image as ImageIcon, MoreHorizontal, Play, Star, Trophy, Users, Video } from "lucide-preact";
+import { Clock3, Download, Heart, HeartOff, Image as ImageIcon, MoreHorizontal, Play, Star, Trophy, Users, Video } from "lucide-preact";
 import type { GameInsights, GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
@@ -8,6 +8,7 @@ import { useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
 import { stageGameId } from "../../shell/stage";
 import { formatPlayTime, games, settings, providerDisplayName, resolveGameArtwork, toggleFavoriteGame } from "../../state/appStore";
+import { downloadSources } from "../../state/downloads";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameOptions, playGame } from "./gameActions";
 import { achievements, lastPlayed as statLastPlayed, playTime } from "../../state/gameStats";
@@ -47,6 +48,19 @@ function Shot(p: { id: string; src: string; onOpen: () => void }) {
 export function GamePage({ entry }: ScreenProps) {
   const game = games.value.find((g) => g.id === entry.params.gameId) as GameRecord | undefined;
   const [insights, setInsights] = useState<GameInsights | null>(null);
+  const [downloadCount, setDownloadCount] = useState(0);
+  const sources = downloadSources.value;
+
+  // Only with sources the user added; the button shows up when one of them has the game.
+  useEffect(() => {
+    setDownloadCount(0);
+    if (!game || !sources.length) return;
+    let alive = true;
+    void api.gameDownloadOptions(game.id).then((o) => alive && setDownloadCount(o.length));
+    return () => {
+      alive = false;
+    };
+  }, [game?.id, sources]);
 
   useEffect(() => {
     if (!game) return;
@@ -150,6 +164,15 @@ export function GamePage({ entry }: ScreenProps) {
             )}
             {canNetplay && (
               <GameButton id="gp:netplay" label="Jogar com amigos" icon={Users} onConfirm={() => pushScreen("netplay", { gameId: game.id })} {...common} />
+            )}
+            {downloadCount > 0 && (
+              <GameButton
+                id="gp:download"
+                label={`Baixar (${downloadCount})`}
+                icon={Download}
+                onConfirm={() => pushScreen("download-options", { gameId: game.id }, { single: false })}
+                {...common}
+              />
             )}
             <GameButton
               id="gp:fav"

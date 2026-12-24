@@ -1,5 +1,7 @@
 pub mod achievements;
 pub mod db;
+mod download_commands;
+pub mod downloads;
 pub mod input;
 pub mod media;
 pub mod models;
@@ -55,6 +57,7 @@ pub struct AppState {
     pub game_stream: Arc<media::game_stream::GameStreamManager>,
     pub gamepad_service: Mutex<Option<GamepadService>>,
     pub active_netplay_room: Mutex<Option<NetplayRoom>>,
+    pub downloads: download_commands::Downloads,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -2644,6 +2647,7 @@ pub fn run() {
         discord_rpc.set_browsing(&settings.profile_custom_status);
     }
 
+    let downloads = download_commands::Downloads::new(db.clone(), &data_dir).expect("failed to start the download manager");
     let app_state = AppState {
         app_data_dir: data_dir,
         db: db.clone(),
@@ -2659,6 +2663,7 @@ pub fn run() {
         game_stream: Arc::new(media::game_stream::GameStreamManager::default()),
         gamepad_service: Mutex::new(None),
         active_netplay_room: Mutex::new(None),
+        downloads,
     };
 
     tauri::Builder::default()
@@ -2679,6 +2684,7 @@ pub fn run() {
             // Pre-warm D3D11 on HDR displays so even the first screenshot grabs in ~20-40 ms.
             std::thread::spawn(media::hdr::warm_up);
             let handle = app.handle().clone();
+            app.state::<AppState>().downloads.start(handle.clone());
 
             // Captures (replay, recordings, screenshots) from NVIDIA App, AMD Adrenalin
             // and Xbox Game Bar go to the captures folder as soon as they are saved.
@@ -2861,6 +2867,21 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            download_commands::list_download_sources,
+            download_commands::add_download_source,
+            download_commands::remove_download_source,
+            download_commands::refresh_download_sources,
+            download_commands::game_download_options,
+            download_commands::search_download_sources,
+            download_commands::list_downloads,
+            download_commands::start_download,
+            download_commands::control_download,
+            download_commands::save_download_settings,
+            download_commands::download_files,
+            download_commands::extract_download,
+            download_commands::add_download_to_library,
+            download_commands::run_download_installer,
+            download_commands::open_download_folder,
             get_controller_battery,
             fill_play_modes,
             refresh_local_installs,

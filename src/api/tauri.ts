@@ -12,6 +12,10 @@ import type {
   ChirperMascot,
   DashNotification,
   DirectMessage,
+  DownloadFiles,
+  DownloadOption,
+  DownloadSource,
+  DownloadsSnapshot,
   EmulatorProfile,
   FriendEntry,
   GameAchievementsSummary,
@@ -440,6 +444,15 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "set_secret",
   "search_game_artwork",
   "app_power_action",
+  "add_download_source",
+  "start_download",
+  "control_download",
+  "save_download_settings",
+  "download_files",
+  "extract_download",
+  "add_download_to_library",
+  "run_download_installer",
+  "open_download_folder",
 ]);
 
 async function safeInvoke<T>(
@@ -1733,4 +1746,74 @@ export function countMasteredSummaries(summaries: GameAchievementsSummary[]): nu
 
 export function countUnlockedRecords(records: AchievementRecord[]): number {
   return records.filter((r) => r.unlocked).length;
+}
+
+// ============================================================================
+// Download sources and queue
+// ============================================================================
+const emptyDownloads = (): DownloadsSnapshot => ({ items: [], folder: "", maxActive: 1, freeBytes: null });
+const onlyInApp = (): never => {
+  throw new Error("Disponível só no aplicativo.");
+};
+
+export function listDownloadSources(): Promise<DownloadSource[]> {
+  return safeInvoke("list_download_sources", undefined, () => []);
+}
+
+export function addDownloadSource(url: string): Promise<DownloadSource> {
+  return safeInvoke("add_download_source", { url }, onlyInApp);
+}
+
+export function removeDownloadSource(sourceId: string): Promise<DownloadSource[]> {
+  return safeInvoke("remove_download_source", { sourceId }, () => []);
+}
+
+/** Reads one source again, or all; `oldOnly` skips the ones read in the last day. */
+export function refreshDownloadSources(sourceId: string | null = null, oldOnly = false): Promise<DownloadSource[]> {
+  return safeInvoke("refresh_download_sources", { sourceId, oldOnly }, () => []);
+}
+
+export function gameDownloadOptions(gameId: string): Promise<DownloadOption[]> {
+  return safeInvoke("game_download_options", { gameId }, () => []);
+}
+
+export function searchDownloadSources(query: string): Promise<DownloadOption[]> {
+  return safeInvoke("search_download_sources", { query }, () => []);
+}
+
+export function listDownloads(): Promise<DownloadsSnapshot> {
+  return safeInvoke("list_downloads", undefined, emptyDownloads);
+}
+
+export function startDownload(option: DownloadOption, mirror: number, gameId: string | null): Promise<string> {
+  const { sourceId, index, title } = option;
+  return safeInvoke("start_download", { sourceId, index, title, mirror, gameId }, onlyInApp);
+}
+
+export function controlDownload(downloadId: string, action: "pause" | "resume" | "remove"): Promise<void> {
+  return safeInvoke("control_download", { downloadId, action }, () => undefined);
+}
+
+export function saveDownloadSettings(folder: string, maxActive: number): Promise<DownloadsSnapshot> {
+  return safeInvoke("save_download_settings", { folder, maxActive }, () => ({ ...emptyDownloads(), folder, maxActive }));
+}
+
+export function downloadFiles(downloadId: string): Promise<DownloadFiles> {
+  return safeInvoke("download_files", { downloadId }, () => ({ suggested: null, programs: [], zips: [], otherArchives: 0 }));
+}
+
+export function extractDownload(downloadId: string, path: string): Promise<void> {
+  return safeInvoke("extract_download", { downloadId, path }, () => undefined);
+}
+
+export function addDownloadToLibrary(downloadId: string, path: string, title: string): Promise<GameRecord> {
+  return safeInvoke("add_download_to_library", { downloadId, path, title }, onlyInApp);
+}
+
+export function runDownloadInstaller(downloadId: string, path: string): Promise<void> {
+  return safeInvoke("run_download_installer", { downloadId, path }, () => undefined);
+}
+
+export function openDownloadFolder(downloadId: string): Promise<void> {
+  return safeInvoke("open_download_folder", { downloadId }, () => undefined);
 }

@@ -1,0 +1,8 @@
+/* Download queue rows: a form row with its progress under the text. */
+.dl-row .form-label, .dl-row .form-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-row[data-status="failed"] .form-desc { white-space: normal; }
+.dl-row .progress { max-width: none; margin-top: 0.5rem; }
+.dl-row .progress > span { transition: width var(--dur) var(--ease-out); }
+.dl-row[data-status="paused"] .progress > span, .dl-row[data-status="queued"] .progress > span { background: var(--text-dim); }
+.dl-row .form-value { min-width: 5rem; text-align: right; }
+.dl-note { max-width: 60rem; margin: 0; padding: 0 1rem; color: var(--text-dim); }
