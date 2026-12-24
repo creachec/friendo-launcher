@@ -672,20 +672,22 @@ export class SoundEngine {
         this.rememberedPositionSec = savedSec;
       }
       const prev = this.handoff.get(targetAudio);
-      // If interrupted mid-fade, keep the original target volume instead of a mid-ramp level.
-      const startVol = this.fades.has(targetAudio) && prev ? prev.vol : targetAudio.volume;
-      this.handoff.set(targetAudio, { pos: savedSec, vol: startVol });
+      // Ramp down from the actual current volume (never spike louder mid-fade-in),
+      // while preserving the original target volume for restore/next resume.
+      const fadeFromVol = targetAudio.volume;
+      const restoreVol = this.fades.has(targetAudio) && prev ? prev.vol : fadeFromVol;
+      this.handoff.set(targetAudio, { pos: savedSec, vol: restoreVol });
       this.clearFade(targetAudio);
       this.startFade(
         targetAudio,
         35,
         (step) => {
-          targetAudio.volume = Math.max(0, startVol * (1 - step / 8));
+          targetAudio.volume = Math.max(0, fadeFromVol * (1 - step / 8));
           return step >= 8;
         },
         () => {
           targetAudio.pause();
-          targetAudio.volume = startVol;
+          targetAudio.volume = restoreVol;
         },
       );
     }

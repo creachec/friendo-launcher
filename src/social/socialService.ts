@@ -180,7 +180,7 @@ let audioGen = 0;
 /** Bumped on every join/leave/remote-disconnect: stale `joinVoiceChannel` replies are discarded. */
 let voiceOpGen = 0;
 let pendingChannelId: string | null = null;
-let leavingLocally = false;
+let leavingLocallyOp: number | null = null;
 const audioEls = new Map<string, HTMLMediaElement>();
 const videoTracks = new Map<string, LkTrack>();
 
@@ -298,7 +298,10 @@ async function disconnectAudio(): Promise<void> {
 }
 
 export async function joinRoom(channel: { id: string; name: string; guildId?: string | null }): Promise<void> {
-  if (currentRoom.value?.channelId === channel.id || pendingChannelId === channel.id) return;
+  const activeInChannel =
+    currentRoom.value?.channelId === channel.id &&
+    (voiceAudio.value === "on" || voiceAudio.value === "connecting");
+  if (activeInChannel || pendingChannelId === channel.id) return;
   const op = ++voiceOpGen;
   const stale = () => op !== voiceOpGen;
   const hadRoom = Boolean(currentRoom.value || voiceCall.value.connected);
@@ -317,14 +320,14 @@ export async function joinRoom(channel: { id: string; name: string; guildId?: st
   } catch (e) {
     if (stale()) return;
     if (hadRoom) {
-      leavingLocally = true;
+      leavingLocallyOp = op;
       try {
         const vc = await api.leaveVoiceChannel();
         if (!stale()) voiceCall.value = vc;
       } catch {
         /* ignore cleanup errors */
       } finally {
-        leavingLocally = false;
+        if (leavingLocallyOp === op) leavingLocallyOp = null;
       }
     }
     pushToast({ kind: "error", title: "Não foi possível entrar na sala", body: String(e) });
@@ -339,12 +342,12 @@ export async function leaveRoom(): Promise<void> {
   currentRoom.value = null;
   await disconnectAudio();
   if (op !== voiceOpGen) return;
-  leavingLocally = true;
+  leavingLocallyOp = op;
   try {
     const vc = await api.leaveVoiceChannel();
     if (op === voiceOpGen) voiceCall.value = vc;
   } finally {
-    leavingLocally = false;
+    if (leavingLocallyOp === op) leavingLocallyOp = null;
   }
 }
 
@@ -400,7 +403,8 @@ export function startSocialLive(): () => void {
     api.subscribeEvent<VoiceCallState>("social-voice-state", (vc) => {
       // Also changed from the in-game overlay: keep the audio in step.
       if (!vc.connected) {
-        if (leavingLocally) return;
+        // Only ignore the echo of our own active leave_voice_channel call, never a HUD leave after a newer join.
+        if (leavingLocallyOp !== null && leavingLocallyOp === voiceOpGen) return;
         voiceCall.value = vc;
         if (currentRoom.value || pendingChannelId || room || voiceAudio.value !== "off") {
           voiceOpGen++;
