@@ -77,6 +77,13 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Metadados e artes**: integração SteamGridDB/IGDB com proxy compartilhado quando habilitado, prioridade para chaves pessoais e galeria online em **Editar mídia** (capa, fundo, logo, banner e ícone).
 - **Ficha do jogo**: nota IGDB, trailer oficial quando disponível e enriquecimento automático de metadados.
 
+### ⬇️ Downloads
+
+- **Fontes do usuário**: adicione por endereço as suas listas de downloads, em JSON e no mesmo formato que o [Hydra](https://github.com/hydralauncher/hydra) lê. O launcher não traz nem indica nenhuma fonte: ter o direito de baixar o que uma fonte oferece é responsabilidade de quem a adiciona.
+- **Na ficha do jogo**: o botão **Baixar** aparece quando uma das suas fontes tem aquele jogo. Também dá para procurar em todas em **Menu rápido › Downloads**.
+- **Fila própria**: torrent (magnet e `.torrent`) e links diretos, com progresso, pausa, retomada depois de fechar o launcher, escolha da pasta e até 3 ao mesmo tempo. Links que são páginas abrem no navegador.
+- **Do download à biblioteca**: extrai `.zip`, lista os programas da pasta e adiciona o que você escolher. Nenhum arquivo baixado é executado sem a sua confirmação.
+
 ### ⏸️ Standby, HUD e Resumo da Sessão
 
 - **Standby**: ao abrir um jogo, o launcher pausa animações e música e retoma no segundo exato em que parou.
@@ -230,7 +237,7 @@ Isso não indica que o arquivo foi alterado. Confira a atestação ou o hash aci
 | **Telemetria** | Nenhuma |
 | **Contas obrigatórias** | Nenhuma |
 
-Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
+Integrações externas (conquistas, Discord e serviços sociais) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. Fontes de download ficam só neste PC, e o launcher fala direto com o endereço delas e dos arquivos; num torrent, o seu endereço IP fica visível para quem participa dele, como em qualquer programa de torrent. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
 
 ---
 

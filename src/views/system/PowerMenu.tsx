@@ -1,4 +1,5 @@
 import {
+  Download,
   LibraryBig, LogOut,
   Maximize,
   Minimize,
@@ -16,6 +17,7 @@ import { closeScreen, pushScreen } from "../../nav/router";
 import { isFullscreen, setFullscreen } from "../../nav/window";
 import * as api from "../../api/tauri";
 import { resolvedTheme, settings, updateSettingsPatch } from "../../state/appStore";
+import { downloads } from "../../state/downloads";
 import { FACTORY_THEMES } from "../../theme/manifest";
 import { MenuRow } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
@@ -35,6 +37,7 @@ async function power(action: api.AppPowerActionKind): Promise<void> {
 export function PowerMenu({ entry }: ScreenProps) {
   const close = () => closeScreen(entry.key);
   const { manifest, palette } = resolvedTheme.value;
+  const downloading = downloads.value.items.filter((i) => i.status === "downloading" || i.status === "queued").length;
   useHints([{ action: "start", label: "Fechar" }]);
 
   const cycleTheme = () => {
@@ -73,6 +76,16 @@ export function PowerMenu({ entry }: ScreenProps) {
           onConfirm={toggleFullscreen}
         />
         <MenuRow id="pm:lists" icon={LibraryBig} label="Listas e armazenamento" onConfirm={() => {close(); pushScreen("organizer");}} />
+        <MenuRow
+          id="pm:downloads"
+          icon={Download}
+          label="Downloads"
+          value={downloading || undefined}
+          onConfirm={() => {
+            close();
+            pushScreen("downloads");
+          }}
+        />
         <MenuRow
           id="pm:scan"
           icon={RefreshCw}

@@ -71,6 +71,8 @@ import { PowerMenu } from "../views/system/PowerMenu";
 import { Outlet, type ScreenRegistry } from "./Outlet";
 import { stageGame } from "./stage";
 import { startControllerBattery } from "../input/battery";
+import { startDownloads } from "../state/downloads";
+import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "../views/downloads/DownloadsScreen";
 
 const SCREENS: ScreenRegistry = {
   home: HomeScreen,
@@ -104,6 +106,9 @@ const SCREENS: ScreenRegistry = {
   sketch: SketchScreen,
   stream: StreamScreen,
   netplay: NetplayScreen,
+  downloads: DownloadsScreen,
+  "download-options": DownloadOptionsScreen,
+  "download-files": DownloadFilesScreen,
 };
 
 const hydrated = signal(false);
@@ -336,6 +341,7 @@ export function Shell() {
     // Friendo Voice live: messages, presence, voice rooms.
     unsubs.push(startSocialLive());
     unsubs.push(startControllerBattery());
+    unsubs.push(startDownloads());
     return () => {
       disposed = true;
       unsubs.forEach((u) => u());

@@ -82,6 +82,7 @@ Criados para o Friendo Launcher e distribuídos sob a **Licença MIT** do projet
 | [`gilrs`](https://gitlab.com/gilrs-project/gilrs) | Leitura de controles |
 | [`sysinfo`](https://github.com/GuillaumeGomez/sysinfo) | Processos, memória e discos |
 | [`reqwest`](https://github.com/seanmonstar/reqwest) | Requisições HTTP |
+| [`librqbit`](https://github.com/ikatson/rqbit) (Apache-2.0) | Motor de torrent dos downloads |
 | [`tokio`](https://tokio.rs) | Runtime assíncrono |
 | [`windows-rs`](https://github.com/microsoft/windows-rs) | APIs nativas do Windows |
 | [`lofty`](https://github.com/Serial-ATA/lofty-rs) | Metadados de áudio |

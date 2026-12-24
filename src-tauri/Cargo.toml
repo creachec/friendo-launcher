@@ -52,6 +52,13 @@ lofty = "0.22"
 sysinfo = "0.33"
 discord-rich-presence = "0.2"
 gilrs = "0.11"
+tokio-util = "0.7"
+# Torrent engine of the downloads. No TLS or SHA-1 backend of its own choice: the default
+# ones bring aws-lc-rs (NASM build, second rustls provider). SHA-1 comes from Windows (CNG)
+# and TLS from the ring provider the rest of the app already uses.
+librqbit = { version = "=9.1.0", default-features = false }
+librqbit-core = { version = "=9.1.0", default-features = false, features = ["sha1-crypto-hash"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
 
 [target.'cfg(windows)'.dependencies]
