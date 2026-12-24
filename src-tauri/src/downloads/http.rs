@@ -66,10 +66,34 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn split_params(raw: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in raw.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => {
+                out.push(&raw[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&raw[start..]);
+    out
+}
+
 fn file_name(headers: &HeaderMap, url: &Url, index: usize) -> String {
     let disposition = headers.get(CONTENT_DISPOSITION).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()).unwrap_or_default();
     let field = |key: &str| {
-        disposition.split(';').map(str::trim).find_map(|p| {
+        split_params(&disposition).into_iter().map(str::trim).find_map(|p| {
             let (k, v) = p.split_once('=')?;
             k.trim().eq_ignore_ascii_case(key).then(|| v.trim().trim_matches('"').to_string())
         })
@@ -108,6 +132,15 @@ async fn on_disk(folder: &Path, part: &Part) -> u64 {
 pub async fn download(net: &Net, folder: &Path, parts: &mut [Part], progress: &dyn Progress, stop: &CancellationToken) -> Result<()> {
     tokio::fs::create_dir_all(folder).await.context("não deu para criar a pasta do download")?;
     for i in 0..parts.len() {
+        if parts[i].done {
+            let present = on_disk(folder, &parts[i]).await;
+            let intact = present > 0 && parts[i].total.is_none_or(|t| present == t);
+            if !intact {
+                parts[i].done = false;
+                parts[i].tag = None;
+                progress.parts(parts);
+            }
+        }
         let mut failures = 0;
         while !parts[i].done {
             let before = on_disk(folder, &parts[i]).await;
@@ -196,8 +229,19 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
         }
         parts[i].name = Some(name);
     }
+    let path = folder.join(parts[i].name.as_deref().unwrap_or_default());
+    // When restarting from byte 0 (e.g. file changed on server), discard old bytes BEFORE
+    // persisting the new tag so a crash never pairs old disk bytes with a newer tag.
+    if start == 0 && have > 0 {
+        let _ = tokio::fs::remove_file(&path).await;
+    }
     parts[i].total = total;
-    parts[i].tag = header(&headers, ETAG).filter(|t| !t.starts_with("W/")).or_else(|| header(&headers, LAST_MODIFIED));
+    let new_tag = header(&headers, ETAG).filter(|t| !t.starts_with("W/")).or_else(|| header(&headers, LAST_MODIFIED));
+    parts[i].tag = if status == StatusCode::PARTIAL_CONTENT {
+        new_tag.or_else(|| parts[i].tag.clone())
+    } else {
+        new_tag
+    };
     progress.parts(parts);
 
     if let Some(total) = total {
@@ -211,7 +255,6 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
 
     let known: u64 = parts[..i].iter().filter_map(|p| p.total).sum();
     let all: Option<u64> = parts.iter().map(|p| p.total).sum();
-    let path = folder.join(parts[i].name.as_deref().unwrap_or_default());
     let mut file = tokio::fs::OpenOptions::new().create(true).write(true).append(start > 0).truncate(start == 0).open(&path).await.context("não deu para gravar no disco")?;
     let mut written = start;
     progress.bytes(known + written, all);
@@ -340,5 +383,35 @@ pub mod tests {
         assert!(net.file_url(&base).is_err());
         // Even a public-looking name that resolves here.
         assert!(net.client.get(base.replace("127.0.0.1", "localhost")).send().await.is_err());
+    }
+
+    #[test]
+    fn content_disposition_respects_semicolons_inside_quotes() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTENT_DISPOSITION,
+            reqwest::header::HeaderValue::from_bytes(r#"attachment; filename="Jogo; Edição.zip"; size=123"#.as_bytes()).unwrap(),
+        );
+        let url = Url::parse("https://example.org/fallback.bin").unwrap();
+        assert_eq!(file_name(&headers, &url, 0), "Jogo; Edição.zip");
+    }
+
+    #[tokio::test]
+    async fn redownloads_done_part_if_missing_from_disk() {
+        let body: Vec<u8> = (0..10_000u32).map(|n| (n % 251) as u8).collect();
+        let base = server(body.clone(), Arc::default()).await;
+        let dir = std::env::temp_dir().join(format!("friendo-http-miss-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut parts = vec![Part {
+            uri: format!("{base}/ok"),
+            name: Some("Meu Jogo.zip".into()),
+            total: Some(body.len() as u64),
+            tag: Some("\"v1\"".into()),
+            done: true,
+        }];
+        download(&Net::for_tests(), &dir, &mut parts, &Log::default(), &CancellationToken::new()).await.unwrap();
+        assert!(parts[0].done);
+        assert_eq!(std::fs::read(dir.join("Meu Jogo.zip")).unwrap(), body);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

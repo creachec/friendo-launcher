@@ -445,6 +445,8 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "search_game_artwork",
   "app_power_action",
   "add_download_source",
+  "remove_download_source",
+  "refresh_download_sources",
   "start_download",
   "control_download",
   "save_download_settings",

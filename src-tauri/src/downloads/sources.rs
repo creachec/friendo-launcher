@@ -56,6 +56,8 @@ pub struct Sources {
     net: Net,
     list: Mutex<Vec<SourceInfo>>,
     loaded: Mutex<HashMap<String, Arc<Loaded>>>,
+    /// Serializes disk writes/deletes and list persistence against concurrent refresh/remove.
+    disk_lock: Mutex<()>,
     save: SaveList,
 }
 
@@ -69,7 +71,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Sources {
     pub fn new(list: Vec<SourceInfo>, folder: PathBuf, net: Net, save: SaveList) -> Self {
-        Self { folder, net, list: Mutex::new(list), loaded: Mutex::default(), save }
+        Self { folder, net, list: Mutex::new(list), loaded: Mutex::default(), disk_lock: Mutex::new(()), save }
     }
 
     pub fn list(&self) -> Vec<SourceInfo> {
@@ -83,16 +85,22 @@ impl Sources {
 
     fn write(&self, id: &str, feed: &Feed) -> Result<()> {
         std::fs::create_dir_all(&self.folder)?;
-        let part = self.file(id).with_extension("part");
-        std::fs::write(&part, serde_json::to_vec(feed)?)?;
-        std::fs::rename(&part, self.file(id))?;
+        let part = self.file(id).with_extension(format!("{}.part", uuid::Uuid::new_v4().simple()));
+        if let Err(e) = std::fs::write(&part, serde_json::to_vec(feed)?) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.into());
+        }
+        if let Err(e) = std::fs::rename(&part, self.file(id)) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.into());
+        }
         Ok(())
     }
 
-    async fn fetch(&self, url: &str) -> Result<Feed> {
+    async fn fetch(&self, url: &str) -> Result<Arc<Loaded>> {
         let url = self.net.file_url(url)?;
         let bytes = self.net.get_limited(url, source::MAX_FEED_BYTES).await?;
-        tokio::task::spawn_blocking(move || source::parse(&bytes)).await?
+        tokio::task::spawn_blocking(move || source::parse(&bytes).map(|feed| Arc::new(Loaded::new(feed)))).await?
     }
 
     pub async fn add(&self, raw: &str) -> Result<SourceInfo> {
@@ -110,32 +118,30 @@ impl Sources {
             Ok(())
         };
         refuse(&lock(&self.list))?;
-        let feed = self.fetch(&url).await?;
+        let loaded = self.fetch(&url).await?;
         let info = SourceInfo {
             id: uuid::Uuid::new_v4().simple().to_string(),
             url: url.clone(),
-            name: feed.name.clone(),
-            count: feed.entries.len(),
+            name: loaded.feed.name.clone(),
+            count: loaded.feed.entries.len(),
             added_at: now(),
             updated_at: now(),
             error: None,
         };
-        self.write(&info.id, &feed)?;
         {
+            let _disk = lock(&self.disk_lock);
+            refuse(&lock(&self.list))?;
+            self.write(&info.id, &loaded.feed)?;
             let mut list = lock(&self.list);
-            // Added twice while the first was still being read.
-            if let Err(e) = refuse(&list) {
-                let _ = std::fs::remove_file(self.file(&info.id));
-                return Err(e);
-            }
             list.push(info.clone());
+            lock(&self.loaded).insert(info.id.clone(), loaded);
             (self.save)(&list);
         }
-        lock(&self.loaded).insert(info.id.clone(), Arc::new(Loaded::new(feed)));
         Ok(info)
     }
 
     pub fn remove(&self, id: &str) {
+        let _disk = lock(&self.disk_lock);
         let mut list = lock(&self.list);
         list.retain(|s| s.id != id);
         (self.save)(&list);
@@ -152,23 +158,24 @@ impl Sources {
             .filter(|s| only.is_none_or(|id| s.id == id) && (!old_only || now() - s.updated_at > OLD_AFTER_MS))
             .collect();
         for s in wanted {
-            let result = self.fetch(&s.url).await.and_then(|feed| {
-                // Removed while it was being read.
-                if !lock(&self.list).iter().any(|k| k.id == s.id) {
-                    bail!("fonte removida");
-                }
-                self.write(&s.id, &feed)?;
-                Ok(feed)
+            let fetched = self.fetch(&s.url).await;
+            let _disk = lock(&self.disk_lock);
+            if !lock(&self.list).iter().any(|k| k.id == s.id) {
+                continue;
+            }
+            let result = fetched.and_then(|loaded| {
+                self.write(&s.id, &loaded.feed)?;
+                Ok(loaded)
             });
             let mut list = lock(&self.list);
             let Some(info) = list.iter_mut().find(|k| k.id == s.id) else { continue };
             match result {
-                Ok(feed) => {
-                    info.name = feed.name.clone();
-                    info.count = feed.entries.len();
+                Ok(loaded) => {
+                    info.name = loaded.feed.name.clone();
+                    info.count = loaded.feed.entries.len();
                     info.updated_at = now();
                     info.error = None;
-                    lock(&self.loaded).insert(s.id.clone(), Arc::new(Loaded::new(feed)));
+                    lock(&self.loaded).insert(s.id.clone(), loaded);
                 }
                 Err(e) => info.error = Some(e.to_string()),
             }
@@ -183,8 +190,7 @@ impl Sources {
         }
         let feed: Feed = serde_json::from_slice(&std::fs::read(self.file(id)).ok()?).ok()?;
         let loaded = Arc::new(Loaded::new(feed));
-        lock(&self.loaded).insert(id.to_string(), loaded.clone());
-        Some(loaded)
+        Some(lock(&self.loaded).entry(id.to_string()).or_insert_with(|| loaded).clone())
     }
 
     fn view(info: &SourceInfo, index: usize, e: &Entry) -> OptionView {

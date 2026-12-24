@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const MAX_FEED_BYTES: usize = 64 << 20;
 const MAX_ENTRIES: usize = 200_000;
@@ -67,16 +67,19 @@ fn links(value: Option<&Value>, max: usize) -> Vec<String> {
 fn entry(value: &Value) -> Option<Entry> {
     let title = text(value.get("title"))?;
     let mut mirrors: Vec<Mirror> = Vec::new();
+    let mut rejected_group_uris: HashSet<String> = HashSet::new();
     for group in value.get("uriGroups").and_then(Value::as_array).into_iter().flatten().take(MAX_LINKS) {
         let Some(parts) = group.as_array() else { continue };
         let uris = links(Some(group), MAX_PARTS);
         // A split archive with a missing part is useless.
         if uris.len() > 1 && uris.len() == parts.len() {
             mirrors.push(Mirror { uris });
+        } else if parts.len() > 1 {
+            rejected_group_uris.extend(uris);
         }
     }
     for uri in links(value.get("uris"), MAX_LINKS) {
-        if !mirrors.iter().any(|m| m.uris.contains(&uri)) {
+        if !rejected_group_uris.contains(&uri) && !mirrors.iter().any(|m| m.uris.contains(&uri)) {
             mirrors.push(Mirror { uris: vec![uri] });
         }
     }
@@ -217,7 +220,7 @@ mod tests {
             "downloads": [
                 { "title": "Nave Livre v1.2 (+ 3 DLCs)", "uris": [MAGNET, "https://example.org/nave.zip", "file:///C:/x"], "uploadDate": "2026-01-02T03:04:05.000Z", "fileSize": "1.5 GB" },
                 { "title": "Nave Livre 2", "uris": [MAGNET], "uploadDate": "2026-02-02", "fileSize": "2 GB" },
-                { "title": "Partes", "uris": ["https://example.org/p1.zip"], "uriGroups": [["https://example.org/p1.zip", "https://example.org/p2.zip"], ["https://example.org/q1.zip", "ftp://x"]], "uploadDate": "lixo", "fileSize": "", "filePassword": "abc" },
+                { "title": "Partes", "uris": ["https://example.org/p1.zip", "https://example.org/q1.zip"], "uriGroups": [["https://example.org/p1.zip", "https://example.org/p2.zip"], ["https://example.org/q1.zip", "ftp://x"]], "uploadDate": "lixo", "fileSize": "", "filePassword": "abc" },
                 { "title": "Outro nome", "uris": [MAGNET], "uploadDate": "", "fileSize": "1 MB", "shop": "steam", "objectId": "480" },
                 { "title": "Nave Livre", "uris": [MAGNET], "uploadDate": "2020-01-01", "fileSize": "1 GB", "platform": "ps2" },
                 { "title": "Sem link bom", "uris": ["javascript:alert(1)"] },

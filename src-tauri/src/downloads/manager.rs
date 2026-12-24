@@ -21,9 +21,10 @@ use tokio_util::sync::CancellationToken;
 pub const MAX_ACTIVE: usize = 3;
 const SAVE_EVERY: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
+    #[default]
     Queued,
     Downloading,
     Paused,
@@ -32,8 +33,8 @@ pub enum Status {
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Item {
     pub id: String,
     pub title: String,
@@ -161,6 +162,8 @@ pub struct Hooks {
 
 pub struct Manager {
     state: Mutex<State>,
+    /// Serializes snapshot capture + persistence so older saves never overwrite newer ones.
+    save_lock: Mutex<()>,
     net: Net,
     engine: Engine,
     hooks: Hooks,
@@ -182,10 +185,12 @@ impl Manager {
                 _ => {}
             }
         }
+        let allow_local = net.is_local();
         Arc::new(Self {
             state: Mutex::new(State { saved, running: HashMap::new(), removing: vec![] }),
+            save_lock: Mutex::new(()),
             net,
-            engine: Engine::new(data_dir.join("torrents")),
+            engine: Engine::new_with_local(data_dir.join("torrents"), allow_local),
             hooks,
             runtime,
         })
@@ -242,6 +247,7 @@ impl Manager {
     }
 
     fn save(&self) {
+        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let saved = self.state().saved.clone();
         (self.hooks.save)(&saved);
     }
@@ -354,16 +360,16 @@ impl Manager {
     /// Takes a download off the list. An unfinished one loses what it had downloaded;
     /// a finished one keeps its files.
     pub async fn remove(self: &Arc<Self>, id: &str) -> Result<()> {
-        if self.item(id)?.status == Status::Extracting {
-            bail!("espere a extração terminar");
-        }
         let running = {
             let mut st = self.state();
-            let running = st.running.get(id).map(|r| r.stop.clone());
-            if running.is_some() {
+            let item = st.saved.items.iter().find(|i| i.id == id).ok_or_else(|| anyhow!("este download saiu da lista"))?;
+            if item.status == Status::Extracting {
+                bail!("espere a extração terminar");
+            }
+            if !st.removing.iter().any(|r| r == id) {
                 st.removing.push(id.to_string());
             }
-            running
+            st.running.get(id).map(|r| r.stop.clone())
         };
         match running {
             // Its task deletes it when it ends.
@@ -410,7 +416,7 @@ impl Manager {
                 .saved
                 .items
                 .iter()
-                .filter(|i| i.status == Status::Queued && !st.running.contains_key(&i.id))
+                .filter(|i| i.status == Status::Queued && !st.running.contains_key(&i.id) && !st.removing.contains(&i.id))
                 .take(slots)
                 .map(|i| i.id.clone())
                 .collect();
@@ -463,39 +469,48 @@ impl Manager {
             }
         };
         self.keep_progress(&id, &live);
-        let removed = self.state().removing.contains(&id);
+        let removed = {
+            let mut st = self.state();
+            if st.removing.contains(&id) {
+                true
+            } else {
+                if let Some(i) = st.saved.items.iter_mut().find(|i| i.id == id) {
+                    match &result {
+                        Ok(folder) => {
+                            i.status = Status::Completed;
+                            i.folder = Some(folder.clone());
+                            i.finished_at = Some(now());
+                            i.total_bytes = i.total_bytes.or(Some(i.done_bytes));
+                            i.done_bytes = i.total_bytes.unwrap_or(i.done_bytes);
+                            i.error = None;
+                        }
+                        // Paused, or already queued again by a quick "resume".
+                        Err(e) if e.is::<Stopped>() => {
+                            if i.status == Status::Downloading {
+                                i.status = Status::Paused;
+                            }
+                        }
+                        Err(e) => {
+                            i.status = Status::Failed;
+                            i.error = Some(e.to_string());
+                            if e.is::<IsPage>() {
+                                i.page_url = i.parts.iter().find(|p| !p.done).map(|p| p.uri.clone());
+                            }
+                        }
+                    }
+                }
+                st.running.remove(&id);
+                false
+            }
+        };
         if removed {
             if let Ok(folder) = &result {
                 // Cancelled at the very end: the folder was just renamed by this task.
                 let _ = std::fs::remove_dir_all(folder);
             }
             self.delete(&id).await;
-        } else {
-            self.update(&id, |i| match &result {
-                Ok(folder) => {
-                    i.status = Status::Completed;
-                    i.folder = Some(folder.clone());
-                    i.finished_at = Some(now());
-                    i.total_bytes = i.total_bytes.or(Some(i.done_bytes));
-                    i.done_bytes = i.total_bytes.unwrap_or(i.done_bytes);
-                    i.error = None;
-                }
-                // Paused, or already queued again by a quick "resume".
-                Err(e) if e.is::<Stopped>() => {
-                    if i.status == Status::Downloading {
-                        i.status = Status::Paused;
-                    }
-                }
-                Err(e) => {
-                    i.status = Status::Failed;
-                    i.error = Some(e.to_string());
-                    if e.is::<IsPage>() {
-                        i.page_url = i.parts.iter().find(|p| !p.done).map(|p| p.uri.clone());
-                    }
-                }
-            });
+            self.state().running.remove(&id);
         }
-        self.state().running.remove(&id);
         self.save_and_emit();
         self.schedule();
     }
@@ -513,8 +528,24 @@ impl Manager {
     }
 
     async fn transfer(&self, id: &str, stop: &CancellationToken, live: &Live) -> Result<PathBuf> {
-        let item = self.item(id)?;
+        let mut item = self.item(id)?;
         let work = item.working_folder();
+        if item.complete && !work.exists() {
+            if let Some(dest) = item.folder.as_ref().filter(|p| p.is_dir()) {
+                return Ok(dest.clone());
+            }
+            // Neither working nor final folder exists anymore: start fresh.
+            self.update(id, |i| {
+                i.complete = false;
+                i.folder = None;
+                for p in &mut i.parts {
+                    p.done = false;
+                    p.tag = None;
+                }
+            });
+            self.save();
+            item = self.item(id)?;
+        }
         if !item.complete {
             std::fs::create_dir_all(&work).context("não deu para criar a pasta do download")?;
             if item.kind == LinkKind::Torrent {
@@ -543,11 +574,16 @@ impl Manager {
                 let mut parts = item.parts.clone();
                 http::download(&self.net, &work, &mut parts, &Reporter { manager: self, id, live }, stop).await?;
             }
-            self.update(id, |i| i.complete = true);
+            let planned = files::free_folder(&item.parent, &item.title);
+            self.update(id, |i| {
+                i.complete = true;
+                i.folder = Some(planned.clone());
+            });
             self.save();
+            item.folder = Some(planned);
         }
-        let (parent, title) = (item.parent.clone(), item.title.clone());
-        tokio::task::spawn_blocking(move || finish(&work, &parent, &title)).await?
+        let (parent, title, preferred) = (item.parent.clone(), item.title.clone(), item.folder.clone());
+        tokio::task::spawn_blocking(move || finish(&work, &parent, &title, preferred)).await?
     }
 
     fn finished_folder(&self, id: &str) -> Result<PathBuf> {
@@ -585,9 +621,26 @@ impl Manager {
     }
 
     pub async fn extract(self: &Arc<Self>, id: &str, relative: &str) -> Result<()> {
-        let zip = files::resolve_inside(&self.finished_folder(id)?, relative)?;
-        let password = self.item(id)?.password;
-        self.update(id, |i| i.status = Status::Extracting);
+        let (folder, password) = {
+            let mut st = self.state();
+            let item = st.saved.items.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("este download saiu da lista"))?;
+            if item.status == Status::Extracting {
+                bail!("este download já está sendo extraído");
+            }
+            let folder = item.folder.clone().filter(|_| item.status == Status::Completed).ok_or_else(|| anyhow!("este download ainda não terminou"))?;
+            if !folder.is_dir() {
+                bail!("a pasta deste download não existe mais");
+            }
+            item.status = Status::Extracting;
+            (folder, item.password.clone())
+        };
+        let zip = match files::resolve_inside(&folder, relative) {
+            Ok(z) => z,
+            Err(e) => {
+                self.update(id, |i| i.status = Status::Completed);
+                return Err(e);
+            }
+        };
         self.emit();
         let result = tokio::task::spawn_blocking(move || files::extract_zip(&zip, password.as_deref(), &|_, _| {})).await;
         self.update(id, |i| i.status = Status::Completed);
@@ -597,13 +650,17 @@ impl Manager {
 }
 
 /// Renames the working folder to the game's name.
-fn finish(work: &Path, parent: &Path, title: &str) -> Result<PathBuf> {
+fn finish(work: &Path, parent: &Path, title: &str, preferred: Option<PathBuf>) -> Result<PathBuf> {
     files::mark_from_internet(work);
     let mut last = None;
     // An antivirus reading the new files makes the rename fail for a few seconds.
     for wait in [0u64, 500, 1500, 4000, 8000] {
         std::thread::sleep(Duration::from_millis(wait));
-        let target = files::free_folder(parent, title);
+        let target = preferred
+            .as_ref()
+            .filter(|p| !p.exists())
+            .cloned()
+            .unwrap_or_else(|| files::free_folder(parent, title));
         match std::fs::rename(work, &target) {
             Ok(()) => return Ok(target),
             Err(e) => last = Some(e),

@@ -205,8 +205,15 @@ async function addSource(): Promise<void> {
     const added = await api.addDownloadSource(url);
     downloadSources.value = await api.listDownloadSources();
     pushToast({ id: "dl-source", kind: "success", title: added.name, body: `${added.count.toLocaleString("pt-BR")} downloads disponíveis.` });
-  } catch {
-    // The reason is already on screen.
+  } catch (err) {
+    if (!api.isTauriRuntime()) {
+      pushToast({
+        id: "dl-source",
+        kind: "error",
+        title: "Não foi possível adicionar a fonte",
+        body: err instanceof Error ? err.message : "Disponível só no aplicativo.",
+      });
+    }
   }
 }
 
@@ -218,6 +225,8 @@ function SourceList() {
       downloadSources.value = await api.refreshDownloadSources(id);
       const failed = downloadSources.peek().find((s) => s.error && (!id || s.id === id));
       pushToast(failed ? { kind: "error", title: `${failed.name} não atualizou`, body: failed.error ?? undefined } : { kind: "success", title: "Fontes atualizadas" });
+    } catch {
+      // Keep the previous source list; the IPC layer already showed the error.
     } finally {
       setBusy(false);
     }
@@ -239,7 +248,11 @@ function SourceList() {
               body: `${s.name}\nOs downloads já feitos continuam no PC.`,
               confirmLabel: "Remover",
               onConfirm: async () => {
-                downloadSources.value = await api.removeDownloadSource(s.id);
+                try {
+                  downloadSources.value = await api.removeDownloadSource(s.id);
+                } catch {
+                  // Keep the previous source list; the IPC layer already showed the error.
+                }
               },
             }),
         },
@@ -333,8 +346,14 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   const item = downloads.value.items.find((i) => i.id === id);
   const [files, setFiles] = useState<DownloadFiles | "error" | null>(null);
   const [adding, setAdding] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
   useHints([]);
   const extracting = item?.status === "extracting";
+  useEffect(() => {
+    const onFocus = () => setReloadTick((n) => n + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
   useEffect(() => {
     if (extracting) return;
     let alive = true;
@@ -342,7 +361,7 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
     return () => {
       alive = false;
     };
-  }, [id, extracting]);
+  }, [id, extracting, reloadTick]);
 
   if (!item) {
     return (
@@ -376,6 +395,7 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   const extract = async (path: string) => {
     try {
       await api.extractDownload(id, path);
+      setReloadTick((n) => n + 1);
       pushToast({ kind: "success", title: "Arquivos extraídos", body: item.title });
     } catch {
       // The reason is already on screen.
