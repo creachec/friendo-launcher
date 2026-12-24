@@ -54,6 +54,51 @@ fn remove_links(folder: &Path) {
     }
 }
 
+/// Removes symlinks and applies Mark-of-the-Web to extracted files.
+pub(crate) fn protect_output(folder: &Path) {
+    if !folder.exists() {
+        return;
+    }
+    remove_links(folder);
+    files::mark_from_internet(folder);
+}
+
+/// Minimum safe 7-Zip version (25.01 fixes CVE-2025-11001, CVE-2025-11002 and CVE-2025-55188).
+const MIN_SEVEN_ZIP: (u32, u32) = (25, 1);
+
+fn parse_seven_zip_version(output: &str) -> Option<(u32, u32)> {
+    for line in output.lines().take(5) {
+        let Some(rest) = line.trim().strip_prefix("7-Zip") else { continue };
+        for token in rest.split_whitespace() {
+            let Some((maj, min)) = token.split_once('.') else { continue };
+            if !maj.is_empty() && !min.is_empty() && maj.bytes().all(|b| b.is_ascii_digit()) && min.bytes().all(|b| b.is_ascii_digit()) {
+                return Some((maj.parse().ok()?, min.parse().ok()?));
+            }
+        }
+    }
+    None
+}
+
+fn check_seven_zip_version(program: &Path) -> Result<()> {
+    let out = quiet(program)
+        .arg("i")
+        .stdin(Stdio::null())
+        .output()
+        .context("não deu para verificar a versão do 7-Zip")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let Some(ver) = parse_seven_zip_version(&text) else {
+        bail!("Não deu para verificar a versão do 7-Zip instalado. Atualize para a versão 25.01 ou mais nova.");
+    };
+    if ver < MIN_SEVEN_ZIP {
+        bail!(
+            "Seu 7-Zip ({}.{:02}) está desatualizado e tem falhas de segurança conhecidas. Atualize para a versão 25.01 ou mais nova.",
+            ver.0,
+            ver.1
+        );
+    }
+    Ok(())
+}
+
 fn quiet(program: &Path) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
@@ -68,12 +113,13 @@ fn quiet(program: &Path) -> Command {
 
 /// Runs the installed 7-Zip into a new folder beside the archive.
 pub fn seven_zip(program: &Path, archive: &Path, password: Option<&str>, percent: &Percent) -> Result<PathBuf> {
+    check_seven_zip_version(program)?;
     let parent = archive.parent().ok_or_else(|| anyhow!("pasta inválida"))?;
     let output = files::staging_folder(parent);
     let mut switch = std::ffi::OsString::from("-o");
     switch.push(&output);
     let mut child = quiet(program)
-        .args(["x", "-y", "-bso0", "-bse2", "-bsp1"])
+        .args(["x", "-y", "-sccUTF-8", "-bso0", "-bse2", "-bsp1"])
         // Without a password 7-Zip would wait for someone to type it.
         .arg(format!("-p{}", password.unwrap_or_default()))
         .arg(switch)
@@ -116,10 +162,10 @@ pub fn seven_zip(program: &Path, archive: &Path, password: Option<&str>, percent
         // Created by this run, so nothing of the user's is in it. The archive is untouched.
         let _ = std::fs::remove_dir_all(&output);
         bail!(match status.code() {
-            _ if errors.contains("password") => "A senha não abre este arquivo.",
-            _ if errors.contains("not enough space") || errors.contains("no space") => "Faltou espaço no disco. Libere espaço ou use o HatchZip.",
+            _ if errors.contains("password") || errors.contains("senha") => "A senha não abre este arquivo.",
+            _ if errors.contains("not enough space") || errors.contains("no space") || errors.contains("espaço") => "Faltou espaço no disco. Libere espaço ou use o HatchZip.",
             Some(8) => "O 7-Zip ficou sem memória.",
-            _ => "O 7-Zip não conseguiu extrair. O arquivo pode estar incompleto ou danificado, e continua no disco.",
+            _ => "O 7-Zip não conseguiu extrair. Confira se há espaço livre; o arquivo pode estar incompleto ou danificado e continua no disco.",
         });
     }
     remove_links(&output);
@@ -148,7 +194,10 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
         bail!("Há sinais de outra extração nesta pasta. Extraia com o 7-Zip.");
     }
     let output = match resume {
-        Some(folder) if !paths.exists() && !primary.exists() => return Ok(folder.to_path_buf()),
+        Some(folder) if !paths.exists() && !primary.exists() => {
+            protect_output(folder);
+            return Ok(folder.to_path_buf());
+        }
         Some(folder) => folder.to_path_buf(),
         None => files::free_folder(archive.parent().ok_or_else(|| anyhow!("pasta inválida"))?, &files::archive_stem(archive)),
     };
@@ -164,7 +213,7 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
             engine::finish_orphaned(&mut journal, &paths).map_err(|e| anyhow!(friendly(&e)))?;
-            files::mark_from_internet(&output);
+            protect_output(&output);
             return Ok(output);
         }
         State::Resume(job, journal) => {
@@ -200,13 +249,14 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
         },
         keep_free: KEEP_FREE,
     };
-    match run.execute() {
+    let outcome = run.execute();
+    // Always strip links and apply MotW, even when partial files remain after an error or pause.
+    protect_output(&output);
+    match outcome {
         Ok(Outcome::Finished(_)) => {}
         Ok(Outcome::Paused) => bail!("A extração parou."),
         Err(e) => bail!("{}. Parte do arquivo já foi usada: só o HatchZip continua daqui.", friendly(&e).trim_end_matches('.')),
     }
-    remove_links(&output);
-    files::mark_from_internet(&output);
     Ok(output)
 }
 
@@ -286,5 +336,69 @@ mod tests {
             assert!(!dir.parent().unwrap().join("fora.txt").exists() && !dir.join("fora.txt").exists(), "{name}");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn parses_and_enforces_seven_zip_version() {
+        assert_eq!(parse_seven_zip_version("\n7-Zip 26.00 (x64) : Copyright (c) 1999-2026\n"), Some((26, 0)));
+        assert_eq!(parse_seven_zip_version("7-Zip [64] 25.01 : Copyright"), Some((25, 1)));
+        assert_eq!(parse_seven_zip_version("7-Zip (z) 24.09 (x64)"), Some((24, 9)));
+        assert!(parse_seven_zip_version("7-Zip 25.00 (x64)").unwrap() < MIN_SEVEN_ZIP);
+        assert!(parse_seven_zip_version("7-Zip 25.01 (x64)").unwrap() >= MIN_SEVEN_ZIP);
+        assert_eq!(parse_seven_zip_version("unrelated output"), None);
+    }
+
+    #[test]
+    fn extracts_a_real_rar_with_seven_zip_and_hatch() {
+        let rar = PathBuf::from(r"C:\Program Files\WinRAR\Rar.exe");
+        if !rar.is_file() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("friendo-rar-{}", uuid::Uuid::new_v4()));
+        let src = dir.join("src");
+        std::fs::create_dir_all(src.join("Nave")).unwrap();
+        let payload: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        std::fs::write(src.join("Nave/nave.exe"), b"MZ").unwrap();
+        std::fs::write(src.join("Nave/mapa.bin"), &payload).unwrap();
+
+        // 1. Non-solid RAR archive: works with both 7-Zip and HatchZip.
+        let non_solid = dir.join("Jogo.rar");
+        let ok = quiet(&rar)
+            .args(["a", "-ep1", "-r", "-s-", "-m3"])
+            .arg(&non_solid)
+            .arg(src.join("Nave"))
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok && non_solid.is_file());
+
+        if let Some(program) = installed() {
+            let out7z = seven_zip(&program, &non_solid, None, &Percent::default()).unwrap();
+            assert_eq!(std::fs::read(out7z.join("Nave/mapa.bin")).unwrap(), payload);
+            assert!(non_solid.is_file(), "7-Zip keeps the .rar");
+        }
+
+        let hatch_rar = dir.join("JogoHatch.rar");
+        std::fs::copy(&non_solid, &hatch_rar).unwrap();
+        let out_h = hatch(&hatch_rar, None, None, &Percent::default(), &|_| {}).unwrap();
+        assert_eq!(std::fs::read(out_h.join("Nave/mapa.bin")).unwrap(), payload);
+        assert!(!hatch_rar.exists(), "HatchZip consumes the non-solid .rar");
+
+        // 2. Solid RAR archive: HatchZip refuses without touching the archive.
+        let solid = dir.join("Solido.rar");
+        let ok_solid = quiet(&rar)
+            .args(["a", "-ep1", "-r", "-s", "-m3"])
+            .arg(&solid)
+            .arg(src.join("Nave"))
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok_solid && solid.is_file());
+        let before = std::fs::read(&solid).unwrap();
+        let err = hatch(&solid, None, None, &Percent::default(), &|_| panic!("solid rar must fail before starting")).unwrap_err();
+        assert!(err.to_string().contains("7-Zip"), "{err}");
+        assert_eq!(std::fs::read(&solid).unwrap(), before, "refused solid .rar stays intact");
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -438,7 +438,7 @@ impl Manager {
         let (limit, torrents, direct) = {
             let st = self.state();
             let torrents = st.saved.items.iter().filter(|i| st.running.contains_key(&i.id) && i.kind == LinkKind::Torrent).count() as u64;
-            (st.saved.settings.limit_kbps as u64 * 1024, torrents, st.running.len() as u64 - torrents)
+            (st.saved.settings.limit_kbps as u64 * 1024, torrents, (st.running.len() as u64).saturating_sub(torrents))
         };
         let share = |n: u64| if limit == 0 { 0 } else { (limit * n.max(1) / (torrents + direct).max(1)).min(limit) };
         self.engine.set_limit(share(torrents).min(u32::MAX as u64) as u32);
@@ -697,9 +697,14 @@ impl Manager {
 
     pub fn files(&self, id: &str, suggest: impl FnOnce(&Path) -> Option<PathBuf>) -> Result<FoundFiles> {
         let folder = self.finished_folder(id)?;
+        let unfinished = self.item(id)?.unfinished;
+        if let Some(u) = &unfinished {
+            // If the launcher closed mid-HatchZip extraction, protect partial output before listing programs.
+            extract::protect_output(&u.output);
+        }
         let suggested = suggest(&folder);
         let mut found = files::list_files(&folder, suggested.as_deref());
-        found.unfinished = self.item(id)?.unfinished.map(|u| u.archive);
+        found.unfinished = unfinished.map(|u| u.archive);
         Ok(found)
     }
 
@@ -731,6 +736,9 @@ impl Manager {
             let folder = item.folder.clone().filter(|_| item.status == Status::Completed).ok_or_else(|| anyhow!("este download ainda não terminou"))?;
             if !folder.is_dir() {
                 bail!("a pasta deste download não existe mais");
+            }
+            if method == Method::HatchZip && item.unfinished.as_ref().is_some_and(|u| u.archive != relative) {
+                bail!("Termine antes a extração que o HatchZip começou.");
             }
             item.status = Status::Extracting;
             st.extracting.insert(id.to_string(), percent.clone());
@@ -770,7 +778,11 @@ impl Manager {
                     };
                     let result = extract::hatch(&archive, password, resume.as_ref().map(|r| r.output.as_path()), &shown, &started);
                     if result.is_ok() || !extract::can_continue(&archive) {
-                        this.update(&own, |i| i.unfinished = None);
+                        this.update(&own, |i| {
+                            if i.unfinished.as_ref().is_some_and(|u| u.archive == name) {
+                                i.unfinished = None;
+                            }
+                        });
                     }
                     result
                 }
@@ -818,7 +830,9 @@ impl torrent::Host for TorrentHost<'_> {
         }
         self.manager.save();
         if self.ask && count > MAX_LISTED_FILES {
-            bail!(Fatal("Este torrent tem arquivos demais para escolher um a um. Baixe tudo.".into()));
+            self.manager.update(self.id, |i| i.ask_files = false);
+            self.manager.save();
+            bail!(Fatal("Este torrent tem arquivos demais para escolher um a um. Tente de novo para baixar tudo.".into()));
         }
         if self.ask && count > 1 {
             bail!(NeedsChoice);
@@ -1055,6 +1069,48 @@ mod tests {
         assert!(b.manager.start(new("X", &["http://127.0.0.1/a.zip".into()])).is_err());
         assert!(b.manager.start(new("X", &[])).is_err());
         assert!(b.manager.set_settings("relativa", 1, 0).is_err());
+        std::fs::remove_dir_all(&b.dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn guards_choose_files_after_complete_and_preserves_unfinished_hatch() {
+        use super::torrent::Host as _;
+        let b = bench();
+        let dir = b.dir.join("jogos/Teste");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.zip"), b"x").unwrap();
+        std::fs::write(dir.join("b.zip"), b"y").unwrap();
+        let id = "item-guard".to_string();
+        {
+            let mut st = b.manager.state();
+            st.saved.items.push(Item {
+                id: id.clone(),
+                title: "Teste".into(),
+                status: Status::Failed,
+                complete: true,
+                parent: b.dir.join("jogos"),
+                folder: Some(dir.clone()),
+                torrent_files: vec![TorrentFile { path: "a.zip".into(), size: 1 }, TorrentFile { path: "b.zip".into(), size: 1 }],
+                ask_files: true,
+                unfinished: Some(Unfinished { archive: "a.zip".into(), output: dir.join("a") }),
+                ..Default::default()
+            });
+        }
+        // choose_files refuses when complete == true even if status == Failed (rename failed).
+        assert!(b.manager.choose_files(&id, vec![0]).await.is_err());
+
+        // HatchZip refuses extracting b.zip while a.zip is unfinished and keeps a.zip's record.
+        b.manager.update(&id, |i| i.status = Status::Completed);
+        let err = b.manager.extract(&id, "b.zip", Method::HatchZip, None).await.unwrap_err();
+        assert!(err.to_string().contains("Termine antes"), "{err}");
+        assert_eq!(b.manager.item(&id).unwrap().unfinished.as_ref().map(|u| u.archive.as_str()), Some("a.zip"));
+
+        // Over-limit torrent disables ask_files so retrying downloads everything.
+        let live = Live::default();
+        let host = TorrentHost { manager: &b.manager, id: &id, live: &live, ask: true, only: None };
+        let huge: Vec<TorrentFile> = (0..=MAX_LISTED_FILES).map(|n| TorrentFile { path: format!("f{n}.bin"), size: 1 }).collect();
+        assert!(host.files(huge).is_err());
+        assert!(!b.manager.item(&id).unwrap().ask_files);
         std::fs::remove_dir_all(&b.dir).unwrap();
     }
 }

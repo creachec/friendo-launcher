@@ -36,9 +36,12 @@ export function ExtractDialog({ entry }: ScreenProps) {
   useHints([]);
   useEffect(() => {
     let alive = true;
-    void api.extractionOptions(id).then((o) => alive && setOptions(o));
+    const load = () => void api.extractionOptions(id).then((o) => alive && setOptions(o));
+    load();
+    window.addEventListener("focus", load);
     return () => {
       alive = false;
+      window.removeEventListener("focus", load);
     };
   }, [id]);
   const run = (method: ExtractMethod) => {

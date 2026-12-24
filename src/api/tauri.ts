@@ -479,6 +479,7 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "catalog_shelves",
   "catalog_search",
   "catalog_details",
+  "catalog_download_options",
   "save_library_roots",
 ]);
 

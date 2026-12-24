@@ -296,3 +296,35 @@ it("releia a pasta ao recuperar foco da janela após extração externa", async 
   expect(filesSpy).toHaveBeenCalledTimes(2);
   expect(button("dlf:p:Extraido.exe")).not.toBeNull();
 });
+
+it("detecta o 7-Zip ao voltar para o diálogo de extração", async () => {
+  const opts = vi
+    .spyOn(api, "extractionOptions")
+    .mockResolvedValueOnce({ sevenZip: false, freeBytes: 80 * GB })
+    .mockResolvedValueOnce({ sevenZip: true, freeBytes: 80 * GB });
+  const extract = vi.spyOn(api, "extractDownload").mockResolvedValue();
+  await show("extract", { downloadId: "d1", path: "jogo.rar", size: 20 * GB });
+  expect(button("ex:get")).not.toBeNull();
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await settle();
+  expect(opts).toHaveBeenCalledTimes(2);
+  expect(button("ex:get")).toBeNull();
+  await click("ex:7z");
+  expect(extract).toHaveBeenCalledExactlyOnceWith("d1", "jogo.rar", "sevenZip");
+});
+
+it("diferencia falha de consulta nas fontes de ausência de resultados no catálogo", async () => {
+  downloadSources.value = [source];
+  games.value = [];
+  vi.spyOn(api, "catalogDetails").mockResolvedValue({ appId: 7, title: "Nave Livre", description: "Uma nave.", hero: null, genres: [], developer: null, release: null, price: "R$ 10,00", score: null, screenshots: [] });
+  const opts = vi
+    .spyOn(api, "catalogDownloadOptions")
+    .mockRejectedValueOnce(new Error("falha interna"))
+    .mockResolvedValueOnce([option]);
+  await show("catalog-game", { appId: 7, title: "Nave Livre", image: "x.jpg" });
+  expect(root.textContent).not.toContain("Nenhuma das suas fontes tem este jogo");
+  expect(button("cg:retry-sources")).not.toBeNull();
+  await click("cg:retry-sources");
+  expect(opts).toHaveBeenCalledTimes(2);
+  expect(button("dlo:s1:3")).not.toBeNull();
+});

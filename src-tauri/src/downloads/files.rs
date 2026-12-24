@@ -175,18 +175,20 @@ pub fn list_files(folder: &Path, suggested: Option<&Path>) -> FoundFiles {
         .filter(|e| e.file_type().is_file());
     for entry in entries {
         let ext = extension(entry.path());
-        let mut size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        let list = if PROGRAMS.contains(&ext.as_str()) {
-            &mut found.programs
-        } else if counts_as_archive(entry.path()) {
-            size = archive_size(entry.path());
-            &mut found.archives
-        } else {
+        let is_program = PROGRAMS.contains(&ext.as_str());
+        let is_archive = !is_program && counts_as_archive(entry.path());
+        if !is_program && !is_archive {
             continue;
-        };
+        }
+        let list = if is_program { &mut found.programs } else { &mut found.archives };
         if list.len() >= MAX_LISTED {
             continue;
         }
+        let size = if is_archive {
+            archive_size(entry.path())
+        } else {
+            entry.metadata().map(|m| m.len()).unwrap_or(0)
+        };
         let Some(path) = relative(entry.path()) else { continue };
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         let installer = ext == "msi" || ["setup", "install"].iter().any(|w| name.contains(w));
