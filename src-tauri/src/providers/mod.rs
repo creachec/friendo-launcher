@@ -109,9 +109,22 @@ pub async fn scan_all_providers(
         Err(e) => warnings.push(format!("Extra stores scan falhou: {e}")),
     }
 
-    for folder in game_folders(db) {
-        let found = loose::scan(&folder, &discovered);
-        discovered.extend(found);
+    let loose_folders = game_folders(db);
+    if !loose_folders.is_empty() {
+        let prev = std::mem::take(&mut discovered);
+        match tokio::task::spawn_blocking(move || {
+            let mut all = prev;
+            for folder in loose_folders {
+                let found = loose::scan(&folder, &all);
+                all.extend(found);
+            }
+            all
+        })
+        .await
+        {
+            Ok(all) => discovered = all,
+            Err(e) => warnings.push(format!("Varredura de pastas de jogos falhou: {e}")),
+        }
     }
 
     // Smart cross-provider deduplication: suppress Steam non-Steam shortcuts whose title matches

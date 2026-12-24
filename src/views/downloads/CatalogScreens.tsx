@@ -94,7 +94,7 @@ export function CatalogGameScreen({ entry }: ScreenProps) {
   const appId = Number(entry.params.appId);
   const title = String(entry.params.title ?? "");
   const [details, setDetails] = useState<CatalogDetails | null | "loading">("loading");
-  const [options, setOptions] = useState<DownloadOption[] | null>(null);
+  const [options, setOptions] = useState<DownloadOption[] | "error" | null>(null);
   const sources = downloadSources.value;
   useHints([]);
   useEffect(() => {
@@ -104,13 +104,18 @@ export function CatalogGameScreen({ entry }: ScreenProps) {
       alive = false;
     };
   }, [appId]);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
-    void api.catalogDownloadOptions(appId, title).then((o) => alive && setOptions(o));
+    setOptions(null);
+    api.catalogDownloadOptions(appId, title).then(
+      (o) => alive && setOptions(o),
+      () => alive && setOptions("error"),
+    );
     return () => {
       alive = false;
     };
-  }, [appId, title, sources]);
+  }, [appId, title, sources, optionsAttempt]);
   const d = details === "loading" ? null : details;
   const owned = ownedGame({ appId, title }, libraryGames.value);
   const facts = [d?.developer, d?.release, ...(d?.genres ?? [])].filter(Boolean).join(" · ");
@@ -129,10 +134,13 @@ export function CatalogGameScreen({ entry }: ScreenProps) {
         </div>
       </div>
       {sources.length > 0 && (
-        <FormSection title="Nas suas fontes" desc={options?.length ? "Encontradas pelo nome do jogo. Confira o título antes de baixar." : undefined}>
+        <FormSection title="Nas suas fontes" desc={Array.isArray(options) && options.length ? "Encontradas pelo nome do jogo. Confira o título antes de baixar." : undefined}>
           {!options && <p class="t-body" role="status">Procurando…</p>}
-          {options && !options.length && <p class="t-body" role="status">Nenhuma das suas fontes tem este jogo.</p>}
-          {options && <OptionRows options={options} gameId={null} />}
+          {options === "error" && (
+            <ActionRow id="cg:retry-sources" icon={RefreshCw} label="Não deu para consultar suas fontes. Tentar de novo" hint="Tentar" onConfirm={() => setOptionsAttempt((n) => n + 1)} />
+          )}
+          {Array.isArray(options) && !options.length && <p class="t-body" role="status">Nenhuma das suas fontes tem este jogo.</p>}
+          {Array.isArray(options) && <OptionRows options={options} gameId={null} />}
         </FormSection>
       )}
       {d?.description && <ReadBlock id="cg:about" title="Sobre o jogo">{d.description}</ReadBlock>}

@@ -137,16 +137,37 @@ pub fn pick_executable(folder: &Path) -> Option<PathBuf> {
     best
 }
 
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// Whether a folder may be searched for games. Each folder inside it counts as one game, so
 /// a whole drive or a Windows folder would fill the library with programs.
 pub fn check_folder(path: &Path) -> Result<(), &'static str> {
-    let key = path_key(path);
-    if !path.is_absolute() || path.parent().is_none() {
+    if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err("Escolha uma pasta, não o disco inteiro.");
     }
-    let has = |name: &str| std::env::var_os(name).is_some_and(|v| path_key(Path::new(&v)) == key);
+    let norm = normalize_path(path);
+    if !norm.is_absolute() || norm.parent().is_none() {
+        return Err("Escolha uma pasta, não o disco inteiro.");
+    }
+    let key = path_key(&norm);
+    let has = |name: &str| std::env::var_os(name).is_some_and(|v| path_key(&normalize_path(Path::new(&v))) == key);
     let system = std::env::var_os("SystemRoot").is_some_and(|v| {
-        let root = path_key(Path::new(&v));
+        let root = path_key(&normalize_path(Path::new(&v)));
         key == root || key.starts_with(&format!("{root}\\"))
     });
     if system || ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].iter().any(|n| has(n)) {
@@ -169,7 +190,7 @@ pub fn scan<'a>(root: &Path, known: impl IntoIterator<Item = &'a GameRecord>) ->
             let mut p = Path::new(path);
             while let Some(parent) = p.parent() {
                 if path_key(parent) == path_key(root) {
-                    if g.executable_path.as_deref().map_or(true, |exe| Path::new(exe).is_file()) {
+                    if g.executable_path.as_deref().is_none_or(|exe| Path::new(exe).is_file()) {
                         occupied.insert(path_key(p));
                     }
                     break;
@@ -251,7 +272,7 @@ mod tests {
         assert!(check_folder(&std::env::temp_dir().join("Jogos")).is_ok());
         assert!(check_folder(Path::new("Jogos")).is_err());
         #[cfg(windows)]
-        for bad in [r"D:\", r"C:\Windows\System32", r"c:\program files\", r"C:\Program Files (x86)"] {
+        for bad in [r"D:\", r"C:\Games\..", r"C:\Windows\System32", r"c:\program files\", r"C:\Program Files (x86)"] {
             assert!(check_folder(Path::new(bad)).is_err(), "{bad}");
         }
     }

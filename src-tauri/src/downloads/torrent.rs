@@ -156,17 +156,22 @@ impl Engine {
             _ = stop.cancelled() => bail!(Stopped),
             s = self.session(known) => s?,
         };
-        let torrent = tokio::select! {
+        let (torrent, remembered) = tokio::select! {
             _ = stop.cancelled() => bail!(Stopped),
             t = async {
                 match self.remembered(&session, had, folder).await {
-                    Some(t) => Ok(t),
-                    None => self.open(&session, net, uri, folder, host).await,
+                    Some(t) => Ok((t, true)),
+                    None => self.open(&session, net, uri, folder, host).await.map(|t| (t, false)),
                 }
             } => t?,
         };
         if let Some(only) = only {
             session.update_only_files(&torrent, &only.iter().copied().collect()).await?;
+        } else if remembered {
+            let count = torrent.with_metadata(|m| m.file_infos.len()).unwrap_or(0);
+            if count > 0 {
+                session.update_only_files(&torrent, &(0..count).collect()).await?;
+            }
         }
         if torrent.is_paused() {
             session.unpause(&torrent).await?;
