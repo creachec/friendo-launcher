@@ -143,6 +143,86 @@ pub fn merge_into(game: &mut crate::models::GameRecord, tags: &[String], max_loc
     }
 }
 
+/// Parses Skraper / EmulationStation `<players>` strings such as `"1"`, `"1-4"`,
+/// `"2-4"`, `"4"`, `"1-2 (Co-op)"` into normalized play-mode tags and max local players.
+pub fn from_players_text(raw: &str) -> (Vec<String>, Option<u8>) {
+    let text = raw.trim();
+    if text.is_empty() {
+        return (Vec::new(), None);
+    }
+    let mut nums = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if let Ok(v) = cur.parse::<u16>() {
+                nums.push(v);
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        if let Ok(v) = cur.parse::<u16>() {
+            nums.push(v);
+        }
+    }
+    let Some(&max_raw) = nums.iter().max() else {
+        return (Vec::new(), None);
+    };
+    if max_raw == 0 {
+        return (Vec::new(), None);
+    }
+    let max_players = u8::try_from(max_raw.min(64)).unwrap_or(64);
+    let min_players = nums.iter().copied().min().unwrap_or(1);
+    let low = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    if min_players <= 1 {
+        push(&mut out, SINGLE);
+    }
+    if max_players >= 2 {
+        push(&mut out, MULTIPLAYER);
+        push(&mut out, SHARED_SCREEN);
+        if low.contains("co-op") || low.contains("coop") {
+            push(&mut out, COOP);
+            push(&mut out, COOP_LOCAL);
+        } else {
+            push(&mut out, PVP_LOCAL);
+        }
+        return (normalize(&out), Some(max_players));
+    }
+    (normalize(&out), Some(1))
+}
+
+/// Applies a user's manual couch-player choice (`None` = clear to automatic,
+/// `Some(1)` = solo only, `Some(n >= 2)` = couch multiplayer up to `n` players).
+pub fn apply_manual_couch(existing: &[String], max_players: Option<u8>) -> (Vec<String>, Option<u8>) {
+    let mut tags: Vec<String> = existing
+        .iter()
+        .filter(|t| !matches!(t.as_str(), COOP_LOCAL | PVP_LOCAL | SHARED_SCREEN))
+        .cloned()
+        .collect();
+    match max_players {
+        None => (normalize(&tags), None),
+        Some(0 | 1) => {
+            push(&mut tags, SINGLE);
+            (normalize(&tags), None)
+        }
+        Some(n) => {
+            let capped = n.min(64);
+            push(&mut tags, MULTIPLAYER);
+            push(&mut tags, SHARED_SCREEN);
+            // Preserve existing local co-op/pvp intent if present; otherwise keep shared_screen.
+            for tag in existing {
+                if matches!(tag.as_str(), COOP_LOCAL | PVP_LOCAL) {
+                    push(&mut tags, tag);
+                }
+            }
+            (normalize(&tags), Some(capped))
+        }
+    }
+}
+
 /// The extra IGDB fields to ask for (appended to the `fields` list).
 pub const IGDB_FIELDS: &str = "game_modes.name,multiplayer_modes.offlinecoop,multiplayer_modes.offlinecoopmax,\
 multiplayer_modes.offlinemax,multiplayer_modes.onlinecoop,multiplayer_modes.onlinemax,multiplayer_modes.splitscreen";
@@ -181,6 +261,35 @@ mod tests {
         assert_eq!(tags, vec![SINGLE, COOP, COOP_LOCAL, COOP_ONLINE, SHARED_SCREEN, PVP_LOCAL]);
         assert_eq!(max, Some(4));
         assert_eq!(from_igdb(&json!({})), (Vec::new(), None));
+    }
+
+    #[test]
+    fn skraper_players_text_maps_couch_multiplayer() {
+        let (tags, max) = from_players_text("1-4");
+        assert_eq!(max, Some(4));
+        assert!(tags.contains(&SHARED_SCREEN.to_string()));
+        assert!(tags.contains(&PVP_LOCAL.to_string()));
+        assert!(tags.contains(&SINGLE.to_string()));
+
+        let (coop_tags, coop_max) = from_players_text("1-2 Co-op");
+        assert_eq!(coop_max, Some(2));
+        assert!(coop_tags.contains(&COOP_LOCAL.to_string()));
+
+        let (solo_tags, solo_max) = from_players_text("1");
+        assert_eq!(solo_tags, vec![SINGLE]);
+        assert_eq!(solo_max, Some(1));
+    }
+
+    #[test]
+    fn manual_couch_players_sets_and_clears_local_tags() {
+        let (tags, max) = apply_manual_couch(&[SINGLE.into(), CONTROLLER.into()], Some(4));
+        assert_eq!(max, Some(4));
+        assert!(tags.contains(&SHARED_SCREEN.to_string()));
+        assert!(tags.contains(&CONTROLLER.to_string()));
+
+        let (solo, solo_max) = apply_manual_couch(&tags, Some(1));
+        assert_eq!(solo_max, None);
+        assert!(!solo.contains(&SHARED_SCREEN.to_string()));
     }
 
     #[test]

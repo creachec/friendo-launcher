@@ -3,7 +3,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { messagesByChannel, profile, voiceCall } from "../state/appStore";
 import type { DirectMessage } from "../types";
-import { currentRoom, joinRoom, leaveRoom, loadMessages, send, startSocialLive, voiceAudio } from "./socialService";
+import { attachStream, currentRoom, joinRoom, leaveRoom, loadMessages, send, setStreamVolume, startSocialLive, stopWatchingStream, streamMuted, streams, streamVolume, toggleStreamMute, voiceAudio, watchingStreamId } from "./socialService";
 
 const originalProfile = profile.peek();
 const invite: DirectMessage = {
@@ -122,11 +122,21 @@ it("preserva convite já presente no cache quando chega eco ao vivo durante reca
 });
 
 describe("salas de voz sem vazamento de microfone em saída e troca rápida", () => {
+  interface FakePub {
+    kind: string;
+    source: string;
+    subscribed: boolean;
+    setSubscribed: ReturnType<typeof vi.fn>;
+    setVideoQuality: ReturnType<typeof vi.fn>;
+  }
   interface FakeRoomRecord {
     token: string;
+    connectOpts?: { autoSubscribe?: boolean };
     connected: boolean;
     mic: boolean;
     disconnected: boolean;
+    handlers: Map<string, Array<(...args: unknown[]) => void>>;
+    remoteParticipants: Map<string, { identity: string; name?: string; trackPublications: Map<string, FakePub> }>;
   }
 
   let rooms: FakeRoomRecord[] = [];
@@ -140,20 +150,33 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
     vi.doMock("livekit-client", () => {
       class FakeRoom {
         rec: FakeRoomRecord;
+        remoteParticipants: FakeRoomRecord["remoteParticipants"];
         localParticipant = {
           setMicrophoneEnabled: async (on: boolean) => {
             this.rec.mic = on;
           },
         };
         constructor() {
-          this.rec = { token: "", connected: false, mic: false, disconnected: false };
+          this.remoteParticipants = new Map();
+          this.rec = {
+            token: "",
+            connected: false,
+            mic: false,
+            disconnected: false,
+            handlers: new Map(),
+            remoteParticipants: this.remoteParticipants,
+          };
           rooms.push(this.rec);
         }
-        on() {
+        on(event: string, cb: (...args: unknown[]) => void) {
+          const list = this.rec.handlers.get(event) ?? [];
+          list.push(cb);
+          this.rec.handlers.set(event, list);
           return this;
         }
-        async connect(_url: string, token: string) {
+        async connect(_url: string, token: string, opts?: { autoSubscribe?: boolean }) {
           this.rec.token = token;
+          this.rec.connectOpts = opts;
           if (holdConnect) await holdConnect(token);
           this.rec.connected = true;
         }
@@ -165,9 +188,13 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
       }
       return {
         Room: FakeRoom,
+        VideoQuality: { LOW: 0, MEDIUM: 1, HIGH: 2 },
         RoomEvent: {
+          TrackPublished: "TrackPublished",
+          TrackUnpublished: "TrackUnpublished",
           TrackSubscribed: "TrackSubscribed",
           TrackUnsubscribed: "TrackUnsubscribed",
+          ParticipantDisconnected: "ParticipantDisconnected",
           ActiveSpeakersChanged: "ActiveSpeakersChanged",
           Disconnected: "Disconnected",
         },
@@ -361,5 +388,94 @@ describe("salas de voz sem vazamento de microfone em saída e troca rápida", ()
 
     finishOldLeave({ connected: false, muted: false, deafened: false, participants: [] });
     await oldLeave;
+  });
+
+  it("não assina nem toca áudio de transmissão sozinha; só abre sob demanda e controla volume independente", async () => {
+    ipc.mockImplementation((cmd: string) => {
+      if (cmd === "join_voice_channel") return Promise.resolve(makeJoin("chS", "Sala Stream", "tok_stream"));
+      return Promise.resolve({ connected: false, muted: false, deafened: false, participants: [] });
+    });
+
+    await joinRoom({ id: "chS", name: "Sala Stream", guildId: "g1" });
+    await vi.waitFor(() => expect(voiceAudio.value).toBe("on"));
+    const rec = rooms[rooms.length - 1];
+    expect(rec.connectOpts).toEqual({ autoSubscribe: false });
+
+    const mkPub = (kind: string, source: string): FakePub => {
+      const pub: FakePub = {
+        kind,
+        source,
+        subscribed: false,
+        setSubscribed: vi.fn((on: boolean) => { pub.subscribed = on; }),
+        setVideoQuality: vi.fn(),
+      };
+      return pub;
+    };
+
+    const voicePub = mkPub("audio", "microphone");
+    const friendMic = { identity: "u2", name: "Bia", trackPublications: new Map([["mic", voicePub]]) };
+    rec.remoteParticipants.set("u2", friendMic);
+    for (const cb of rec.handlers.get("TrackPublished") ?? []) cb(voicePub, friendMic);
+    expect(voicePub.subscribed).toBe(true);
+
+    // Friend starts screen sharing with audio (~tela): must NOT subscribe automatically!
+    const vidPub = mkPub("video", "screen_share");
+    const audPub = mkPub("audio", "screen_share_audio");
+    const streamer = { identity: "u2~tela", name: "Bia~tela", trackPublications: new Map([["v", vidPub], ["a", audPub]]) };
+    rec.remoteParticipants.set("u2~tela", streamer);
+    for (const cb of rec.handlers.get("TrackPublished") ?? []) {
+      cb(vidPub, streamer);
+      cb(audPub, streamer);
+    }
+    expect(streams.value).toEqual([{ id: "u2~tela", name: "Bia~tela", hasAudio: true }]);
+    expect(vidPub.subscribed).toBe(false);
+    expect(audPub.subscribed).toBe(false);
+
+    // Even if a stray screen_share_audio subscription arrives while NOT watching, it is rejected.
+    const strayEl = document.createElement("audio");
+    const strayTrack = { kind: "audio", source: "screen_share_audio", attach: vi.fn(() => strayEl), detach: vi.fn(() => [strayEl]), setVolume: vi.fn() };
+    for (const cb of rec.handlers.get("TrackSubscribed") ?? []) cb(strayTrack, audPub, streamer);
+    expect(strayTrack.attach).not.toHaveBeenCalled();
+
+    // User clicks "Assistir": subscribes to video + audio and respects independent stream volume & mute.
+    const stage = document.createElement("div");
+    const cleanup = attachStream("u2~tela", stage);
+    expect(watchingStreamId.value).toBe("u2~tela");
+    expect(vidPub.subscribed).toBe(true);
+    expect(audPub.subscribed).toBe(true);
+
+    const streamAudioEl = document.createElement("audio");
+    const streamAudioTrack = { kind: "audio", source: "screen_share_audio", attach: vi.fn(() => streamAudioEl), detach: vi.fn(() => [streamAudioEl]), setVolume: vi.fn() };
+    const streamVideoEl = document.createElement("video");
+    const streamVideoTrack = { kind: "video", source: "screen_share", attach: vi.fn(() => streamVideoEl), detach: vi.fn(() => [streamVideoEl]) };
+    for (const cb of rec.handlers.get("TrackSubscribed") ?? []) {
+      cb(streamAudioTrack, audPub, streamer);
+      cb(streamVideoTrack, vidPub, streamer);
+    }
+    expect(stage.contains(streamVideoEl)).toBe(true);
+    setStreamVolume(0.35);
+    expect(streamVolume.value).toBe(0.35);
+    expect(streamAudioEl.volume).toBeCloseTo(0.35);
+    expect(streamAudioTrack.setVolume).toHaveBeenLastCalledWith(0.35);
+
+    toggleStreamMute();
+    expect(streamMuted.value).toBe(true);
+    expect(streamAudioEl.muted).toBe(true);
+    expect(streamAudioTrack.setVolume).toHaveBeenLastCalledWith(0);
+
+    // If voice participant `u2` disconnects while `u2~tela` is still streaming, `u2~tela` audio and video stay intact.
+    rec.remoteParticipants.delete("u2");
+    for (const cb of rec.handlers.get("ParticipantDisconnected") ?? []) cb(friendMic);
+    expect(document.body.contains(streamAudioEl)).toBe(true);
+    expect(stage.contains(streamVideoEl)).toBe(true);
+
+    // Stopping unsubscribes and removes stream media immediately.
+    cleanup();
+    stopWatchingStream();
+    expect(watchingStreamId.value).toBeNull();
+    expect(vidPub.subscribed).toBe(false);
+    expect(audPub.subscribed).toBe(false);
+    expect(document.body.contains(streamAudioEl)).toBe(false);
+    await leaveRoom();
   });
 });

@@ -481,6 +481,7 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "catalog_details",
   "catalog_download_options",
   "save_library_roots",
+  "set_game_couch_players",
 ]);
 
 async function safeInvoke<T>(
@@ -672,6 +673,26 @@ export function fillMissingArt(force = false): Promise<number> {
  */
 export function fillPlayModes(refresh = false): Promise<number> {
   return safeInvoke("fill_play_modes", { refresh }, () => 0);
+}
+
+/** Lets the user set or clear local couch-multiplayer players for any game. */
+export function setGameCouchPlayers(gameId: string, maxPlayers: number | null): Promise<GameRecord> {
+  return safeInvoke("set_game_couch_players", { gameId, maxPlayers }, () => {
+    const base = memGames.find((g) => g.id === gameId) ?? memGames[0];
+    const tags = (base.playModes ?? []).filter((t: string) => !["coop_local", "pvp_local", "shared_screen"].includes(t));
+    if (maxPlayers && maxPlayers >= 2) tags.push("multiplayer", "shared_screen");
+    else if (maxPlayers === 1 && !tags.includes("single")) tags.push("single");
+    const updated: GameRecord = {
+      ...base,
+      id: gameId,
+      playModes: tags,
+      maxLocalPlayers: maxPlayers && maxPlayers >= 2 ? maxPlayers : null,
+      playModesCheckedAt: maxPlayers !== null ? Date.now() : null,
+    };
+    const idx = memGames.findIndex((g) => g.id === gameId);
+    if (idx >= 0) memGames[idx] = updated;
+    return updated;
+  });
 }
 
 /** Prefetches short game music themes in the background after library sync. */
@@ -1305,11 +1326,13 @@ export function nvidiaStatus(): Promise<NvidiaStatus> {
 /** The game going out to a Friendo Voice room (native capture, published as "<id>~tela"). */
 /** One connected XInput pad's power (see `src-tauri/src/input/battery.rs`). */
 export interface ControllerBattery {
-  /** XInput slot 0-3 (player 1-4). */
+  /** Player slot 0-3 (player 1-4). */
   slot: number;
   source: "wired" | "battery" | "unknown";
   level: "empty" | "low" | "medium" | "full" | null;
   percent: number | null;
+  name?: string;
+  exactPercent?: boolean;
 }
 
 /** Battery of the connected pads. Outside Tauri (preview/tests) there are none. */
@@ -1846,7 +1869,7 @@ export function chooseTorrentFiles(downloadId: string, picked: number[]): Promis
   return safeInvoke("choose_torrent_files", { downloadId, picked }, () => undefined);
 }
 
-const driveOff = (): DriveStatus => ({ hasClient: false, connected: false, account: null });
+const driveOff = (): DriveStatus => ({ hasClient: false, hasPersonalClient: false, brokerAvailable: false, usingSharedBroker: false, connected: false, account: null });
 
 export function savesState(gameId: string): Promise<SavesState> {
   return safeInvoke("saves_state", { gameId }, () => ({ folders: [], auto: false, backups: [], driveConnected: false }));

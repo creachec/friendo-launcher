@@ -144,11 +144,22 @@ export function cleanTitle(raw: string): string {
     const inner = typeof paren === "string" ? paren : bracket;
     return isRomTagGroup(inner) ? " " : full;
   });
-  return withoutTags
+  const base = withoutTags
     .replace(/[™®©]/g, "")
     .replace(/[_]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  // Strip bare trailing ROM version tags like "v1.0" or "v1.2.3" while preserving Roman numerals ("GTA V").
+  const words = base.split(" ");
+  while (words.length > 1) {
+    const last = words[words.length - 1];
+    if (/^v\d+(?:\.\d+)*[a-z]?$/i.test(last)) {
+      words.pop();
+      continue;
+    }
+    break;
+  }
+  return words.join(" ");
 }
 
 export function normalizeTitle(raw: string): string {

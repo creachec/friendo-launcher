@@ -32,9 +32,10 @@ const LEVEL_WORDS: Record<NonNullable<api.ControllerBattery["level"]>, string> =
  * steps, so words are more honest than a fake percentage.
  */
 export function batteryLabel(pad: api.ControllerBattery): string {
-  const who = `Controle ${pad.slot + 1}`;
-  if (pad.source === "wired") return `${who}: no cabo`;
+  const who = pad.name?.trim() || `Controle ${pad.slot + 1}`;
+  if (pad.source === "wired") return `${who}: no cabo ou receptor 2.4 GHz (sem leitura de bateria)`;
   if (pad.source === "unknown" || !pad.level) return `${who}: bateria desconhecida`;
+  if (pad.exactPercent && pad.percent !== null) return `${who}: bateria ${pad.percent}%`;
   return `${who}: ${LEVEL_WORDS[pad.level]}`;
 }
 

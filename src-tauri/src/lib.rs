@@ -185,6 +185,19 @@ async fn fill_play_modes(
     Ok(changed)
 }
 
+/// Lets the user set or clear local couch-multiplayer players for any game (especially ROMs).
+#[tauri::command]
+fn set_game_couch_players(
+    state: State<'_, AppState>,
+    game_id: String,
+    max_players: Option<u8>,
+) -> Result<GameRecord, String> {
+    state
+        .db
+        .set_manual_couch_players(&game_id, max_players)
+        .map_err(err_str)
+}
+
 /// Last battery reading of the connected XInput pads (empty when none).
 #[tauri::command]
 fn get_controller_battery() -> Vec<input::battery::ControllerBattery> {
@@ -2919,6 +2932,7 @@ pub fn run() {
             download_commands::open_download_folder,
             get_controller_battery,
             fill_play_modes,
+            set_game_couch_players,
             refresh_local_installs,
             scan_library,
             list_games,

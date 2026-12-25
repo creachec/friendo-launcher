@@ -40,12 +40,15 @@ impl Default for Endpoints {
     }
 }
 
-/// The user's OAuth client ("App para computador") and, after connecting, the refresh token.
+/// OAuth client credentials: either the user's own Google Cloud Desktop client
+/// (`client_id` + `client_secret`) or the launcher's shared OAuth PKCE broker
+/// (`broker_url`, keeping the app's `client_secret` strictly server-side).
 #[derive(Clone, Default)]
 pub struct Credentials {
     pub client_id: String,
     pub client_secret: String,
     pub refresh_token: String,
+    pub broker_url: Option<String>,
 }
 
 /// Google no longer accepts the saved connection: the user has to connect again.
@@ -130,6 +133,15 @@ impl Drive {
         Ok(access)
     }
 
+    fn map_token_error(body: &Value) -> anyhow::Error {
+        match body["error"].as_str().unwrap_or_default() {
+            "invalid_grant" => Expired.into(),
+            "invalid_client" | "unauthorized_client" => anyhow!("O Google não reconheceu o Client ID e o Client Secret. Confira os dois."),
+            "oauth_not_configured" => anyhow!("A entrada direta pelo Google ainda não foi ativada no servidor compartilhado. Use a opção Chave própria ou ative no servidor."),
+            other => anyhow!("O Google recusou a ligação ({other})."),
+        }
+    }
+
     async fn token(&self, form: &[(&str, &str)]) -> Result<Value> {
         let response = self.http.post(&self.at.token).form(form).send().await.context("sem conexão com o Google")?;
         let ok = response.status().is_success();
@@ -137,16 +149,56 @@ impl Drive {
         if ok {
             return Ok(body);
         }
-        match body["error"].as_str().unwrap_or_default() {
-            "invalid_grant" => Err(Expired.into()),
-            "invalid_client" | "unauthorized_client" => bail!("O Google não reconheceu o Client ID e o Client Secret. Confira os dois."),
-            other => bail!("O Google recusou a ligação ({other})."),
+        Err(Self::map_token_error(&body))
+    }
+
+    async fn broker_post(&self, broker_url: &str, path: &str, payload: &Value) -> Result<Value> {
+        let url = format!("{}/{path}", broker_url.trim_end_matches('/'));
+        let response = self.http.post(url).json(payload).send().await.context("sem conexão com o serviço de login do Google")?;
+        let ok = response.status().is_success();
+        let body: Value = response.json().await.context("resposta inesperada do serviço de login")?;
+        if ok {
+            return Ok(body);
         }
+        Err(Self::map_token_error(&body))
+    }
+
+    /// Queries the shared metadata proxy for its public Google OAuth `clientId`.
+    /// Returns `Ok(None)` when explicitly disabled or on HTTP 404 (older proxy), and `Err`
+    /// on transient transport/5xx errors so callers never cache temporary failures.
+    pub async fn broker_config(&self, broker_url: &str) -> Result<Option<String>> {
+        let url = format!("{}/v1/oauth/google-drive/config", broker_url.trim_end_matches('/'));
+        let response = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+            .context("sem conexão com o servidor compartilhado")?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            bail!("servidor compartilhado respondeu com erro {}", response.status().as_u16());
+        }
+        let body: Value = response.json().await.context("resposta inesperada do servidor")?;
+        let enabled = body["enabled"].as_bool().unwrap_or(false);
+        let client_id = body["clientId"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        Ok(if enabled { client_id } else { None })
     }
 
     /// Opens Google's sign-in in the user's browser and waits for the answer on this PC only.
     /// Returns the refresh token.
     pub async fn connect(&self, who: &Credentials, open: impl FnOnce(&str) -> Result<()>) -> Result<String> {
+        let using_broker = who.broker_url.as_deref().is_some() && who.client_secret.is_empty();
+        let client_id = if using_broker {
+            let broker = who.broker_url.as_deref().unwrap_or_default();
+            self.broker_config(broker)
+                .await?
+                .ok_or_else(|| anyhow!("A entrada direta pelo Google ainda não está ativa no servidor compartilhado. Abra Chave própria (avançado) para conectar com sua chave."))?
+        } else {
+            who.client_id.clone()
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let redirect = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
         let (verifier, state) = (random(), random());
@@ -154,7 +206,7 @@ impl Drive {
         let url = Url::parse_with_params(
             &self.at.login,
             [
-                ("client_id", who.client_id.as_str()),
+                ("client_id", client_id.as_str()),
                 ("redirect_uri", &redirect),
                 ("response_type", "code"),
                 ("scope", SCOPE),
@@ -167,8 +219,15 @@ impl Drive {
         )?;
         open(url.as_str())?;
         let code = tokio::time::timeout(LOGIN_WAIT, answer(&listener, &state)).await.map_err(|_| anyhow!("O tempo para permitir no navegador acabou."))??;
-        let token = self
-            .token(&[
+        let token = if let Some(broker) = who.broker_url.as_deref().filter(|_| using_broker) {
+            self.broker_post(
+                broker,
+                "v1/oauth/google-drive/exchange",
+                &json!({ "code": code, "codeVerifier": verifier, "redirectUri": redirect }),
+            )
+            .await?
+        } else {
+            self.token(&[
                 ("client_id", &who.client_id),
                 ("client_secret", &who.client_secret),
                 ("code", &code),
@@ -176,7 +235,8 @@ impl Drive {
                 ("grant_type", "authorization_code"),
                 ("redirect_uri", &redirect),
             ])
-            .await?;
+            .await?
+        };
         if !token["scope"].as_str().unwrap_or_default().split(' ').any(|s| s == SCOPE) {
             bail!("Faltou marcar a permissão do Google Drive na tela do Google.");
         }
@@ -191,14 +251,22 @@ impl Drive {
                 return Ok(access.clone());
             }
         }
-        let token = self
-            .token(&[
+        let token = if let Some(broker) = who.broker_url.as_deref().filter(|_| who.client_secret.is_empty()) {
+            self.broker_post(
+                broker,
+                "v1/oauth/google-drive/refresh",
+                &json!({ "refreshToken": who.refresh_token }),
+            )
+            .await?
+        } else {
+            self.token(&[
                 ("client_id", &who.client_id),
                 ("client_secret", &who.client_secret),
                 ("refresh_token", &who.refresh_token),
                 ("grant_type", "refresh_token"),
             ])
-            .await?;
+            .await?
+        };
         self.remember(&who.refresh_token, &token)
     }
 
@@ -516,8 +584,8 @@ mod tests {
         Endpoints { login: format!("{base}/login"), token: format!("{base}/token"), revoke: format!("{base}/revoke"), api: format!("{base}/api"), upload: format!("{base}/up") }
     }
 
-    fn who() -> Credentials {
-        Credentials { client_id: "id".into(), client_secret: "s".into(), refresh_token: "r".into() }
+    fn who() -> Credentials { 
+        Credentials { client_id: "id".into(), client_secret: "s".into(), refresh_token: "r".into(), broker_url: None }
     }
 
     #[tokio::test]
@@ -574,4 +642,106 @@ mod tests {
         assert!(drive.list(&who(), "g").await.unwrap_err().downcast_ref::<Expired>().is_some());
         assert_eq!(quoted("a'b\\"), "'a\\'b\\\\'");
     }
+
+    #[tokio::test]
+    async fn connects_and_refreshes_through_shared_broker_without_client_secret() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = srv.local_addr().unwrap();
+        let base = format!("http://{addr}");
+
+        let server = tokio::spawn(async move {
+            for _ in 0..5 {
+                let (mut stream, _) = srv.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let head_end = loop {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "unexpected EOF reading request headers");
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+                let content_len: usize = head
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                while raw.len() < head_end + content_len {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "unexpected EOF reading request body");
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                let first = head.lines().next().unwrap_or("");
+                let req_body = String::from_utf8_lossy(&raw[head_end..head_end + content_len]);
+                let (status, body) = if first.starts_with("GET /v1/oauth/google-drive/config") {
+                    ("200 OK", r#"{"enabled":true,"clientId":"broker-client-id"}"#)
+                } else if first.starts_with("POST /v1/oauth/google-drive/exchange") {
+                    assert!(req_body.contains("codeVerifier"), "missing PKCE verifier: {req_body}");
+                    (
+                        "200 OK",
+                        r#"{"access_token":"tok1","refresh_token":"ref1","expires_in":3600,"scope":"https://www.googleapis.com/auth/drive.file"}"#,
+                    )
+                } else if first.starts_with("POST /v1/oauth/google-drive/refresh") {
+                    assert!(req_body.contains("ref1"), "missing refresh token: {req_body}");
+                    ("200 OK", r#"{"access_token":"tok2","expires_in":3600}"#)
+                } else if first.starts_with("GET /about") {
+                    ("200 OK", r#"{"user":{"emailAddress":"gamer@example.com"}}"#)
+                } else {
+                    panic!("unexpected request: {first}");
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let drive = Drive::new(Endpoints {
+            login: format!("{base}/login"),
+            token: format!("{base}/token"),
+            revoke: format!("{base}/revoke"),
+            api: base.clone(),
+            upload: base.clone(),
+        })
+        .unwrap();
+
+        assert_eq!(drive.broker_config(&base).await.unwrap().as_deref(), Some("broker-client-id"));
+
+        let mut who = Credentials {
+            broker_url: Some(base.clone()),
+            ..Default::default()
+        };
+        let refresh = drive
+            .connect(&who, |auth_url| {
+                let parsed = Url::parse(auth_url).unwrap();
+                let mut redirect = String::new();
+                let mut state = String::new();
+                for (k, v) in parsed.query_pairs() {
+                    if k == "redirect_uri" {
+                        redirect = v.into_owned();
+                    } else if k == "state" {
+                        state = v.into_owned();
+                    }
+                }
+                assert!(auth_url.contains("client_id=broker-client-id"));
+                let cb = format!("{redirect}/?code=abc123&state={state}");
+                tokio::spawn(async move {
+                    let _ = reqwest::get(cb).await;
+                });
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(refresh, "ref1");
+        who.refresh_token = refresh;
+        drive.clear_cache();
+        let email = drive.account(&who).await.unwrap();
+        assert_eq!(email, "gamer@example.com");
+        server.await.unwrap();
+    }
+
 }

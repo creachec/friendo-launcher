@@ -3,6 +3,7 @@ import {
   AppWindow,
   Bell,
   BookOpen,
+  Download,
   Gamepad2,
   Headphones,
   Images,
@@ -37,6 +38,7 @@ import {
 import { stageGameId } from "../../shell/stage";
 import { connected, friendsOnline, guilds, loadGuilds } from "../../social/socialService";
 import { TopBar } from "../../ui/TopBar";
+import { activeDownloadsCount } from "../../state/downloads";
 import { iconStroke } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameOptions, playGame, scanLibraries } from "./gameActions";
@@ -108,6 +110,15 @@ function itemsFor(category: string): XbItem[] {
         // `lastPlayed` also counts play in Steam and other stores, like the other layouts.
         (a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || a.sortKey.localeCompare(b.sortKey),
       );
+      const activeDownloads = activeDownloadsCount.value;
+      const downloadsRow: XbItem = {
+        id: "xb:downloads",
+        title: activeDownloads ? `Downloads (${activeDownloads})` : "Downloads",
+        meta: "Fila, fontes e descobrir jogos",
+        icon: Download,
+        hintConfirm: "Abrir",
+        onConfirm: () => pushScreen("downloads"),
+      };
       if (list.length === 0) {
         return [
           {
@@ -117,9 +128,10 @@ function itemsFor(category: string): XbItem[] {
             icon: RefreshCw,
             onConfirm: () => void scanLibraries(),
           },
+          downloadsRow,
         ];
       }
-      return list.map((g) => ({
+      return [downloadsRow, ...list.map((g) => ({
         id: `xb:g:${g.id}`,
         title: g.title,
         meta: gameMeta(g),
@@ -128,7 +140,7 @@ function itemsFor(category: string): XbItem[] {
         game: g,
         hintConfirm: "Jogar",
         onConfirm: () => void playGame(g),
-      }));
+      }))];
     }
     case "conquistas": {
       const summaries = [...achievements.value].filter((s) => s.total > 0).sort((a, b) => b.completionPct - a.completionPct);
@@ -283,6 +295,7 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     connected.value,
     friendsOnline.value,
     isScanning.value,
+    activeDownloadsCount.value,
   ]);
   const focusedItem = items.find((i) => i.id === focusedId.value) ?? null;
   const listRef = useRef<HTMLDivElement>(null);
@@ -291,14 +304,16 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     if (connected.value && guilds.value.length === 0) void loadGuilds();
   }, [connected.value]);
 
-  // Coming to a category: its last item, or the first one. It is also the
-  // screen's autofocus, for when this home appears under a menu (theme change).
+  // Coming to a category: its last item, or the first game (keeping Downloads one tap up).
   const want = lastInCategory.get(category);
-  const startId = want && items.some((i) => i.id === want) ? want : items[0]?.id;
+  const startId =
+    want && items.some((i) => i.id === want)
+      ? want
+      : (category === "inicio" ? items.find((i) => i.game)?.id : undefined) ?? items[0]?.id;
   useEffect(() => {
     const id = startId;
     if (id) window.requestAnimationFrame(() => focusById(id, { silent: true }));
-    listRef.current?.scrollTo({ top: 0 });
+    listRef.current?.scrollTo?.({ top: 0 });
   }, [category]);
 
   const go = (delta: number) => {

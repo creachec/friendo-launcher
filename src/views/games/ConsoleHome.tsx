@@ -16,6 +16,7 @@ import { achievements, lastPlayed, playTime } from "../../state/gameStats";
 import type { GameRecord } from "../../types";
 import { Tile } from "../../ui/Tile";
 import { useClock } from "../../ui/TopBar";
+import { PadBattery } from "../../ui/PadBattery";
 import { openEditMedia, openGameDetails, openGameOptions, playGame } from "./gameActions";
 
 import { inputSource } from "../../nav/input";
@@ -123,6 +124,7 @@ function Header({ lumen, openSection, section }: Omit<FrameProps,"children">) {
         <Action id="top:notifications" name="Notificações" run={alerts}><Bell />
           {unreadNotificationCount.value > 0 && <i class="unread-dot" />}</Action>
       </>}
+      <PadBattery />
       <time>{now.toLocaleTimeString("pt-BR",{ hour:"2-digit", minute:"2-digit" })}</time>
     </div>
   </header>;

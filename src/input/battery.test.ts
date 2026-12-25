@@ -27,7 +27,8 @@ describe("controller battery", () => {
   it("speaks in levels, not fake percentages", () => {
     expect(batteryLabel(pad(0, "battery", "medium"))).toBe("Controle 1: bateria média");
     expect(batteryLabel(pad(1, "battery", "empty"))).toBe("Controle 2: bateria acabando");
-    expect(batteryLabel(pad(0, "wired"))).toBe("Controle 1: no cabo");
+    expect(batteryLabel(pad(0, "wired"))).toBe("Controle 1: no cabo ou receptor 2.4 GHz (sem leitura de bateria)");
+    expect(batteryLabel({ slot: 0, source: "battery", level: "full", percent: 78, name: "DualSense", exactPercent: true })).toBe("DualSense: bateria 78%");
     expect(batteryLabel(pad(0, "unknown"))).toBe("Controle 1: bateria desconhecida");
   });
 });

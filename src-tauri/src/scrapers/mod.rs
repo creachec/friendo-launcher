@@ -19,6 +19,7 @@ pub struct SkraperEntry {
     pub developer: Option<String>,
     pub genre: Option<String>,
     pub release_year: Option<String>,
+    pub players: Option<String>,
     pub image_path: Option<String>,
     pub marquee_path: Option<String>,
     pub thumbnail_path: Option<String>,
@@ -355,6 +356,10 @@ fn apply_skraper_gamelist(game: &mut GameRecord) {
                     game.genres.push(g);
                 }
             }
+            if let Some(ref players_raw) = entry.players {
+                let (tags, max_local) = play_modes::from_players_text(players_raw);
+                play_modes::merge_into(game, &tags, max_local);
+            }
             if game.box_art_path.is_none() {
                 game.box_art_path = entry.thumbnail_path.or(entry.image_path.clone());
             }
@@ -418,6 +423,7 @@ pub fn parse_skraper_gamelist_xml(
             developer: child_text(node, "developer").or_else(|| child_text(node, "publisher")),
             genre: child_text(node, "genre"),
             release_year,
+            players: child_text(node, "players"),
             image_path: resolve_rel(child_text(node, "image")),
             marquee_path: resolve_rel(child_text(node, "marquee")),
             thumbnail_path: resolve_rel(child_text(node, "thumbnail")),
@@ -1014,6 +1020,83 @@ async fn steam_play_modes(client: &reqwest::Client, appid: u32) -> ModesLookup {
     Some((play_modes::from_steam_categories(&cats), None))
 }
 
+fn norm_match_title(raw: &str) -> String {
+    metadata_proxy::clean_search_title(raw)
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Conservative Steam title match for non-Steam / emulator games (e.g. "Boomerang Fu",
+/// "Tricky Towers", "TowerFall" -> "TowerFall Ascension"), rejecting DLCs and sequels.
+fn pick_steam_store_match(target_title: &str, items: &[serde_json::Value]) -> Option<u32> {
+    let target = norm_match_title(target_title);
+    if target.len() < 3 {
+        return None;
+    }
+    const SAFE_EDITION_SUFFIXES: &[&str] = &[
+        "ascension",
+        "definitive edition",
+        "deluxe edition",
+        "deluxe",
+        "complete edition",
+        "complete",
+        "remastered",
+        "hd",
+        "ultimate edition",
+        "ultimate",
+        "goty",
+        "game of the year",
+        "anniversary edition",
+    ];
+    let mut fallback: Option<u32> = None;
+    for item in items {
+        let Some(appid) = item.get("id").and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()) else {
+            continue;
+        };
+        let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let cand = norm_match_title(name);
+        if cand == target {
+            return Some(appid);
+        }
+        if fallback.is_none() {
+            if let Some(rest) = cand.strip_prefix(&target).and_then(|r| r.strip_prefix(' ')) {
+                if SAFE_EDITION_SUFFIXES.contains(&rest) {
+                    fallback = Some(appid);
+                }
+            }
+        }
+    }
+    fallback
+}
+
+/// Keyless public Steam Store fallback for multiplatform games on emulators or other stores
+/// when IGDB / proxy did not provide play modes.
+/// Returns `None` on transient network/HTTP errors and `Some((empty, None))` when Steam had no match.
+async fn steam_search_play_modes(client: &reqwest::Client, title: &str) -> ModesLookup {
+    let clean = metadata_proxy::clean_search_title(title);
+    if clean.len() < 3 {
+        return Some((Vec::new(), None));
+    }
+    let encoded = win_util::url_encode_component(&clean);
+    let url = format!("https://store.steampowered.com/api/storesearch/?term={encoded}&l=english&cc=US");
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: serde_json::Value = resp.json().await.ok()?;
+    let items = json.get("items").and_then(|v| v.as_array())?;
+    let Some(appid) = pick_steam_store_match(&clean, items) else {
+        return Some((Vec::new(), None));
+    };
+    steam_play_modes(client, appid).await
+}
+
 async fn igdb_play_modes(client: &reqwest::Client, client_id: &str, token: &str, title: &str) -> ModesLookup {
     let escaped = metadata_proxy::escape_apicalypse_search(title);
     if escaped.is_empty() {
@@ -1079,26 +1162,80 @@ pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -
     let proxy = metadata_proxy::resolve_proxy_base_url(&settings);
 
     let lookups = futures_util::stream::iter(games.into_iter().map(|game| {
+        let start_rev = db.play_modes_revision(&game.id);
         let client = &client;
         let (igdb_id, igdb_token, proxy) = (&igdb_id, &igdb_token, &proxy);
         async move {
+            // Stage 0: local Skraper gamelist.xml `<players>` for ROMs/emulators.
+            let mut local_game = game.clone();
+            if local_game.provider == GameProviderId::Emulator {
+                apply_skraper_gamelist(&mut local_game);
+            }
+            let mut merged_tags = local_game.play_modes.clone();
+            let mut merged_max = local_game.max_local_players;
+            let had_local = !merged_tags.is_empty() || merged_max.is_some();
+
             let steam_appid = (game.provider == GameProviderId::Steam)
                 .then(|| game.provider_game_id.parse::<u32>().ok())
                 .flatten();
-            let found = if let Some(appid) = steam_appid {
-                steam_play_modes(client, appid).await
+            let mut proxy_lacked_field = false;
+            let (remote, remote_ok) = if let Some(appid) = steam_appid {
+                let res = steam_play_modes(client, appid).await;
+                let ok = res.is_some();
+                (res, ok)
             } else if let (Some(id), Some(token)) = (igdb_id, igdb_token) {
-                igdb_play_modes(client, id, token, &game.title).await
+                let res = igdb_play_modes(client, id, token, &game.title).await;
+                let ok = res.is_some();
+                (res, ok)
             } else if let Some(base) = proxy {
                 match metadata_proxy::fetch_proxy_metadata(client, base, &game, false, true).await {
-                    Ok(meta) if !meta.degraded => Some((meta.play_modes, meta.max_local_players)),
-                    _ => None,
+                    Ok(meta) if !meta.degraded => match meta.play_modes {
+                        Some(modes) => (Some((modes, meta.max_local_players)), true),
+                        None => {
+                            // Deployed proxy is an older build without `playModes`.
+                            proxy_lacked_field = true;
+                            (None, false)
+                        }
+                    },
+                    _ => (None, false),
                 }
             } else {
-                // No source can say anything about this game: don't ask again every boot.
+                (None, true)
+            };
+
+            if let Some((tags, max_local)) = remote {
+                merged_tags.extend(tags);
+                if let Some(n) = max_local.filter(|n| *n > 1) {
+                    merged_max = Some(merged_max.map_or(n, |cur| cur.max(n)));
+                }
+            }
+
+            // Stage 2: keyless Steam Store fallback for multiplatform emulator / non-Steam games
+            // when IGDB/proxy had no modes (or an older proxy omitted the field).
+            let mut stage2_ok = true;
+            if steam_appid.is_none() && merged_tags.is_empty() {
+                match steam_search_play_modes(client, &game.title).await {
+                    Some((tags, max_local)) => {
+                        merged_tags.extend(tags);
+                        if let Some(n) = max_local.filter(|n| *n > 1) {
+                            merged_max = Some(merged_max.map_or(n, |cur| cur.max(n)));
+                        }
+                    }
+                    None => {
+                        stage2_ok = false;
+                    }
+                }
+            }
+
+            let found = if !merged_tags.is_empty() || merged_max.is_some() {
+                Some((merged_tags, merged_max))
+            } else if (!remote_ok || !stage2_ok || proxy_lacked_field) && !had_local {
+                // Never cache transient network errors or an older proxy omitting `playModes`.
+                None
+            } else {
                 Some((Vec::new(), None))
             };
-            (game.id, found)
+            (game.id, start_rev, found)
         }
     }))
     // A few at a time: the Steam store and IGDB rate-limit bursts.
@@ -1108,10 +1245,10 @@ pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -
 
     let now = chrono::Utc::now().timestamp_millis();
     let mut changed = 0;
-    for (id, found) in lookups {
+    for (id, start_rev, found) in lookups {
         let Some((tags, max_local)) = found else { continue };
         let tags = play_modes::normalize(&tags);
-        if db.set_play_modes(&id, &tags, max_local, now)? && !tags.is_empty() {
+        if db.set_play_modes_checked(&id, &tags, max_local, now, Some(start_rev))? && !tags.is_empty() {
             changed += 1;
         }
     }
@@ -1413,4 +1550,18 @@ mod tests {
         assert_eq!(entries[0].runner, "Linkus7");
         assert_eq!(entries[0].time_formatted, "45m 12s");
     }
+
+    #[test]
+    fn steam_store_match_is_conservative() {
+        let items = vec![
+            serde_json::json!({"id": 965680, "name": "Boomerang Fu"}),
+            serde_json::json!({"id": 4629160, "name": "Boomerang Fu - Street Food DLC"}),
+            serde_json::json!({"id": 251470, "name": "TowerFall Ascension"}),
+            serde_json::json!({"id": 999999, "name": "Hades II"}),
+        ];
+        assert_eq!(pick_steam_store_match("Boomerang Fu", &items), Some(965680));
+        assert_eq!(pick_steam_store_match("TowerFall", &items), Some(251470));
+        assert_eq!(pick_steam_store_match("Hades", &items), None);
+    }
+
 }

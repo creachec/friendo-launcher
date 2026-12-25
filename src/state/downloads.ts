@@ -1,4 +1,4 @@
-import { signal } from "@preact/signals";
+import { computed, signal } from "@preact/signals";
 import * as api from "../api/tauri";
 import type { DownloadItem, DownloadsSnapshot, DownloadSource } from "../types";
 import { pushToast } from "../ui/toast";
@@ -9,6 +9,10 @@ import { pushToast } from "../ui/toast";
 
 export const downloads = signal<DownloadsSnapshot>({ items: [], folder: "", maxActive: 1, limitKbps: 0, freeBytes: null });
 export const downloadSources = signal<DownloadSource[]>([]);
+/** Derived count of active downloads so library grids only re-render when the count changes. */
+export const activeDownloadsCount = computed(
+  () => downloads.value.items.filter((i) => i.status === "downloading" || i.status === "queued" || i.status === "extracting").length,
+);
 
 function receive(next: DownloadsSnapshot): void {
   const before = new Map(downloads.peek().items.map((i) => [i.id, i.status]));

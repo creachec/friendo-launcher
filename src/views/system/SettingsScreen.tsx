@@ -544,6 +544,7 @@ function SecretRow(p: { id: string; label: string; desc?: string; secretKey: str
 function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys: string[]) => void }) {
   const [status, setStatus] = useState<DriveStatus | null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   useEffect(() => {
     let alive = true;
     api.driveStatus().then((st) => alive && setStatus(st)).catch(() => {});
@@ -566,11 +567,16 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
       setWaiting(false);
     }
   };
+  const hasPersonal = Boolean(status?.hasPersonalClient || (keys.includes("google_drive_client_id") && keys.includes("google_drive_client_secret")));
+  const oneClickReady = Boolean(status?.brokerAvailable && !hasPersonal);
+  const needsPersonal = status !== null && !status.hasClient && !status.connected;
+  const desc = oneClickReady
+    ? "Entre direto com sua conta Google em 1 clique. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves."
+    : hasPersonal
+      ? "Usando sua chave própria do Google. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves."
+      : "Guarde seus saves na pasta Friendo Launcher Saves do seu Drive. Quando o login direto estiver ativo no servidor compartilhado, basta 1 clique; você também pode usar uma chave própria.";
   return (
-    <FormSection title="Google Drive · backup dos saves" desc="Usa uma chave sua do Google. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves.">
-      <ActionRow id="ac:gd:help" icon={HelpCircle} label="Como pegar a chave do Google?" hint="Ver guia" onConfirm={showGoogleDriveGuide} />
-      <SecretRow id="ac:gd:id" label="Google Client ID" secretKey="google_drive_client_id" keys={keys} onSaved={onSaved} />
-      <SecretRow id="ac:gd:secret" label="Google Client Secret" secretKey="google_drive_client_secret" keys={keys} onSaved={onSaved} />
+    <FormSection title="Google Drive · backup dos saves" desc={desc}>
       {status?.connected ? (
         <ActionRow
           id="ac:gd:off"
@@ -590,7 +596,34 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
       ) : waiting ? (
         <ActionRow id="ac:gd:wait" icon={CloudUpload} label="Esperando você permitir no navegador…" hint="Cancelar" onConfirm={() => void api.cancelDrive()} />
       ) : (
-        <ActionRow id="ac:gd:on" icon={CloudUpload} label="Conectar ao Google Drive" desc="Abre a tela do Google no navegador." disabled={!status?.hasClient} onConfirm={() => void connect()} />
+        <ActionRow
+          id="ac:gd:on"
+          icon={CloudUpload}
+          label={oneClickReady ? "Entrar com o Google" : "Conectar ao Google Drive"}
+          desc={
+            oneClickReady
+              ? "Abre o navegador para escolher sua conta Google."
+              : needsPersonal
+                ? "Login direto ainda não ativo no servidor compartilhado. Abra Chave própria (avançado) abaixo."
+                : "Abre a tela do Google no navegador."
+          }
+          disabled={!status?.hasClient}
+          onConfirm={() => void connect()}
+        />
+      )}
+      <ActionRow
+        id="ac:gd:adv"
+        icon={KeyRound}
+        label="Chave própria do Google (avançado)"
+        value={hasPersonal ? "Configurada" : showAdvanced ? "Ocultar" : "Opcional"}
+        onConfirm={() => setShowAdvanced((v) => !v)}
+      />
+      {(showAdvanced || (needsPersonal && !status?.connected)) && (
+        <>
+          <ActionRow id="ac:gd:help" icon={HelpCircle} label="Como pegar a chave do Google?" hint="Ver guia" onConfirm={showGoogleDriveGuide} />
+          <SecretRow id="ac:gd:id" label="Google Client ID" secretKey="google_drive_client_id" keys={keys} onSaved={onSaved} />
+          <SecretRow id="ac:gd:secret" label="Google Client Secret" secretKey="google_drive_client_secret" keys={keys} onSaved={onSaved} />
+        </>
       )}
     </FormSection>
   );

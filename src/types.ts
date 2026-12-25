@@ -786,6 +786,9 @@ export type RestoreResult =
 
 export interface DriveStatus {
   hasClient: boolean;
+  hasPersonalClient?: boolean;
+  brokerAvailable?: boolean;
+  usingSharedBroker?: boolean;
   connected: boolean;
   account: string | null;
 }

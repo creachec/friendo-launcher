@@ -17,6 +17,8 @@ export interface ProxyEnv {
   STEAMGRIDDB_API_KEY?: string;
   IGDB_CLIENT_ID?: string;
   IGDB_CLIENT_SECRET?: string;
+  GOOGLE_DRIVE_CLIENT_ID?: string;
+  GOOGLE_DRIVE_CLIENT_SECRET?: string;
   PROXY_DISABLED?: string;
   CACHE_TTL_METADATA_SECONDS?: string;
   CACHE_TTL_ARTWORK_SECONDS?: string;

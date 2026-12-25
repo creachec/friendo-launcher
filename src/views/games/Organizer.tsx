@@ -138,7 +138,7 @@ export function Organizer() {
   const empty = tab==="later" ? "Em um jogo, abra Opções e escolha Jogar depois." :
     tab==="done" ? "Abra as opções de um jogo e escolha Marcar como zerado." :
     tab==="ratings" ? "Escolha Minha nota nas opções de um jogo." :
-    tab==="couch" ? "Nenhum jogo da biblioteca tem modo local registrado ainda. Os modos vêm da loja Steam e do IGDB." :
+    tab==="couch" ? "Nenhum jogo da biblioteca tem modo local registrado ainda. Os modos vêm da Steam, do IGDB, de gamelist.xml (emuladores) ou podem ser marcados em Opções do jogo › Jogadores no sofá." :
     "Nenhum jogo atende a esses filtros agora.";
   const lookUpModes = async () => {
     setLookingUp(true);

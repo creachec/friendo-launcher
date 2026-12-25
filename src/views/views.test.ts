@@ -231,21 +231,23 @@ describe("Barra Cruzada home (Onda theme)", () => {
     homeSection.value = "biblioteca"; // the dock section folds into "Jogos"
     const mount = document.createElement("div");
     document.body.appendChild(mount);
-    render(h(HomeScreen, { entry: { key: "home#1", id: "home", params: {} } } as never), mount);
+    try {
+      render(h(HomeScreen, { entry: { key: "home#1", id: "home", params: {} } } as never), mount);
 
-    expect(mount.querySelector(".xb")).not.toBeNull();
-    expect(mount.querySelector(".dock")).toBeNull();
-    const current = mount.querySelector('.xb-cat[aria-current="page"]');
-    expect(current?.textContent).toContain("Jogos");
-    const titles = Array.from(mount.querySelectorAll(".xb-title")).map((e) => e.textContent);
-    expect(titles).toEqual(["Recente", "Antigo"]); // last played first
-    expect(mount.textContent).toContain("1h jogadas");
-
-    render(null, mount);
-    mount.remove();
-    store.settings.value = prevSettings;
-    store.games.value = prevGames;
-    homeSection.value = "inicio";
+      expect(mount.querySelector(".xb")).not.toBeNull();
+      expect(mount.querySelector(".dock")).toBeNull();
+      const current = mount.querySelector('.xb-cat[aria-current="page"]');
+      expect(current?.textContent).toContain("Jogos");
+      const titles = Array.from(mount.querySelectorAll(".xb-title")).map((e) => e.textContent);
+      expect(titles).toEqual(["Downloads", "Recente", "Antigo"]); // Downloads shortcut + last played first
+      expect(mount.textContent).toContain("1h jogadas");
+    } finally {
+      render(null, mount);
+      mount.remove();
+      store.settings.value = prevSettings;
+      store.games.value = prevGames;
+      homeSection.value = "inicio";
+    }
   });
 });
 

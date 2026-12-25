@@ -51,6 +51,8 @@ test("cleanTitle removes ROM tags and preserves edition names", () => {
   assert.equal(cleanTitle("Super Mario World (USA) (Rev A).sfc"), "Super Mario World");
   assert.equal(cleanTitle("Elden Ring (Shadow of the Erdtree Edition)"), "Elden Ring (Shadow of the Erdtree Edition)");
   assert.equal(cleanTitle("Final Fantasy VII (USA) (Disc 1).chd"), "Final Fantasy VII");
+  assert.equal(cleanTitle("MONOPOLY v1.0"), "MONOPOLY");
+  assert.equal(cleanTitle("Grand Theft Auto V"), "Grand Theft Auto V");
 });
 
 test("normalizeTitle preserves non-Latin Unicode characters and prevents cache collisions", () => {
@@ -217,7 +219,7 @@ test("GET /v1/health reports configured providers without exposing keys", async 
   assert.equal(text.includes("super-secret"), false);
   const body = JSON.parse(text);
   assert.equal(body.ok, true);
-  assert.deepEqual(body.providers, { steamgriddb: true, igdb: true });
+  assert.deepEqual(body.providers, { steamgriddb: true, igdb: true, googleDriveOAuth: false });
 });
 
 test("GET /v1/metadata merges SteamGridDB + IGDB, caches internally with no-store externally, and counts all SGDB calls", async () => {
@@ -616,4 +618,111 @@ test("igdbPlayModes maps IGDB modes to the launcher's play-mode tags", () => {
   assert.deepEqual(out.playModes, ["single", "coop", "coop_local", "coop_online", "shared_screen", "pvp_local"]);
   assert.equal(out.maxLocalPlayers, 4);
   assert.deepEqual(igdbPlayModes({ id: 2 }), { playModes: [], maxLocalPlayers: null });
+});
+
+test("Google Drive OAuth broker config, exchange, refresh and validation", async () => {
+  const calls: Array<{ url: string; body: string }> = [];
+  const fakeFetch: FetchLike = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const body = typeof init?.body === "string" ? init.body : "";
+    calls.push({ url, body });
+    if (body.includes("grant_type=authorization_code")) {
+      return new Response(
+        JSON.stringify({
+          access_token: "ya29.test-access",
+          refresh_token: "1//test-refresh",
+          expires_in: 3600,
+          scope: "https://www.googleapis.com/auth/drive.file",
+          token_type: "Bearer",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (body.includes("refresh_token=expired-tok")) {
+      return new Response(JSON.stringify({ error: "invalid_grant" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(
+      JSON.stringify({ access_token: "ya29.refreshed", expires_in: 3500 }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const handler = createHandler({ fetcher: fakeFetch, cache: null });
+
+  // Unconfigured proxy reports enabled: false without leaking secrets
+  const offCfg = await handler(new Request("https://proxy.test/v1/oauth/google-drive/config"), {});
+  assert.equal(offCfg.status, 200);
+  assert.deepEqual(await offCfg.json(), { enabled: false, clientId: null });
+
+  const env: ProxyEnv = {
+    GOOGLE_DRIVE_CLIENT_ID: "test-client-id.apps.googleusercontent.com",
+    GOOGLE_DRIVE_CLIENT_SECRET: "super-secret-value",
+  };
+
+  const onCfg = await handler(new Request("https://proxy.test/v1/oauth/google-drive/config"), env);
+  assert.equal(onCfg.status, 200);
+  const cfgBody = (await onCfg.json()) as Record<string, unknown>;
+  assert.deepEqual(cfgBody, { enabled: true, clientId: "test-client-id.apps.googleusercontent.com" });
+  assert.equal(JSON.stringify(cfgBody).includes("super-secret-value"), false);
+
+  // Rejects non-loopback redirectUri
+  const badRedirect = await handler(
+    new Request("https://proxy.test/v1/oauth/google-drive/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: "auth-code",
+        codeVerifier: "a".repeat(48),
+        redirectUri: "https://evil.example/cb",
+      }),
+    }),
+    env,
+  );
+  assert.equal(badRedirect.status, 400);
+
+  // Exchanges valid PKCE auth code using Cloudflare secrets
+  const okEx = await handler(
+    new Request("https://proxy.test/v1/oauth/google-drive/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        code: "auth-code-123",
+        codeVerifier: "v".repeat(48),
+        redirectUri: "http://127.0.0.1:54321",
+      }),
+    }),
+    env,
+  );
+  assert.equal(okEx.status, 200);
+  const exJson = (await okEx.json()) as Record<string, unknown>;
+  assert.equal(exJson.access_token, "ya29.test-access");
+  assert.equal(exJson.refresh_token, "1//test-refresh");
+  assert.ok(calls[0].body.includes("client_secret=super-secret-value"));
+  assert.ok(calls[0].body.includes("code_verifier=" + "v".repeat(48)));
+
+  // Refreshes token and propagates invalid_grant
+  const okRef = await handler(
+    new Request("https://proxy.test/v1/oauth/google-drive/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: "1//test-refresh" }),
+    }),
+    env,
+  );
+  assert.equal(okRef.status, 200);
+  assert.equal(((await okRef.json()) as Record<string, unknown>).access_token, "ya29.refreshed");
+
+  const expRef = await handler(
+    new Request("https://proxy.test/v1/oauth/google-drive/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: "expired-tok" }),
+    }),
+    env,
+  );
+  assert.equal(expRef.status, 400);
+  assert.deepEqual(await expRef.json(), { error: "invalid_grant" });
 });

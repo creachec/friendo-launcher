@@ -17,6 +17,7 @@ pub fn is_valid_sqlite(path: &Path) -> bool {
 pub struct Database {
     conn: Mutex<Connection>,
     pub db_path: PathBuf,
+    play_modes_manual_rev: Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl Database {
@@ -134,6 +135,7 @@ impl Database {
         Ok(Self {
             conn: Mutex::new(conn),
             db_path,
+            play_modes_manual_rev: Mutex::new(std::collections::HashMap::new()),
         })
     }
 
@@ -298,9 +300,20 @@ impl Database {
         Ok(())
     }
 
+    /// Current manual play-mode edit revision for `game_id` (bumped on every user edit).
+    pub fn play_modes_revision(&self, game_id: &str) -> u64 {
+        self.play_modes_manual_rev
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(game_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Writes looked-up play modes onto the latest stored record, under one lock, so a
     /// favourite, art or rating saved meanwhile is never overwritten. Known modes are kept
-    /// when the lookup found none. Returns false when the game no longer exists.
+    /// when the lookup found none. Returns false when the game no longer exists or when
+    /// `expected_rev` was invalidated by a concurrent manual edit.
     pub fn set_play_modes(
         &self,
         game_id: &str,
@@ -308,7 +321,23 @@ impl Database {
         max_local_players: Option<u8>,
         checked_at: i64,
     ) -> Result<bool> {
+        self.set_play_modes_checked(game_id, modes, max_local_players, checked_at, None)
+    }
+
+    pub fn set_play_modes_checked(
+        &self,
+        game_id: &str,
+        modes: &[String],
+        max_local_players: Option<u8>,
+        checked_at: i64,
+        expected_rev: Option<u64>,
+    ) -> Result<bool> {
         let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(exp) = expected_rev {
+            if self.play_modes_revision(game_id) != exp {
+                return Ok(false);
+            }
+        }
         let raw: Option<String> = conn
             .query_row("SELECT payload_json FROM games WHERE id = ?1", params![game_id], |r| r.get(0))
             .optional()?;
@@ -326,6 +355,36 @@ impl Database {
             params![serde_json::to_string(&game)?, game_id],
         )?;
         Ok(true)
+    }
+
+    /// Sets or clears manual couch-multiplayer info for a game and returns the updated record.
+    pub fn set_manual_couch_players(&self, game_id: &str, max_players: Option<u8>) -> Result<GameRecord> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let raw: Option<String> = conn
+            .query_row("SELECT payload_json FROM games WHERE id = ?1", params![game_id], |r| r.get(0))
+            .optional()?;
+        let Some(raw) = raw else {
+            anyhow::bail!("Jogo não encontrado.");
+        };
+        let mut game: GameRecord = serde_json::from_str(&raw)?;
+        let (tags, max_local) = crate::scrapers::play_modes::apply_manual_couch(&game.play_modes, max_players);
+        game.play_modes = tags;
+        game.max_local_players = max_local;
+        game.play_modes_checked_at = if max_players.is_some() {
+            Some(chrono::Utc::now().timestamp_millis())
+        } else {
+            None
+        };
+        conn.execute(
+            "UPDATE games SET payload_json = ?1 WHERE id = ?2",
+            params![serde_json::to_string(&game)?, game_id],
+        )?;
+        let mut revs = self
+            .play_modes_manual_rev
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *revs.entry(game_id.to_string()).or_insert(0) += 1;
+        Ok(game)
     }
 
     /// Forgets every play-mode lookup so the next fill asks again (modes already known stay).
@@ -1045,6 +1104,50 @@ mod tests {
         let final_rec = db.merge_scraped_metadata("emu:ct", &scraped, true).unwrap();
         assert!(final_rec.favorite);
         assert_eq!(final_rec.scrape_state, "scraped");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn manual_couch_edit_survives_in_flight_play_mode_fill() {
+        let tmp = std::env::temp_dir().join(format!("friendo_db_couch_rev_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let initial = GameRecord {
+            id: "emu:mk".into(),
+            provider: GameProviderId::Emulator,
+            provider_game_id: "switch:mk".into(),
+            platform_id: "switch".into(),
+            platform_label: "Nintendo Switch".into(),
+            title: "Mario Kart 8".into(),
+            sort_key: "mario kart 8".into(),
+            added_at: now,
+            last_seen_at: now,
+            ..Default::default()
+        };
+        db.save_game_exact(&initial).unwrap();
+
+        // In-flight fill_play_modes captures revision 0 before awaiting network.
+        let start_rev = db.play_modes_revision("emu:mk");
+        // Meanwhile the user sets manual 4-player couch mode.
+        let manual = db.set_manual_couch_players("emu:mk", Some(4)).unwrap();
+        assert_eq!(manual.max_local_players, Some(4));
+
+        // Stale remote result with start_rev must be ignored so manual choice is preserved.
+        let applied = db
+            .set_play_modes_checked("emu:mk", &["single".into()], None, now + 1000, Some(start_rev))
+            .unwrap();
+        assert!(!applied);
+        let after = db.get_game("emu:mk").unwrap().unwrap();
+        assert_eq!(after.max_local_players, Some(4));
+        assert!(after.play_modes.contains(&"shared_screen".to_string()));
+
+        // Fresh lookup with current revision still applies normally.
+        let fresh_rev = db.play_modes_revision("emu:mk");
+        let applied2 = db
+            .set_play_modes_checked("emu:mk", &["single".into(), "shared_screen".into()], Some(4), now + 2000, Some(fresh_rev))
+            .unwrap();
+        assert!(applied2);
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

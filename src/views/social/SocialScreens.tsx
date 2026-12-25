@@ -22,19 +22,33 @@ import {
   Send,
   Trophy,
   UserRound,
+  Eye,
+  EyeOff,
+  Minus,
+  Plus,
   Users,
   Volume2,
+  VolumeX,
 } from "lucide-preact";
 import type { ChirperMascot, DirectMessage, FriendEntry, GuildChannel, PresenceMode, VoiceMember } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { focusById, useFocusable } from "../../nav/focus";
-import { pushScreen } from "../../nav/router";
+import { useScreenActions } from "../../nav/dispatch";
+import { closeScreen, pushScreen } from "../../nav/router";
 import { settings, updateSettingsPatch, friends, games, messagesByChannel, notifications, profile, syncPlatformStats, voiceCall } from "../../state/appStore";
 import { platforms, recentLines, recentTime, recentInfo, usePlayer } from "../../state/player";
 import {
   attachStream,
   channelsByGuild,
+  setStreamVolume,
+  stepStreamVolume,
+  stopWatchingStream,
+  streamMuted,
+  streamVideoReady,
+  streamVolume,
+  toggleStreamMute,
+  watchingStreamId,
   connected,
   currentRoom,
   friendsOnline,
@@ -532,22 +546,26 @@ function RoomPanel({ c }: { c: GuildChannel }) {
         <>
           <h3 class="shelf-title list-head">Transmitindo</h3>
           <div class="list">
-            {streams.value.map((s) => (
-              <Row
-                key={s.id}
-                id={`stream:${s.id}`}
-                group="room-streams"
-                thumb={
-                  <span class="list-thumb">
-                    <MonitorPlay strokeWidth={iconStroke()} />
-                  </span>
-                }
-                title={`Tela de ${s.name.replace(/~tela$/, "")}`}
-                sub="Assistir em tela cheia"
-                hint="Assistir"
-                onConfirm={() => pushScreen("stream", { id: s.id, name: s.name })}
-              />
-            ))}
+            {streams.value.map((s) => {
+              const watching = watchingStreamId.value === s.id;
+              return (
+                <Row
+                  key={s.id}
+                  id={`stream:${s.id}`}
+                  group="room-streams"
+                  thumb={
+                    <span class="list-thumb">
+                      <MonitorPlay strokeWidth={iconStroke()} />
+                    </span>
+                  }
+                  title={`Transmissão de ${s.name.replace(/~tela$/, "")}`}
+                  sub={watching ? "Assistindo agora · abra para ver ou ajustar o som" : "Som e vídeo só abrem quando você escolher Assistir"}
+                  end={<span class="badge-pill">{watching ? "Assistindo" : "Assistir"}</span>}
+                  hint="Assistir transmissão"
+                  onConfirm={() => pushScreen("stream", { id: s.id, name: s.name })}
+                />
+              );
+            })}
           </div>
         </>
       )}
@@ -634,20 +652,147 @@ export function GuildScreen({ entry }: ScreenProps) {
   );
 }
 
-/** A friend's screen share, full screen. */
+/** A friend's screen share, full screen, with independent volume and stream controls. */
 export function StreamScreen({ entry }: ScreenProps) {
   const id = String(entry.params.id);
+  const cleanName = String(entry.params.name ?? "").replace(/~tela$/, "");
   const box = useRef<HTMLDivElement>(null);
-  useHints([{ action: "back", label: "Fechar" }]);
+  const [controlsOpen, setControlsOpen] = useState(true);
+  const vc = voiceCall.value;
+  const volPct = Math.round(streamVolume.value * 100);
+  const audioOff = streamMuted.value || vc.deafened || volPct === 0;
+  const live = streams.value.some((s) => s.id === id);
+  const ready = streamVideoReady.value;
+
+  const stopAndClose = () => {
+    stopWatchingStream(id);
+    closeScreen(entry.key);
+  };
+
+  useHints([
+    { action: "back", label: "Parar de assistir" },
+    { action: "lb", label: "Som -" },
+    { action: "rb", label: "Som +" },
+  ]);
+
+  useScreenActions((action) => {
+    if (action === "lb") {
+      stepStreamVolume(-0.1);
+      setControlsOpen(true);
+      return true;
+    }
+    if (action === "rb") {
+      stepStreamVolume(0.1);
+      setControlsOpen(true);
+      return true;
+    }
+    if (!controlsOpen && (action === "up" || action === "down" || action === "left" || action === "right" || action === "confirm")) {
+      setControlsOpen(true);
+      focusAfterRender("st:mute-stream");
+      return true;
+    }
+    return false;
+  });
+
   useEffect(() => {
     if (!box.current) return;
     return attachStream(id, box.current);
   }, [id]);
-  const live = streams.value.some((s) => s.id === id);
+
   return (
-    <div class="stream-view" ref={box}>
-      {!live && <p class="t-section stream-ended">A transmissão terminou.</p>}
-      <div class="stream-label t-caption">Tela de {String(entry.params.name ?? "").replace(/~tela$/, "")}</div>
+    <div
+      class="stream-view"
+      onMouseMove={() => { if (!controlsOpen) setControlsOpen(true); }}
+      onClick={() => { if (!controlsOpen) setControlsOpen(true); }}
+    >
+      <div class="stream-stage" ref={box} />
+      {!live ? (
+        <p class="t-section stream-ended">A transmissão terminou.</p>
+      ) : !ready ? (
+        <p class="t-body stream-ended">Conectando à transmissão de {cleanName}…</p>
+      ) : null}
+      <div class="stream-label t-caption">
+        Transmissão de {cleanName} · Som {audioOff ? "mutado" : `${volPct}%`}
+      </div>
+      {controlsOpen ? (
+        <div
+          class="stream-controls"
+          role="toolbar"
+          aria-label="Controles da transmissão"
+          data-focus-region="stream-controls"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Button
+            id="st:mute-stream"
+            group="stream-bar"
+            autoFocus
+            icon={audioOff ? VolumeX : Volume2}
+            label={audioOff ? "Ativar som" : "Silenciar"}
+            onConfirm={() => toggleStreamMute()}
+          />
+          <Button
+            id="st:vol-down"
+            group="stream-bar"
+            icon={Minus}
+            label="Abaixar"
+            onConfirm={() => stepStreamVolume(-0.1)}
+          />
+          <label class="stream-vol-readout" aria-label={`Volume da transmissão: ${volPct}%`}>
+            <input
+              class="stream-vol-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={audioOff ? 0 : volPct}
+              aria-label="Volume da transmissão"
+              onInput={(e) => setStreamVolume(Number((e.target as HTMLInputElement).value) / 100)}
+            />
+            <span class="t-num">{audioOff ? "0%" : `${volPct}%`}</span>
+          </label>
+          <Button
+            id="st:vol-up"
+            group="stream-bar"
+            icon={Plus}
+            label="Aumentar"
+            onConfirm={() => stepStreamVolume(0.1)}
+          />
+          <Button
+            id="st:mic"
+            group="stream-bar"
+            icon={vc.muted ? MicOff : Mic}
+            label={vc.muted ? "Ativar mic" : "Mutar mic"}
+            onConfirm={() => void toggleMute()}
+          />
+          <Button
+            id="st:hide"
+            group="stream-bar"
+            icon={EyeOff}
+            label="Ocultar barra"
+            onConfirm={() => setControlsOpen(false)}
+          />
+          <Button
+            id="st:stop"
+            group="stream-bar"
+            icon={PhoneOff}
+            label="Parar de assistir"
+            onConfirm={stopAndClose}
+          />
+        </div>
+      ) : (
+        <div class="stream-controls-peek">
+          <Button
+            id="st:show"
+            group="stream-bar"
+            icon={Eye}
+            label="Controles"
+            onConfirm={() => {
+              setControlsOpen(true);
+              focusAfterRender("st:mute-stream");
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

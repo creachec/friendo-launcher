@@ -1,4 +1,4 @@
-import { Bookmark, CloudUpload, BadgeCheck, Clock3, SlidersHorizontal, Star, EyeOff, Eye, Heart, HeartOff, Image, Info, Play } from "lucide-preact";
+import { Bookmark, CloudUpload, BadgeCheck, Clock3, SlidersHorizontal, Sofa, Star, EyeOff, Eye, Heart, HeartOff, Image, Info, Play } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import { closeScreen, pushScreen } from "../../nav/router";
 import { games, saveGameRecord, toggleFavoriteGame, settings, updateSettingsPatch } from "../../state/appStore";
@@ -7,6 +7,7 @@ import { askText } from "../../ui/keyboard";
 import { PickerRow, ToggleRow } from "../../ui/form";
 import { MenuRow } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
+import * as api from "../../api/tauri";
 import { pushToast } from "../../ui/toast";
 import { openEditMedia, openGameDetails, playGame } from "./gameActions";
 
@@ -90,6 +91,52 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
           <MenuRow id="go:done" icon={BadgeCheck} label={done ? "Desmarcar como zerado" : "Marcar como zerado"}
             value={done ? "Zerado" : undefined}
             onConfirm={() => void updateSettingsPatch({ completedGames:done ? s.completedGames.filter(id=>id !== game.id) : [...s.completedGames,game.id] })} />
+          <PickerRow id="go:couch" group="menu" label="Jogadores no sofá" icon={Sofa}
+            value={
+              game.maxLocalPlayers && game.maxLocalPlayers >= 2
+                ? String(game.maxLocalPlayers)
+                : (game.playModes ?? []).some((m) => m === "coop_local" || m === "pvp_local" || m === "shared_screen")
+                  ? "2"
+                  : (game.playModes ?? []).includes("single") && game.playModesCheckedAt
+                    ? "1"
+                    : "auto"
+            }
+            options={[
+              { id: "auto", label: "Automático" },
+              { id: "1", label: "Só 1 jogador" },
+              ...Array.from(
+                new Set([
+                  2,
+                  4,
+                  6,
+                  8,
+                  ...(game.maxLocalPlayers && game.maxLocalPlayers >= 2 ? [game.maxLocalPlayers] : []),
+                ]),
+              )
+                .sort((a, b) => a - b)
+                .map((n) => ({ id: String(n), label: `Até ${n} no sofá` })),
+            ]}
+            onChange={(v) => {
+              const max = v === "auto" ? null : Number(v);
+              void api.setGameCouchPlayers(game.id, max).then((updated) => {
+                games.value = games.peek().map((item) => (item.id === updated.id ? updated : item));
+                if (max === null) {
+                  void api.fillPlayModes(false).then(async (changed) => {
+                    if (changed > 0) {
+                      const fresh = await api.listGames().catch(() => null);
+                      if (fresh) games.value = fresh;
+                    }
+                  }).catch(() => {});
+                }
+                pushToast({
+                  kind: "success",
+                  title: "No sofá atualizado",
+                  body: max === null ? "Voltou para detecção automática." : max === 1 ? `${game.title} marcado para 1 jogador.` : `${game.title}: até ${max} no sofá.`,
+                });
+              }).catch((err) => {
+                pushToast({ kind: "error", title: "Não foi possível salvar", body: String(err) });
+              });
+            }} />
           <PickerRow id="go:rating" group="menu" label="Minha nota" icon={Star}
             value={String(s.gameRatings[game.id] || 0)} options={Array.from({length:6},(_,i)=>({id:String(i),label:i ? "★".repeat(i) : "Sem nota"}))}
             onChange={v => {

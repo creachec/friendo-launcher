@@ -704,6 +704,11 @@ html[data-input="pointer"] .hint:hover {
   font-size: 1rem;
   font-weight: 800;
 }
+.pad-battery-pct {
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1;
+}
 .pad-battery.is-low {
   color: var(--accent);
 }

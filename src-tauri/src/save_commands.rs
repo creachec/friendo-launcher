@@ -38,6 +38,9 @@ struct Config {
     games: HashMap<String, GameSaves>,
     pc_id: String,
     account: Option<String>,
+    using_broker: bool,
+    /// Exact broker URL bound when authorizing via the shared OAuth PKCE broker.
+    broker_url: Option<String>,
 }
 
 pub struct Saves {
@@ -55,6 +58,8 @@ pub struct Saves {
     uploading: tokio::sync::Mutex<()>,
     cancel_login: tokio::sync::Notify,
     login_gen: AtomicU64,
+    /// Cached `(broker_url, checked_at, available)` probe for 1-click Google Drive login.
+    broker_probe: Mutex<Option<(String, std::time::Instant, bool)>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,8 +112,20 @@ pub enum Restored {
 #[serde(rename_all = "camelCase")]
 pub struct DriveStatus {
     has_client: bool,
+    has_personal_client: bool,
+    broker_available: bool,
+    using_shared_broker: bool,
     connected: bool,
     account: Option<String>,
+}
+
+fn broker_origin(url: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(url.trim()) {
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        return format!("{}://{host}{port}", parsed.scheme().to_ascii_lowercase());
+    }
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -154,6 +171,7 @@ impl Saves {
             uploading: Default::default(),
             cancel_login: Default::default(),
             login_gen: AtomicU64::new(0),
+            broker_probe: Mutex::new(None),
         })
     }
 
@@ -260,15 +278,83 @@ impl Saves {
         Ok(Restored::Done)
     }
 
+    fn has_personal_client(&self) -> bool {
+        self.vault.has_secret(CLIENT_ID) && self.vault.has_secret(CLIENT_SECRET)
+    }
+
+    fn shared_broker_url(&self) -> Option<String> {
+        let settings = self.db.get_settings();
+        crate::scrapers::metadata_proxy::resolve_proxy_base_url(&settings)
+    }
+
+    async fn is_broker_available(&self) -> bool {
+        let Some(url) = self.shared_broker_url() else {
+            return false;
+        };
+        if let Some((cached_url, at, ok)) = self.broker_probe.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *cached_url == url && at.elapsed() < std::time::Duration::from_secs(60) {
+                return *ok;
+            }
+        }
+        match self.drive.broker_config(&url).await {
+            Ok(opt) => {
+                let ok = opt.is_some();
+                *self.broker_probe.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((url, std::time::Instant::now(), ok));
+                ok
+            }
+            // Never cache transient network/5xx errors as permanent broker unavailability.
+            Err(_) => false,
+        }
+    }
+
+    fn bound_broker_url(&self, cfg: &Config) -> Option<String> {
+        if !cfg.using_broker {
+            return None;
+        }
+        let bound = cfg.broker_url.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        let current = self.shared_broker_url()?;
+        (broker_origin(bound) == broker_origin(&current)).then(|| bound.to_string())
+    }
+
     fn credentials(&self) -> Result<Option<Credentials>> {
         let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let get = |k: &str| self.vault.get_secret(k).map(|v| v.unwrap_or_default());
-        let who = Credentials { client_id: get(CLIENT_ID)?, client_secret: get(CLIENT_SECRET)?, refresh_token: get(REFRESH_TOKEN)? };
-        Ok((!who.client_id.is_empty() && !who.refresh_token.is_empty()).then_some(who))
+        let get = |k: &str| self.vault.get_secret(k).map(|v| v.unwrap_or_default().trim().to_string());
+        let refresh = get(REFRESH_TOKEN)?;
+        if refresh.is_empty() {
+            return Ok(None);
+        }
+        let cfg = self.config().unwrap_or_default();
+        if cfg.using_broker {
+            let Some(broker) = self.bound_broker_url(&cfg) else {
+                return Ok(None);
+            };
+            return Ok(Some(Credentials {
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: refresh,
+                broker_url: Some(broker),
+            }));
+        }
+        let who = Credentials {
+            client_id: get(CLIENT_ID)?,
+            client_secret: get(CLIENT_SECRET)?,
+            refresh_token: refresh,
+            broker_url: None,
+        };
+        Ok((!who.client_id.is_empty() && !who.client_secret.is_empty()).then_some(who))
     }
 
     fn connected(&self) -> bool {
-        [CLIENT_ID, REFRESH_TOKEN].iter().all(|k| self.vault.has_secret(k))
+        if !self.vault.has_secret(REFRESH_TOKEN) {
+            return false;
+        }
+        let cfg = self.config().unwrap_or_default();
+        if cfg.using_broker {
+            self.bound_broker_url(&cfg).is_some()
+        } else {
+            self.has_personal_client()
+        }
     }
 
     /// Forgets a connection that Google no longer accepts, only if it is still the active token.
@@ -277,7 +363,11 @@ impl Saves {
             let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
             if self.vault.get_secret(REFRESH_TOKEN).ok().flatten().as_deref() == Some(used_refresh) {
                 let _ = self.vault.set_secret(REFRESH_TOKEN, "");
-                let _ = self.change(|c| c.account = None);
+                let _ = self.change(|c| {
+                    c.account = None;
+                    c.using_broker = false;
+                    c.broker_url = None;
+                });
                 self.drive.clear_cache();
             }
         }
@@ -467,28 +557,55 @@ pub async fn restore_saves(state: State<'_, AppState>, game_id: String, backup_i
     result
 }
 
-fn status(saves: &Saves) -> DriveStatus {
+async fn status_async(saves: &Saves) -> DriveStatus {
     let connected = saves.connected();
+    let has_personal = saves.has_personal_client();
+    let broker_available = if has_personal { false } else { saves.is_broker_available().await };
+    let cfg = saves.config().ok();
+    let using_shared_broker = if connected {
+        cfg.as_ref().is_some_and(|c| c.using_broker)
+    } else {
+        !has_personal && broker_available
+    };
     DriveStatus {
-        has_client: saves.vault.has_secret(CLIENT_ID) && saves.vault.has_secret(CLIENT_SECRET),
+        has_client: has_personal || broker_available,
+        has_personal_client: has_personal,
+        broker_available,
+        using_shared_broker,
         connected,
-        account: saves.config().ok().and_then(|c| c.account).filter(|_| connected),
+        account: cfg.and_then(|c| c.account).filter(|_| connected),
     }
 }
 
 #[tauri::command]
-pub fn drive_status(state: State<'_, AppState>) -> DriveStatus {
-    status(&state.saves)
+pub async fn drive_status(state: State<'_, AppState>) -> Result<DriveStatus, String> {
+    Ok(status_async(&state.saves).await)
 }
 
 #[tauri::command]
 pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, String> {
     let saves = &state.saves;
     let secret = |k: &str| saves.vault.get_secret(k).map(|v| v.unwrap_or_default().trim().to_string()).map_err(err_str);
-    let mut who = Credentials { client_id: secret(CLIENT_ID)?, client_secret: secret(CLIENT_SECRET)?, refresh_token: String::new() };
-    if who.client_id.is_empty() || who.client_secret.is_empty() {
-        return Err("Informe primeiro o Client ID e o Client Secret.".into());
-    }
+    let (personal_id, personal_secret) = (secret(CLIENT_ID)?, secret(CLIENT_SECRET)?);
+    let use_broker = personal_id.is_empty() || personal_secret.is_empty();
+    let mut who = if use_broker {
+        let Some(broker) = saves.shared_broker_url() else {
+            return Err("Ative o serviço compartilhado de metadados ou informe sua própria chave do Google em Chave própria (avançado).".into());
+        };
+        Credentials {
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            broker_url: Some(broker),
+        }
+    } else {
+        Credentials {
+            client_id: personal_id,
+            client_secret: personal_secret,
+            refresh_token: String::new(),
+            broker_url: None,
+        }
+    };
     let my_gen = saves.login_gen.fetch_add(1, Ordering::SeqCst) + 1;
     saves.cancel_login.notify_waiters();
     let account = tokio::select! {
@@ -505,9 +622,13 @@ pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, St
             return Err("Conexão cancelada.".into());
         }
         saves.vault.set_secret(REFRESH_TOKEN, &who.refresh_token).map_err(err_str)?;
-        saves.change(|c| c.account = Some(account)).map_err(err_str)?;
+        saves.change(|c| {
+            c.account = Some(account);
+            c.using_broker = use_broker;
+            c.broker_url = if use_broker { who.broker_url.clone() } else { None };
+        }).map_err(err_str)?;
     }
-    Ok(status(saves))
+    Ok(status_async(saves).await)
 }
 
 #[tauri::command]
@@ -526,10 +647,14 @@ pub async fn disconnect_drive(state: State<'_, AppState>) -> Result<DriveStatus,
     {
         let _guard = saves.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
         saves.vault.set_secret(REFRESH_TOKEN, "").map_err(err_str)?;
-        saves.change(|c| c.account = None).map_err(err_str)?;
+        saves.change(|c| {
+            c.account = None;
+            c.using_broker = false;
+            c.broker_url = None;
+        }).map_err(err_str)?;
         saves.drive.clear_cache();
     }
-    Ok(status(saves))
+    Ok(status_async(saves).await)
 }
 
 #[cfg(test)]
@@ -562,6 +687,39 @@ mod tests {
         let current: Result<()> = Err(Expired.into());
         assert!(saves.noticed("R2", current).is_err());
         assert!(vault.get_secret(REFRESH_TOKEN).unwrap().is_none(), "matching token R2 must be cleared");
+
+        drop(saves);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn broker_refresh_token_is_bound_to_authorizing_origin() {
+        let dir = std::env::temp_dir().join(format!("friendo-saves-broker-{}", uuid::Uuid::new_v4()));
+        let db = Arc::new(Database::open(&dir).unwrap());
+        let vault = Arc::new(SecretVault::new(dir.clone()));
+        let sessions = Arc::new(SessionManager::new());
+        let saves = Saves::new(db.clone(), vault.clone(), sessions, &dir).unwrap();
+
+        let mut settings = db.get_settings();
+        settings.shared_metadata_proxy_enabled = true;
+        settings.shared_metadata_proxy_url = "https://broker-a.example".into();
+        db.save_settings(&settings).unwrap();
+
+        vault.set_secret(REFRESH_TOKEN, "tok-from-a").unwrap();
+        saves.change(|c| {
+            c.account = Some("gamer@example.com".into());
+            c.using_broker = true;
+            c.broker_url = Some("https://broker-a.example".into());
+        }).unwrap();
+
+        assert!(saves.connected());
+        assert_eq!(saves.credentials().unwrap().unwrap().broker_url.as_deref(), Some("https://broker-a.example"));
+
+        // Switching the proxy URL to a different origin must refuse to reuse broker A's token.
+        settings.shared_metadata_proxy_url = "https://broker-b.example".into();
+        db.save_settings(&settings).unwrap();
+        assert!(!saves.connected());
+        assert!(saves.credentials().unwrap().is_none());
 
         drop(saves);
         let _ = std::fs::remove_dir_all(dir);

@@ -33,8 +33,8 @@ pub struct ProxyMetadataResponse {
     pub screenshots: Vec<String>,
     pub trailer_url: Option<String>,
     pub igdb_rating: Option<u8>,
-    /// `scrapers::play_modes` tags (sent by proxy versions that know them).
-    pub play_modes: Vec<String>,
+    /// `scrapers::play_modes` tags (`None` when an older proxy omits the field).
+    pub play_modes: Option<Vec<String>>,
     pub max_local_players: Option<u8>,
     pub sources_used: Vec<String>,
     #[serde(skip)]
@@ -177,7 +177,25 @@ pub fn clean_search_title(raw: &str) -> String {
         out.push(if ch == '_' { ' ' } else { ch });
         i += 1;
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut words: Vec<&str> = out.split_whitespace().collect();
+    // Strip trailing bare version tokens like "MONOPOLY v1.0" or "Game v1.2.3",
+    // without touching Roman numerals ("GTA V", "Civilization V").
+    while let Some(last) = words.last() {
+        let low = last.to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix('v') {
+            if !rest.is_empty()
+                && rest.len() <= 10
+                && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
+                && words.len() > 1
+            {
+                words.pop();
+                continue;
+            }
+        }
+        break;
+    }
+    words.join(" ")
 }
 
 /// Escapes title safely for IGDB Apicalypse `search "..."`.
@@ -248,7 +266,9 @@ fn clean_opt_media(opt: &Option<String>) -> Option<String> {
 
 /// Applies sanitized proxy metadata into `game` without overwriting existing user/local values.
 pub fn apply_proxy_metadata(game: &mut GameRecord, resp: &ProxyMetadataResponse) {
-    super::play_modes::merge_into(game, &resp.play_modes, resp.max_local_players);
+    if let Some(modes) = resp.play_modes.as_deref() {
+        super::play_modes::merge_into(game, modes, resp.max_local_players);
+    }
     if game.box_art_path.is_none() {
         game.box_art_path = clean_opt_media(&resp.box_art_url);
     }
@@ -621,4 +641,13 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn strips_bare_trailing_version_without_breaking_roman_numerals() {
+        assert_eq!(clean_search_title("MONOPOLY v1.0"), "MONOPOLY");
+        assert_eq!(clean_search_title("Super Game v1.2.3"), "Super Game");
+        assert_eq!(clean_search_title("Grand Theft Auto V"), "Grand Theft Auto V");
+        assert_eq!(clean_search_title("Civilization V"), "Civilization V");
+    }
+
 }

@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { Headphones, Images, Music, Newspaper, Search, Settings, Trophy, UserRound } from "lucide-preact";
+import { Download, Headphones, Images, Music, Newspaper, Search, Settings, Trophy, UserRound } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import type { GameRecord } from "../../types";
 import { soundEngine } from "../../audio/soundEngine";
@@ -11,6 +11,7 @@ import { libraryGames, profile, recentGames, resolveGameArtwork } from "../../st
 import { lastPlayed } from "../../state/gameStats";
 import { stageGameId } from "../../shell/stage";
 import { iconStroke } from "../../ui/controls";
+import { PadBattery } from "../../ui/PadBattery";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameOptions, playGame } from "./gameActions";
 
@@ -24,6 +25,7 @@ export type Bubble =
 
 const APPS: Array<Extract<Bubble, { kind: "app" }>> = [
   { kind: "app", id: "voice", label: "Friendo Voice", icon: Headphones, color: "#6c7bff", open: () => pushScreen("friends") },
+  { kind: "app", id: "downloads", label: "Downloads", icon: Download, color: "#22a6b3", open: () => pushScreen("downloads") },
   { kind: "app", id: "trofeus", label: "Troféus", icon: Trophy, color: "#3b8de0", open: () => pushScreen("achievements") },
   { kind: "app", id: "galeria", label: "Galeria", icon: Images, color: "#e0478f", open: () => pushScreen("gallery") },
   { kind: "app", id: "musica", label: "Música", icon: Music, color: "#2fb6c9", open: () => pushScreen("music") },
@@ -129,6 +131,7 @@ export function BubbleHome(_: ScreenProps) {
       <header class="bubble-status">
         <span class="t-caption">{profile.value.displayName}</span>
         {cont && <span class="t-caption bubble-cont">Continuar: {cont.title}</span>}
+        <PadBattery />
         <span class="t-num bubble-clock">{now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
       </header>
       <div class="bubble-page" key={page}>
