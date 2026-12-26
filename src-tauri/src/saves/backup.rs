@@ -219,6 +219,38 @@ pub fn is_default_cache_file(path_or_name: &str) -> bool {
     extension_lower(&name).is_some_and(|ext| DEFAULT_CACHE_EXTENSIONS.contains(&ext))
 }
 
+/// LevelDB / IndexedDB stores recent write-ahead updates in `*.log` files alongside `CURRENT`
+/// and `MANIFEST-*`. Preserve those journals so saves in Chromium/Electron/Unity IndexedDB are
+/// never truncated.
+fn is_leveldb_journal(path: &Path, relative: Option<&str>) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if !name.to_ascii_lowercase().ends_with(".log") {
+        return false;
+    }
+    if let Some(rel) = relative {
+        let mut parts = rel.split('/');
+        let _ = parts.next_back();
+        if parts.any(|seg| matches!(seg.to_ascii_lowercase().as_str(), "indexeddb" | "leveldb")) {
+            return true;
+        }
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent.join("CURRENT").is_file() {
+        return true;
+    }
+    if let Ok(rd) = fs::read_dir(parent) {
+        for item in rd.flatten().take(64) {
+            let n = item.file_name().to_string_lossy().to_ascii_lowercase();
+            if n.starts_with("manifest-") || n.ends_with(".ldb") || n.ends_with(".sst") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether a non-cache file looks like real game progress, profile, or settings data.
 pub fn is_likely_progress_file(path_or_name: &str) -> bool {
     let name = file_name_lower(path_or_name);
@@ -356,6 +388,8 @@ fn scan_with_exclusions(folders: &[PathBuf], exclusions: &[String]) -> Result<Sc
         if fs::symlink_metadata(root)?.file_type().is_symlink() {
             bail!("A pasta {} é um atalho para outra. Escolha a pasta verdadeira.", root.display());
         }
+        let mut seen_dirs: Vec<String> = vec![];
+        let mut included_rel_files: Vec<String> = vec![];
         let mut it = WalkDir::new(root).follow_links(false).sort_by_file_name().into_iter();
         while let Some(next) = it.next() {
             let entry = next.with_context(|| format!("não deu para ler {}", root.display()))?;
@@ -379,7 +413,10 @@ fn scan_with_exclusions(folders: &[PathBuf], exclusions: &[String]) -> Result<Sc
                 it.skip_current_dir();
                 continue;
             }
-            if !is_dir && is_default_cache_file(&entry.file_name().to_string_lossy()) {
+            if !is_dir
+                && is_default_cache_file(&entry.file_name().to_string_lossy())
+                && !is_leveldb_journal(entry.path(), relative.as_deref())
+            {
                 if !is_symlink {
                     let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
                     stats.ignored_cache_files += 1;
@@ -413,22 +450,31 @@ fn scan_with_exclusions(folders: &[PathBuf], exclusions: &[String]) -> Result<Sc
             if is_symlink {
                 bail!("A pasta tem um atalho para outra pasta ({relative}), e restaurar o apagaria.");
             } else if is_dir {
-                if fs::read_dir(entry.path())?.next().is_none() {
-                    empty.push((folder, relative));
-                }
+                seen_dirs.push(relative);
             } else {
                 let meta = entry.metadata()?;
                 let modified = meta.modified().map(ms).unwrap_or(0);
                 stats.files += 1;
                 stats.bytes += meta.len();
                 stats.newest = stats.newest.max(Some(modified));
-                if is_likely_progress_file(&relative) {
+                if is_likely_progress_file(&relative) || is_leveldb_journal(entry.path(), Some(&relative)) {
                     stats.likely_progress_files += 1;
                 }
+                included_rel_files.push(relative.clone());
                 files.push(Found { folder, path: entry.into_path(), relative, size: meta.len(), modified });
             }
             if stats.files > MAX_FILES || stats.bytes > MAX_BYTES {
                 bail!("A pasta passa de 2 GB ou de 20 mil arquivos. Escolha só a pasta dos saves.");
+            }
+        }
+        // Compute empty directories over the filtered tree so removing an ignored temp file
+        // inside a folder never changes the backup hash.
+        for dir_rel in &seen_dirs {
+            let prefix = format!("{dir_rel}/");
+            let has_included_file = included_rel_files.iter().any(|f| f.starts_with(&prefix));
+            let has_included_child_dir = seen_dirs.iter().any(|d| d.starts_with(&prefix));
+            if !has_included_file && !has_included_child_dir {
+                empty.push((folder, dir_rel.clone()));
             }
         }
     }
@@ -662,9 +708,88 @@ fn prune(store: &Path) {
     }
 }
 
+fn copy_file_preserving_mtime(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(src, dst)?;
+    if let Ok(meta) = fs::metadata(src) {
+        if let Ok(mtime) = meta.modified() {
+            if let Ok(f) = fs::OpenOptions::new().write(true).open(dst) {
+                let _ = f.set_modified(mtime);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir_tree_preserving(src_dir: &Path, dst_dir: &Path) -> Result<()> {
+    fs::create_dir_all(dst_dir)?;
+    for entry in WalkDir::new(src_dir).follow_links(false).into_iter().flatten() {
+        if entry.depth() == 0 {
+            continue;
+        }
+        if entry.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(src_dir) else {
+            continue;
+        };
+        let target_path = dst_dir.join(rel);
+        if entry.file_type().is_dir() {
+            fs::create_dir_all(&target_path)?;
+        } else if entry.file_type().is_file() {
+            copy_file_preserving_mtime(entry.path(), &target_path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies files and directories matching custom `exclusions` from the existing destination folder
+/// into the staged `new` folder so atomic swap restoration never deletes excluded user files
+/// (such as `screenshots/`).
+fn preserve_excluded_paths(target: &Path, new: &Path, exclusions: &[String]) -> Result<()> {
+    if exclusions.is_empty() || !target.exists() {
+        return Ok(());
+    }
+    let mut it = WalkDir::new(target).follow_links(false).sort_by_file_name().into_iter();
+    while let Some(next) = it.next() {
+        let entry = next.with_context(|| format!("não deu para preservar itens excluídos em {}", target.display()))?;
+        if entry.depth() == 0 || entry.file_type().is_symlink() {
+            continue;
+        }
+        let is_dir = entry.file_type().is_dir();
+        let rel_path = entry.path().strip_prefix(target)?;
+        let Some(rel_str) = rel_path
+            .components()
+            .map(|c| c.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>()
+            .map(|parts| parts.join("/"))
+        else {
+            continue;
+        };
+        if matches_custom_exclusion(&rel_str, is_dir, exclusions) {
+            let dst = new.join(rel_path);
+            if is_dir {
+                copy_dir_tree_preserving(entry.path(), &dst)?;
+                it.skip_current_dir();
+            } else if entry.file_type().is_file() {
+                copy_file_preserving_mtime(entry.path(), &dst)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Puts the saves of a backup in `targets` (one per folder of the backup, in its order).
 /// Everything is unpacked and checked first; on any error the current saves stay as they were.
 pub fn restore(file: &Path, targets: &[PathBuf]) -> Result<()> {
+    restore_with_exclusions(file, targets, &[])
+}
+
+/// Same as [`restore`], preserving any files/folders in `targets` that match custom `exclusions`
+/// and preventing older backups from overwriting currently excluded paths.
+pub fn restore_with_exclusions(file: &Path, targets: &[PathBuf], exclusions: &[String]) -> Result<()> {
     let mut zip = open(file)?;
     let m = manifest(&mut zip)?;
     if m.folders.len() != targets.len() {
@@ -693,9 +818,15 @@ pub fn restore(file: &Path, targets: &[PathBuf]) -> Result<()> {
             Ok(new.join(safe_relative(relative.split('/')).ok_or_else(|| anyhow!("O backup tem um nome de arquivo não permitido."))?))
         };
         for (folder, relative) in &m.empty {
+            if !exclusions.is_empty() && matches_custom_exclusion(relative, true, exclusions) {
+                continue;
+            }
             fs::create_dir_all(place(*folder, relative)?)?;
         }
         for e in &m.entries {
+            if !exclusions.is_empty() && matches_custom_exclusion(&e.path, false, exclusions) {
+                continue;
+            }
             let path = place(e.folder, &e.path)?;
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
@@ -707,6 +838,9 @@ pub fn restore(file: &Path, targets: &[PathBuf]) -> Result<()> {
                 bail!("O backup está danificado. Os saves atuais não foram mexidos.");
             }
             let _ = out.set_modified(UNIX_EPOCH + Duration::from_millis(e.modified.max(0) as u64));
+        }
+        for (target, new, _) in &plan {
+            preserve_excluded_paths(target, new, exclusions)?;
         }
         Ok(())
     })();
@@ -1049,5 +1183,57 @@ mod tests {
         assert!(matches_custom_exclusion("slot1.tmpdata", false, &rules));
         assert!(!matches_custom_exclusion("slot10.tmpdata", false, &rules));
         assert!(!matches_custom_exclusion("SaveGames/slot1.sav", false, &rules));
+    }
+
+    #[test]
+    fn preserves_leveldb_log_journals_and_keeps_hash_stable_across_ignored_temp_files() {
+        let dir = temp();
+        let save = dir.join("save");
+        write(save.join("IndexedDB").join("game_0.indexeddb.leveldb").join("CURRENT"), "MANIFEST-000001\n");
+        write(save.join("IndexedDB").join("game_0.indexeddb.leveldb").join("000003.log"), "recent-progress");
+        write(save.join("debug.log"), "diagnostic-log");
+        write(save.join("extra").join("temp.tmp"), "ephemeral");
+
+        let s1 = stats_with_exclusions(std::slice::from_ref(&save), &[]).unwrap();
+        assert_eq!(s1.files, 2, "CURRENT and LevelDB 000003.log must both be included");
+        assert_eq!(s1.ignored_cache_files, 2, "debug.log and temp.tmp must be ignored");
+        let h1 = current_hash_with_exclusions(std::slice::from_ref(&save), &[]).unwrap();
+
+        fs::remove_file(save.join("extra").join("temp.tmp")).unwrap();
+        let h2 = current_hash_with_exclusions(std::slice::from_ref(&save), &[]).unwrap();
+        assert_eq!(h1, h2, "removing an ignored temp file must not alter the filtered backup hash");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn restore_with_exclusions_preserves_excluded_files_even_from_older_backups() {
+        let dir = temp();
+        let (store, save) = (dir.join("store"), dir.join("save"));
+        write(save.join("slot1.sav"), "old-progress");
+        write(save.join("screenshots").join("shot.png"), "old-shot");
+
+        // Older backup created BEFORE screenshots/ was excluded.
+        let old_backup = create_with_exclusions(
+            &store,
+            &HEADER,
+            std::slice::from_ref(&save),
+            vec!["%APPDATA%\\Game".into()],
+            None,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+
+        // User updates both save and screenshot, then excludes screenshots/.
+        write(save.join("slot1.sav"), "new-progress");
+        write(save.join("screenshots").join("shot.png"), "current-shot");
+        write(save.join("screenshots").join("extra.png"), "keep-me");
+        let exclusions = vec!["screenshots/".to_string()];
+
+        restore_with_exclusions(&store.join(&old_backup.id), std::slice::from_ref(&save), &exclusions).unwrap();
+        assert_eq!(fs::read_to_string(save.join("slot1.sav")).unwrap(), "old-progress");
+        assert_eq!(fs::read_to_string(save.join("screenshots").join("shot.png")).unwrap(), "current-shot");
+        assert_eq!(fs::read_to_string(save.join("screenshots").join("extra.png")).unwrap(), "keep-me");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

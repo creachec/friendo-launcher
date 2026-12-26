@@ -260,7 +260,7 @@ pub async fn add_download_to_library(state: State<'_, AppState>, download_id: St
     Ok(game)
 }
 
-fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String, String), String> {
+fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String, Option<String>, String), String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
         return Err("escolha o executável (.exe ou .lnk) do jogo".into());
@@ -283,8 +283,8 @@ fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String
     if !path.is_file() {
         return Err("o executável escolhido não foi encontrado neste PC".into());
     }
-    if ext == "lnk" {
-        let Some((target, _)) = providers::win_util::parse_lnk_file(path) else {
+    let (resolved_exe, launch_args) = if ext == "lnk" {
+        let Some((target, lnk_args)) = providers::win_util::parse_lnk_file(path) else {
             return Err("atalho (.lnk) inválido ou sem destino executável".into());
         };
         let expanded = providers::win_util::expand_env_vars(target.trim());
@@ -304,12 +304,19 @@ fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String
         if !resolved_target.is_absolute() || target_ext != "exe" || !resolved_target.is_file() {
             return Err("o atalho (.lnk) precisa apontar para um executável (.exe) existente".into());
         }
-    }
+        let cleaned_args = lnk_args.and_then(|a| {
+            let t = a.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        });
+        (resolved_target.to_string_lossy().into_owned(), cleaned_args)
+    } else {
+        (trimmed.to_string(), None)
+    };
     let clean_title: String = raw_title.trim().chars().take(200).collect();
     if clean_title.is_empty() {
         return Err("escolha um nome para o jogo".into());
     }
-    Ok((trimmed.to_string(), clean_title))
+    Ok((resolved_exe, launch_args, clean_title))
 }
 
 fn link_download_executable_inner(
@@ -320,8 +327,8 @@ fn link_download_executable_inner(
     title: &str,
 ) -> Result<GameRecord, String> {
     manager.folder(download_id).map_err(err_str)?;
-    let (exe_path, clean_title) = validate_linked_executable(path, title)?;
-    let game = providers::add_manual_game(db, clean_title, exe_path, None, None).map_err(err_str)?;
+    let (exe_path, launch_args, clean_title) = validate_linked_executable(path, title)?;
+    let game = providers::add_manual_game(db, clean_title, exe_path, launch_args, None).map_err(err_str)?;
     manager.set_library_game(download_id, &game.id);
     Ok(game)
 }

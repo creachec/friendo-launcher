@@ -2416,17 +2416,17 @@ fn configure_modo_gamer(
     enabled: bool,
     wsl_shutdown_enabled: bool,
     excluded_processes: Vec<String>,
-) -> ModoGamerStatus {
+) -> Result<ModoGamerStatus, String> {
     let mut settings = state.db.get_settings();
     settings.modo_gamer_auto_boost = enabled;
     settings.modo_gamer_wsl_shutdown = wsl_shutdown_enabled;
     settings.modo_gamer_excluded_processes = excluded_processes.clone();
-    let _ = state.db.save_settings(&settings);
-    state.sessions.modo_gamer.configure_with_exclusions(
+    state.db.save_settings(&settings).map_err(err_str)?;
+    Ok(state.sessions.modo_gamer.configure_with_exclusions(
         enabled,
         wsl_shutdown_enabled,
         excluded_processes,
-    )
+    ))
 }
 
 #[tauri::command]

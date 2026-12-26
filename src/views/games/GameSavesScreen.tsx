@@ -107,10 +107,16 @@ export function GameSavesScreen({ entry }: ScreenProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const busyRef = useRef(false);
+  const savesRef = useRef<SavesState | null>(null);
+  savesRef.current = saves;
   const active = topScreen.value.key === entry.key;
   useHints([]);
 
-  const load = async () => setSaves(await api.savesState(id));
+  const load = async () => {
+    const next = await api.savesState(id);
+    savesRef.current = next;
+    setSaves(next);
+  };
   const loadCloud = () => {
     setCloud(null);
     api.cloudSaves(id).then(setCloud, () => {
@@ -163,7 +169,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
     });
 
   const addExclusion = async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || savesRef.current === null) return;
     const raw = await askText({
       title: "Adicionar exclusão",
       placeholder: "*.bak, screenshots, pasta/temp",
@@ -176,15 +182,16 @@ export function GameSavesScreen({ entry }: ScreenProps) {
       .map((item) => item.trim())
       .filter(Boolean);
     if (!additions.length) return;
-    const seen = new Set(exclusions.map((item) => item.toLowerCase()));
-    const merged = [...exclusions];
+    const current = savesRef.current?.exclusions ?? [];
+    const seen = new Set(current.map((item) => item.toLowerCase()));
+    const merged = [...current];
     for (const item of additions) {
       if (!seen.has(item.toLowerCase())) {
         seen.add(item.toLowerCase());
         merged.push(item);
       }
     }
-    if (merged.length === exclusions.length) {
+    if (merged.length === current.length) {
       pushToast({ kind: "info", title: "Exclusão já cadastrada" });
       return;
     }
@@ -371,7 +378,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
           label="Adicionar exclusão"
           desc="Ex.: *.bak, screenshots, pasta/temp"
           hint="Adicionar"
-          disabled={busy !== ""}
+          disabled={busy !== "" || saves === null}
           onConfirm={() => void addExclusion()}
         />
       </FormSection>

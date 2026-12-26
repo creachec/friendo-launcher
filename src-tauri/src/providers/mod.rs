@@ -462,6 +462,14 @@ fn try_spawn_direct_game_exe(game: &GameRecord) -> Result<Option<std::process::C
     if !exe_path.is_file() {
         return Ok(None);
     }
+    // Windows CreateProcess cannot execute `.lnk` directly; delegate shortcuts to extra_stores.
+    if exe_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+    {
+        return Ok(None);
+    }
     let mut cmd = std::process::Command::new(exe_path);
     if let Some(dir) = &game.install_dir {
         if std::path::Path::new(dir).is_dir() {

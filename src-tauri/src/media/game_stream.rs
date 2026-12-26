@@ -80,9 +80,16 @@ struct Running {
 }
 
 #[derive(Default)]
+struct StreamStateSync {
+    session_id: u64,
+    change_seq: u64,
+    state: GameStreamState,
+}
+
+#[derive(Default)]
 pub struct GameStreamManager {
     running: Arc<Mutex<Option<Running>>>,
-    state: Arc<Mutex<GameStreamState>>,
+    sync: Arc<Mutex<StreamStateSync>>,
     session_seq: Arc<AtomicU64>,
 }
 
@@ -368,14 +375,15 @@ pub fn apply_log_line(state: &mut GameStreamState, line: &str, _now_ms: i64) -> 
     before != *state
 }
 
-/// Pure watchdog check for startup hangs and prolonged reconnection stalls.
+/// Pure watchdog check for startup hangs, missing first frames, and prolonged reconnection stalls.
 /// Returns `true` when `state` changed.
 pub fn check_startup_timeout(state: &mut GameStreamState, elapsed_since_start: Duration, timeout: Duration) -> bool {
     if elapsed_since_start < timeout {
         return false;
     }
-    let still_connecting = state.starting || state.status == GameStreamPhase::Connecting;
-    if still_connecting && !state.first_frame_sent {
+    let awaiting_first_frame =
+        state.starting || matches!(state.status, GameStreamPhase::Connecting | GameStreamPhase::Live);
+    if awaiting_first_frame && !state.first_frame_sent {
         let has_ice_warning = state.packet_loss_warnings > 0
             || state.warnings.iter().any(|w| {
                 let l = w.to_lowercase();
@@ -480,9 +488,21 @@ fn open_stream_log_file() -> Option<std::fs::File> {
     std::fs::File::create(dir.join("friendo-stream.log")).ok()
 }
 
-fn emit_change<F: Fn(GameStreamState)>(cb: &Mutex<F>, snapshot: GameStreamState) {
-    let guard = cb.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard(snapshot);
+struct OrderedEmitter<F: Fn(GameStreamState)> {
+    last_seq: u64,
+    callback: F,
+}
+
+fn emit_change_ordered<F: Fn(GameStreamState)>(
+    cb: &Mutex<OrderedEmitter<F>>,
+    seq: u64,
+    snapshot: GameStreamState,
+) {
+    let mut guard = cb.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seq > guard.last_seq {
+        guard.last_seq = seq;
+        (guard.callback)(snapshot);
+    }
 }
 
 fn terminate_running(r: &mut Running, grace: Duration) {
@@ -506,27 +526,32 @@ fn terminate_running(r: &mut Running, grace: Duration) {
 impl GameStreamManager {
     pub fn state(&self) -> GameStreamState {
         self.refresh_exit();
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.sync.lock().unwrap_or_else(std::sync::PoisonError::into_inner).state.clone()
     }
 
     /// Notices a stream program that died without saying so.
     fn refresh_exit(&self) {
-        let exited = {
+        let exited_session = {
             let mut guard = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let done = guard.as_mut().is_some_and(|r| matches!(r.child.try_wait(), Ok(Some(_))));
-            if done {
+            let done_sid = if let Some(r) = guard.as_mut() {
+                matches!(r.child.try_wait(), Ok(Some(_))).then_some(r.session_id)
+            } else {
+                None
+            };
+            if done_sid.is_some() {
                 *guard = None;
             }
-            done
+            done_sid
         };
-        if exited {
-            let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if is_active_stream(&s) {
-                s.live = false;
-                s.starting = false;
-                s.status = GameStreamPhase::Error;
-                s.connection_note = None;
-                s.error.get_or_insert_with(|| "a transmissão parou".into());
+        if let Some(sid) = exited_session {
+            let mut sync = self.sync.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if sync.session_id == sid && is_active_stream(&sync.state) {
+                sync.state.live = false;
+                sync.state.starting = false;
+                sync.state.status = GameStreamPhase::Error;
+                sync.state.connection_note = None;
+                sync.state.error.get_or_insert_with(|| "a transmissão parou".into());
+                sync.change_seq = sync.change_seq.saturating_add(1);
             }
         }
     }
@@ -559,8 +584,10 @@ impl GameStreamManager {
         let stderr = child.stderr.take();
         let mut log_file = open_stream_log_file();
         let initial = {
-            let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            *s = GameStreamState {
+            let mut sync = self.sync.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            sync.session_id = session_id;
+            sync.change_seq = 0;
+            sync.state = GameStreamState {
                 live: false,
                 status: GameStreamPhase::Connecting,
                 starting: true,
@@ -572,57 +599,65 @@ impl GameStreamManager {
                 connection_note: Some("Conectando à sala de voz…".to_string()),
                 ..Default::default()
             };
-            s.clone()
+            sync.state.clone()
         };
         *self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Running { session_id, child, stdin });
 
-        let on_change = Arc::new(Mutex::new(on_change));
+        let on_change = Arc::new(Mutex::new(OrderedEmitter { last_seq: 0, callback: on_change }));
 
         if let Some(out) = stdout {
-            let state = Arc::clone(&self.state);
-            let seq = Arc::clone(&self.session_seq);
+            let sync_arc = Arc::clone(&self.sync);
             let cb = Arc::clone(&on_change);
             std::thread::spawn(move || {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if seq.load(Ordering::SeqCst) != session_id {
+                    let update = {
+                        let mut sync = sync_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if sync.session_id != session_id {
+                            return;
+                        }
+                        let before = sync.state.clone();
+                        apply_event(&mut sync.state, &line, chrono::Utc::now().timestamp_millis());
+                        if before != sync.state {
+                            sync.change_seq = sync.change_seq.saturating_add(1);
+                            Some((sync.change_seq, sync.state.clone()))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((seq, s)) = update {
+                        emit_change_ordered(&cb, seq, s);
+                    }
+                }
+                // The program ended: validate generation inside the same lock before updating.
+                let update = {
+                    let mut sync = sync_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if sync.session_id != session_id {
                         return;
                     }
-                    let snapshot = {
-                        let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let before = s.clone();
-                        apply_event(&mut s, &line, chrono::Utc::now().timestamp_millis());
-                        (before != *s).then(|| s.clone())
-                    };
-                    if let Some(s) = snapshot {
-                        emit_change(&cb, s);
+                    let before = sync.state.clone();
+                    if is_active_stream(&sync.state) {
+                        sync.state.live = false;
+                        sync.state.starting = false;
+                        sync.state.status = GameStreamPhase::Error;
+                        sync.state.connection_note = None;
+                        sync.state.error.get_or_insert_with(|| "a transmissão parou".into());
                     }
-                }
-                if seq.load(Ordering::SeqCst) != session_id {
-                    return;
-                }
-                // The program ended: make sure the state says so.
-                let snapshot = {
-                    let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let before = s.clone();
-                    if is_active_stream(&s) {
-                        s.live = false;
-                        s.starting = false;
-                        s.status = GameStreamPhase::Error;
-                        s.connection_note = None;
-                        s.error.get_or_insert_with(|| "a transmissão parou".into());
+                    if before != sync.state {
+                        sync.change_seq = sync.change_seq.saturating_add(1);
+                        Some((sync.change_seq, sync.state.clone()))
+                    } else {
+                        None
                     }
-                    (before != *s).then(|| s.clone())
                 };
-                if let Some(s) = snapshot {
-                    emit_change(&cb, s);
+                if let Some((seq, s)) = update {
+                    emit_change_ordered(&cb, seq, s);
                 }
             });
         }
 
         if let Some(err_pipe) = stderr {
-            let state = Arc::clone(&self.state);
-            let seq = Arc::clone(&self.session_seq);
+            let sync_arc = Arc::clone(&self.sync);
             let cb = Arc::clone(&on_change);
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(err_pipe);
@@ -638,16 +673,20 @@ impl GameStreamManager {
                                 let _ = writeln!(file, "{line}");
                                 let _ = file.flush();
                             }
-                            if seq.load(Ordering::SeqCst) != session_id {
-                                continue;
-                            }
-                            let snapshot = {
-                                let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                apply_log_line(&mut s, line, chrono::Utc::now().timestamp_millis())
-                                    .then(|| s.clone())
+                            let update = {
+                                let mut sync = sync_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                if sync.session_id != session_id {
+                                    continue;
+                                }
+                                if apply_log_line(&mut sync.state, line, chrono::Utc::now().timestamp_millis()) {
+                                    sync.change_seq = sync.change_seq.saturating_add(1);
+                                    Some((sync.change_seq, sync.state.clone()))
+                                } else {
+                                    None
+                                }
                             };
-                            if let Some(s) = snapshot {
-                                emit_change(&cb, s);
+                            if let Some((seq, s)) = update {
+                                emit_change_ordered(&cb, seq, s);
                             }
                         }
                     }
@@ -656,32 +695,32 @@ impl GameStreamManager {
         }
 
         {
-            let state = Arc::clone(&self.state);
+            let sync_arc = Arc::clone(&self.sync);
             let running = Arc::clone(&self.running);
-            let seq = Arc::clone(&self.session_seq);
             let cb = Arc::clone(&on_change);
             let started_at = Instant::now();
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(1));
-                    if seq.load(Ordering::SeqCst) != session_id {
-                        return;
-                    }
-                    let (done_watching, timed_out_snapshot) = {
-                        let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if (s.status == GameStreamPhase::Live && !s.starting)
-                            || matches!(s.status, GameStreamPhase::Idle | GameStreamPhase::Error)
+                    let (done_watching, timed_out_update) = {
+                        let mut sync = sync_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if sync.session_id != session_id {
+                            return;
+                        }
+                        if sync.state.first_frame_sent
+                            || matches!(sync.state.status, GameStreamPhase::Idle | GameStreamPhase::Error)
                         {
                             (true, None)
-                        } else if check_startup_timeout(&mut s, started_at.elapsed(), STARTUP_TIMEOUT) {
-                            (true, Some(s.clone()))
+                        } else if check_startup_timeout(&mut sync.state, started_at.elapsed(), STARTUP_TIMEOUT) {
+                            sync.change_seq = sync.change_seq.saturating_add(1);
+                            (true, Some((sync.change_seq, sync.state.clone())))
                         } else {
                             (false, None)
                         }
                     };
-                    if let Some(snapshot) = timed_out_snapshot {
+                    if let Some((seq, snapshot)) = timed_out_update {
                         let should_kill = snapshot.status == GameStreamPhase::Error;
-                        emit_change(&cb, snapshot);
+                        emit_change_ordered(&cb, seq, snapshot);
                         if should_kill {
                             let taken = {
                                 let mut guard = running.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -708,21 +747,25 @@ impl GameStreamManager {
 
     /// Asks the program to leave the room cleanly, then kills it after 4 s.
     pub fn stop(&self) -> GameStreamState {
-        self.session_seq.fetch_add(1, Ordering::SeqCst);
+        let next_sid = self.session_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        {
+            let mut sync = self.sync.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            sync.session_id = next_sid;
+            sync.change_seq = sync.change_seq.saturating_add(1);
+            sync.state.live = false;
+            sync.state.starting = false;
+            sync.state.status = GameStreamPhase::Idle;
+            sync.state.first_frame_sent = false;
+            sync.state.fps = None;
+            sync.state.bitrate_kbps = None;
+            sync.state.connection_note = None;
+            sync.state.error = None;
+        }
         let taken = self.running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         if let Some(mut r) = taken {
             terminate_running(&mut r, Duration::from_secs(4));
         }
-        let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        s.live = false;
-        s.starting = false;
-        s.status = GameStreamPhase::Idle;
-        s.first_frame_sent = false;
-        s.fps = None;
-        s.bitrate_kbps = None;
-        s.connection_note = None;
-        s.error = None;
-        s.clone()
+        self.sync.lock().unwrap_or_else(std::sync::PoisonError::into_inner).state.clone()
     }
 }
 
@@ -909,6 +952,18 @@ mod tests {
         assert!(check_startup_timeout(&mut plain, Duration::from_secs(25), Duration::from_secs(25)));
         assert_eq!(plain.status, GameStreamPhase::Error);
         assert!(plain.error.as_deref().unwrap_or("").contains("Tempo esgotado ao iniciar"));
+
+        // Live stream WITHOUT confirmed first frame MUST still trigger startup timeout.
+        let mut live_no_frame = GameStreamState {
+            live: true,
+            starting: false,
+            status: GameStreamPhase::Live,
+            first_frame_sent: false,
+            ..Default::default()
+        };
+        assert!(check_startup_timeout(&mut live_no_frame, Duration::from_secs(25), Duration::from_secs(25)));
+        assert_eq!(live_no_frame.status, GameStreamPhase::Error);
+        assert!(!live_no_frame.live);
 
         // Confirmed live stream is unaffected by startup timeout check.
         let mut live = GameStreamState {

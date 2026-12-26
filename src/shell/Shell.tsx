@@ -18,6 +18,7 @@ import {
   completeSessionWithRecap,
   games,
   hydrateStoreFromBackend,
+  markSessionLaunchFailed,
   notifications,
   musicPlaying,
   padBindings,
@@ -302,7 +303,7 @@ export function Shell() {
     void api
       .subscribeEvent<SessionLaunchFailure>("session-launch-failed", (failure) => {
         const standby = screenStack.peek().find((e) => e.id === "standby");
-        activeSession.value = null;
+        markSessionLaunchFailed(failure.gameId);
         if (standby) closeScreen(standby.key);
         if (!settings.peek().allowMusicDuringStandby) {
           soundEngine.resumeExactPosition();
@@ -312,7 +313,7 @@ export function Shell() {
         if (failure.exitCode !== null && failure.exitCode !== undefined) {
           const code = failure.exitCode >>> 0;
           const hex = `0x${code.toString(16).toUpperCase().padStart(8, "0")}`;
-          if (!failure.reason.toUpperCase().includes(hex)) {
+          if (!failure.reason.toUpperCase().includes(hex.toUpperCase())) {
             details.push(`Código de saída: ${hex} (${code})`);
           }
         }

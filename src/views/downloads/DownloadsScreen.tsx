@@ -68,14 +68,9 @@ async function linkInstalledExecutable(
   const title = (await askText({ title: "Nome na biblioteca", initial: item.title, maxLength: 200, submitLabel: "Vincular" }))?.trim();
   if (!title) return null;
   opts?.setBusy?.(true);
+  let game: GameRecord;
   try {
-    const game = await api.linkDownloadExecutable(item.id, chosen, title);
-    const [nextGames, nextDownloads] = await Promise.all([api.listGames(), api.listDownloads()]);
-    games.value = nextGames;
-    downloads.value = { ...nextDownloads, freeBytes: nextDownloads.freeBytes ?? downloads.peek().freeBytes };
-    pushToast({ kind: "success", title: "Jogo vinculado à biblioteca", body: title });
-    opts?.onLinked?.(game);
-    return game;
+    game = await api.linkDownloadExecutable(item.id, chosen, title);
   } catch (err) {
     if (!api.isTauriRuntime()) {
       pushToast({
@@ -84,7 +79,35 @@ async function linkInstalledExecutable(
         body: err instanceof Error ? err.message : String(err),
       });
     }
+    opts?.setBusy?.(false);
     return null;
+  }
+
+  try {
+    const [gamesRes, downloadsRes] = await Promise.allSettled([api.listGames(), api.listDownloads()]);
+    if (gamesRes.status === "fulfilled") {
+      games.value = gamesRes.value;
+    } else {
+      const current = games.peek();
+      games.value = current.some((g) => g.id === game.id)
+        ? current.map((g) => (g.id === game.id ? game : g))
+        : [game, ...current];
+    }
+    if (downloadsRes.status === "fulfilled") {
+      downloads.value = {
+        ...downloadsRes.value,
+        freeBytes: downloadsRes.value.freeBytes ?? downloads.peek().freeBytes,
+      };
+    } else {
+      const snap = downloads.peek();
+      downloads.value = {
+        ...snap,
+        items: snap.items.map((d) => (d.id === item.id ? { ...d, libraryGameId: game.id } : d)),
+      };
+    }
+    pushToast({ kind: "success", title: "Jogo vinculado à biblioteca", body: title });
+    opts?.onLinked?.(game);
+    return game;
   } finally {
     opts?.setBusy?.(false);
   }

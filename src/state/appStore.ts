@@ -460,18 +460,45 @@ export async function syncLibraryMediaAfterScan(force = false): Promise<void> {
 /** `performance.now()` of the last launch press; the Nuke background detonates on it. */
 export const launchedAt = signal(0);
 
+const endedSessionIds = new Set<string>();
+let launchSeq = 0;
+const failedGameLaunchSeq = new Map<string, number>();
+
+function rememberEndedSession(sessionId?: string | null): void {
+  if (!sessionId) return;
+  endedSessionIds.add(sessionId);
+  if (endedSessionIds.size > 32) {
+    const oldest = endedSessionIds.values().next().value;
+    if (oldest) endedSessionIds.delete(oldest);
+  }
+}
+
+/**
+ * Records that a session launch failed so a late-resolving `api.launchGame` promise can never
+ * resurrect `activeSession` or Standby mode after `session-launch-failed` already cleared it.
+ */
+export function markSessionLaunchFailed(gameId: string): void {
+  const prev = failedGameLaunchSeq.get(gameId) ?? 0;
+  failedGameLaunchSeq.set(gameId, Math.max(prev, launchSeq));
+  activeSession.value = null;
+}
+
 export async function launchGameWithHandoff(gameId: string): Promise<ActiveGameSession | null> {
   const game = games.value.find((g) => g.id === gameId);
   if (!game) return null;
 
   soundEngine.playLaunch();
   launchedAt.value = performance.now();
+  const seq = ++launchSeq;
   const rememberedSec = settings.value.allowMusicDuringStandby
     ? undefined
     : soundEngine.fadeOutAndRememberPosition();
 
   try {
     const session = await api.launchGame(gameId, rememberedSec);
+    if ((failedGameLaunchSeq.get(gameId) ?? 0) >= seq || endedSessionIds.has(session.sessionId)) {
+      return null;
+    }
     activeSession.value = session;
     return session;
   } catch (err) {
@@ -542,6 +569,7 @@ export function completeSessionWithRecap(recap: SessionRecap): void {
   // Force-end may return a recap and deliver the same one over IPC.
   if (lastRecapId === recap.sessionId) return;
   lastRecapId = recap.sessionId;
+  rememberEndedSession(recap.sessionId);
   activeSession.value = null;
   sessionRecap.value = recap;
   if (!settings.value.allowMusicDuringStandby) {

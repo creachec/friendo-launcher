@@ -351,7 +351,7 @@ impl Saves {
             // Without a copy of the exact target folders about to be swapped, nothing is replaced.
             self.back_up_folders(game, &targets, &exclusions, Reason::BeforeRestore)?;
         }
-        backup::restore(file, &targets)?;
+        backup::restore_with_exclusions(file, &targets, &exclusions)?;
         Ok(Restored::Done)
     }
 

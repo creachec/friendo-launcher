@@ -1,5 +1,5 @@
 import { hdrStatus } from "../../ui/HdrSurface";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Archive,
   Bell,
@@ -787,18 +787,66 @@ function Sistema() {
   const s = settings.value;
   const upd = appUpdateState.value;
   const [mgPreview, setMgPreview] = useState<ModoGamerPreview | null>(null);
+  const [mgPreviewLoading, setMgPreviewLoading] = useState(true);
+  const [mgPreviewError, setMgPreviewError] = useState<string | null>(null);
   const [mgBusy, setMgBusy] = useState(false);
+  const previewSeqRef = useRef(0);
+  const aliveRef = useRef(true);
+  const localExclusionsDirtyRef = useRef(false);
+
+  const reconcilePreviewWithLocalSelections = (raw: ModoGamerPreview): ModoGamerPreview => {
+    if (!localExclusionsDirtyRef.current) return raw;
+    const excludedSet = new Set(
+      (settings.peek().modoGamerExcludedProcesses ?? []).map((p) => p.toLowerCase()),
+    );
+    const candidates = raw.candidates.map((c) =>
+      c.protected ? c : { ...c, selected: !excludedSet.has(c.name.toLowerCase()) },
+    );
+    const runningSelected = candidates.filter((c) => c.running && c.selected && !c.protected);
+    return {
+      ...raw,
+      candidates,
+      runningSelectedCount: runningSelected.length,
+      estimatedRamMb: runningSelected.reduce((sum, c) => sum + c.ramMb, 0),
+    };
+  };
+
+  const loadModoGamerPreview = async (): Promise<ModoGamerPreview | null> => {
+    const reqId = ++previewSeqRef.current;
+    if (aliveRef.current) {
+      setMgPreviewLoading(true);
+      setMgPreviewError(null);
+    }
+    try {
+      const raw = await api.previewModoGamer();
+      const next = reconcilePreviewWithLocalSelections(raw);
+      if (aliveRef.current && reqId === previewSeqRef.current) {
+        setMgPreview(next);
+        setMgPreviewLoading(false);
+        setMgPreviewError(null);
+      }
+      return next;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? "Não foi possível consultar os processos.");
+      if (aliveRef.current && reqId === previewSeqRef.current) {
+        setMgPreviewLoading(false);
+        setMgPreviewError(msg);
+      }
+      return null;
+    }
+  };
 
   const refreshModoGamerPreview = () => {
-    api.previewModoGamer().then(setMgPreview).catch(() => {});
+    void loadModoGamerPreview();
   };
 
   useEffect(() => {
-    let alive = true;
-    api.previewModoGamer().then((p) => alive && setMgPreview(p)).catch(() => {});
-    api.getModoGamerStatus().then((st) => alive && (modoGamer.value = st)).catch(() => {});
+    aliveRef.current = true;
+    void loadModoGamerPreview();
+    api.getModoGamerStatus().then((st) => aliveRef.current && (modoGamer.value = st)).catch(() => {});
     return () => {
-      alive = false;
+      aliveRef.current = false;
+      previewSeqRef.current += 1;
     };
   }, []);
 
@@ -817,12 +865,15 @@ function Sistema() {
   };
 
   const toggleCandidate = (name: string, include: boolean) => {
+    localExclusionsDirtyRef.current = true;
     const current = settings.peek().modoGamerExcludedProcesses ?? [];
     const lower = name.toLowerCase();
     const nextExcluded = include
       ? current.filter((p) => p.toLowerCase() !== lower)
       : [...current.filter((p) => p.toLowerCase() !== lower), name];
     set({ modoGamerExcludedProcesses: nextExcluded });
+    // Invalidate any in-flight preview response from before this toggle.
+    previewSeqRef.current += 1;
     setMgPreview((prev) => {
       if (!prev) return prev;
       const candidates = prev.candidates.map((c) =>
@@ -846,15 +897,25 @@ function Sistema() {
   };
 
   const confirmActivateModoGamer = async () => {
-    const currentPreview = mgPreview ?? (await api.previewModoGamer().catch(() => null));
-    const candidates = currentPreview?.candidates ?? [];
+    setMgBusy(true);
+    let currentPreview: ModoGamerPreview | null = null;
+    try {
+      currentPreview = await loadModoGamerPreview();
+    } finally {
+      if (aliveRef.current) setMgBusy(false);
+    }
+    if (!currentPreview) {
+      fail("Modo Gamer falhou")("Não foi possível verificar os processos em execução agora.");
+      return;
+    }
+    const candidates = currentPreview.candidates;
     const selectedCandidates = candidates.filter((c) => c.selected && !c.protected);
     const runningSelected = selectedCandidates.filter((c) => c.running);
-    const wslOn = currentPreview?.wslShutdownEnabled ?? s.modoGamerWslShutdown;
+    const wslOn = currentPreview.wslShutdownEnabled ?? settings.peek().modoGamerWslShutdown;
     const lines: string[] = [];
     if (runningSelected.length > 0) {
       lines.push(
-        `Processos em execução que serão pausados (${runningSelected.length}, ~${currentPreview?.estimatedRamMb ?? 0} MB):`,
+        `Processos em execução que serão pausados (${runningSelected.length}, ~${currentPreview.estimatedRamMb} MB):`,
         ...runningSelected.map((c) => `• ${c.name} (${c.ramMb} MB)`),
       );
     } else {
@@ -1029,8 +1090,19 @@ function Sistema() {
         />
       </FormSection>
       <FormSection title="Processos gerenciados pelo Modo Gamer" desc="Desmarque qualquer programa que você queira manter rodando mesmo com o Modo Gamer ativo.">
-        {mgPreview === null ? (
+        {mgPreview === null && mgPreviewLoading ? (
           <p class="t-caption" role="status">Verificando processos em execução…</p>
+        ) : mgPreview === null && mgPreviewError ? (
+          <ActionRow
+            id="sy:mg:retry"
+            icon={RefreshCw}
+            label="Não foi possível carregar os processos"
+            desc={mgPreviewError}
+            hint="Tentar novamente"
+            onConfirm={refreshModoGamerPreview}
+          />
+        ) : mgPreview === null ? (
+          <p class="t-caption">Nenhum processo configurado.</p>
         ) : (
           mgPreview.candidates.map((c) => {
             const safeId = `sy:mg:${c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;

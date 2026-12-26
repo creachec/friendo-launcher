@@ -187,6 +187,16 @@ it("omite processo desmarcado na confirmação e informa quando o desligamento d
     baseStatus({ enabled, wslShutdownEnabled: wsl, excludedProcesses: excluded }),
   );
   const previewSpy = vi.spyOn(api, "previewModoGamer");
+  const finalPreview = samplePreview({
+    candidates: [
+      { name: "OneDrive.exe", running: true, instanceCount: 1, ramMb: 180, selected: true, protected: false },
+      { name: "Teams.exe", running: true, instanceCount: 2, ramMb: 340, selected: false, protected: false },
+      { name: "Wallpaper64.exe", running: false, instanceCount: 0, ramMb: 0, selected: true, protected: false },
+    ],
+    runningSelectedCount: 1,
+    estimatedRamMb: 180,
+    wslShutdownEnabled: true,
+  });
   previewSpy
     .mockResolvedValueOnce(samplePreview())
     .mockResolvedValueOnce(
@@ -200,18 +210,7 @@ it("omite processo desmarcado na confirmação e informa quando o desligamento d
         estimatedRamMb: 180,
       }),
     )
-    .mockResolvedValueOnce(
-      samplePreview({
-        candidates: [
-          { name: "OneDrive.exe", running: true, instanceCount: 1, ramMb: 180, selected: true, protected: false },
-          { name: "Teams.exe", running: true, instanceCount: 2, ramMb: 340, selected: false, protected: false },
-          { name: "Wallpaper64.exe", running: false, instanceCount: 0, ramMb: 0, selected: true, protected: false },
-        ],
-        runningSelectedCount: 1,
-        estimatedRamMb: 180,
-        wslShutdownEnabled: true,
-      }),
-    );
+    .mockResolvedValue(finalPreview);
   const activateSelected = vi.spyOn(api, "activateModoGamerWithSelection").mockResolvedValue(
     baseStatus({
       enabled: true,
@@ -235,4 +234,62 @@ it("omite processo desmarcado na confirmação e informa quando o desligamento d
 
   await click("confirm:ok");
   expect(activateSelected).toHaveBeenCalledExactlyOnceWith(["OneDrive.exe", "Wallpaper64.exe"]);
+});
+
+it("ignora resposta antiga de previewModoGamer e mostra erro com tentar novamente se a prévia falhar", async () => {
+  vi.spyOn(api, "configureModoGamer").mockImplementation(async (enabled, wsl, excluded) =>
+    baseStatus({ enabled, wslShutdownEnabled: wsl, excludedProcesses: excluded }),
+  );
+  let resolveStale!: (p: ModoGamerPreview) => void;
+  const stalePromise = new Promise<ModoGamerPreview>((res) => {
+    resolveStale = res;
+  });
+
+  const previewSpy = vi.spyOn(api, "previewModoGamer");
+  previewSpy
+    .mockRejectedValueOnce(new Error("falha temporária"))
+    .mockResolvedValueOnce(samplePreview())
+    .mockReturnValueOnce(stalePromise)
+    .mockResolvedValueOnce(
+      samplePreview({
+        candidates: [
+          { name: "OneDrive.exe", running: true, instanceCount: 1, ramMb: 180, selected: false, protected: false },
+          { name: "Teams.exe", running: true, instanceCount: 2, ramMb: 340, selected: false, protected: false },
+          { name: "Wallpaper64.exe", running: false, instanceCount: 0, ramMb: 0, selected: true, protected: false },
+        ],
+        runningSelectedCount: 0,
+        estimatedRamMb: 0,
+      }),
+    );
+
+  await showSistema();
+  expect(root.textContent).toContain("Não foi possível carregar os processos");
+  expect(root.textContent).not.toContain("Verificando processos em execução…");
+
+  await click("sy:mg:retry");
+  expect(button("sy:mg:onedrive-exe")?.getAttribute("aria-checked")).toBe("true");
+
+  // Uncheck OneDrive (triggers stalePromise), then uncheck Teams (resolves immediately).
+  await click("sy:mg:onedrive-exe");
+  await click("sy:mg:teams-exe");
+
+  // Resolve the older response that still had Teams selected: it must NOT re-select Teams!
+  await act(async () => {
+    resolveStale(
+      samplePreview({
+        candidates: [
+          { name: "OneDrive.exe", running: true, instanceCount: 1, ramMb: 180, selected: false, protected: false },
+          { name: "Teams.exe", running: true, instanceCount: 2, ramMb: 340, selected: true, protected: false },
+          { name: "Wallpaper64.exe", running: false, instanceCount: 0, ramMb: 0, selected: true, protected: false },
+        ],
+        runningSelectedCount: 1,
+        estimatedRamMb: 340,
+      }),
+    );
+    await Promise.resolve();
+  });
+  await settle();
+
+  expect(button("sy:mg:teams-exe")?.getAttribute("aria-checked")).toBe("false");
+  expect(button("sy:mg:onedrive-exe")?.getAttribute("aria-checked")).toBe("false");
 });

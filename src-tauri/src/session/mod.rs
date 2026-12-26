@@ -481,8 +481,9 @@ pub fn classify_session_exit(
     let is_crash_exception =
         is_win_exception && ((is_emulator && duration_ms < 120_000) || duration_ms < 60_000);
     let is_early_nonzero = exit_code.is_some_and(|c| c != 0) && duration_ms < 20_000;
-    let never_started =
-        !seen_running && matches!(provider, GameProviderId::Emulator | GameProviderId::Manual);
+    let never_started = !seen_running
+        && matches!(provider, GameProviderId::Emulator | GameProviderId::Manual)
+        && exit_code != Some(0);
 
     if !is_crash_exception && !is_early_nonzero && !never_started {
         return None;
@@ -1129,7 +1130,9 @@ async fn monitor_session_loop(
             break;
         } else if !seen_running {
             wait_elapsed_secs += 1;
-            let startup_limit = if child_exited {
+            // If a direct manual game executable is a bootstrapper that exits cleanly (code 0)
+            // before spawning the real game process, keep waiting up to STARTUP_WAIT_SECS.
+            let startup_limit = if child_exited && captured_exit_code.is_some_and(|c| c != 0) {
                 EXIT_GRACE_SECS + 2
             } else {
                 STARTUP_WAIT_SECS

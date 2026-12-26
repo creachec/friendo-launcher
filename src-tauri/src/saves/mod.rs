@@ -167,20 +167,47 @@ fn find_child_dir_ci(parent: &Path, wanted: &str) -> Option<PathBuf> {
         .find(|p| name(p).eq_ignore_ascii_case(wanted))
 }
 
-/// Prioritizes known real-progress subfolders inside a candidate folder before falling back
-/// to the folder itself.
-fn expand_candidate(dir: PathBuf) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(save_games) = find_child_dir_ci(&dir, "Saved").and_then(|s| find_child_dir_ci(&s, "SaveGames")) {
-        out.push(save_games);
-    }
-    for sub in ["SaveGames", "Saves", "Save", "SaveData", "UserData", "Profiles", "remote"] {
-        if let Some(child) = find_child_dir_ci(&dir, sub).filter(|c| !out.iter().any(|existing| overlap(existing, c))) {
-            out.push(child);
+fn has_non_cache_files_outside(root: &Path, excluded_subdirs: &[PathBuf]) -> bool {
+    let mut it = WalkDir::new(root).follow_links(false).into_iter();
+    while let Some(next) = it.next() {
+        let Ok(entry) = next else { continue };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let is_dir = entry.file_type().is_dir();
+        if is_dir {
+            if excluded_subdirs.iter().any(|sub| overlap(sub, entry.path()))
+                || backup::is_default_cache_dir(&entry.file_name().to_string_lossy())
+            {
+                it.skip_current_dir();
+            }
+            continue;
+        }
+        if entry.file_type().is_file() && !backup::is_default_cache_file(&entry.file_name().to_string_lossy()) {
+            return true;
         }
     }
-    out.push(dir);
-    out
+    false
+}
+
+/// Prioritizes known real-progress subfolders inside a candidate folder unless the parent folder
+/// itself contains real non-cache files outside those subfolders (so saves at the parent level
+/// are never hidden by `overlap`).
+fn expand_candidate(dir: PathBuf) -> Vec<PathBuf> {
+    let mut sub_dirs = Vec::new();
+    if let Some(save_games) = find_child_dir_ci(&dir, "Saved").and_then(|s| find_child_dir_ci(&s, "SaveGames")) {
+        sub_dirs.push(save_games);
+    }
+    for sub in ["SaveGames", "Saves", "Save", "SaveData", "UserData", "Profiles", "remote"] {
+        if let Some(child) = find_child_dir_ci(&dir, sub).filter(|c| !sub_dirs.iter().any(|existing| overlap(existing, c))) {
+            sub_dirs.push(child);
+        }
+    }
+    if !sub_dirs.is_empty() && has_non_cache_files_outside(&dir, &sub_dirs) {
+        return vec![dir];
+    }
+    sub_dirs.push(dir);
+    sub_dirs
 }
 
 /// Folders that look like the saves of the game, the surest first.
