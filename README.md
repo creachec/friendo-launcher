@@ -59,7 +59,7 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Foco espacial unificado**: navegue por qualquer tela só com o direcional.
 - **Glifos automáticos** de Xbox, PlayStation e Nintendo, conforme o controle conectado.
 - **Troca de A/B** opcional, no estilo Nintendo.
-- **Bateria do controle** na barra do topo e no HUD, com aviso quando um controle sem fio fica com bateria fraca (inclusive por cima do jogo).
+- **Bateria do controle** na barra do topo e no HUD em todos os temas (com leitura Bluetooth nativa no Windows), com aviso quando um controle sem fio fica com bateria fraca (inclusive por cima do jogo).
 - **Remapeamento de botões e atalhos com o Guide** em **Ajustes › Controle**, com troca automática de conflitos, atualização dos glifos e verificação de 10 s ao mudar Confirmar/Voltar.
 - **Área segura para TV** calibrável de 0 a 10%.
 - **HDR unificado nos 9 temas**, inclusive Cristal: PNGs de 16 bits cICP (BT.2020/PQ), Display-P3 e controle de luminância via CSS, com fallback automático para SDR.
@@ -70,7 +70,7 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 - **Favoritos**, fila **Jogar depois** e status **Zerados**.
 - **Avaliação pessoal** de 1 a 5 estrelas.
 - **Coleções automáticas** por loja, gênero, progresso, nota, favoritos e **modo de jogo** (co-op no sofá, tela dividida, competitivo local ou online, Remote Play Together, para jogar sozinho), número de pessoas e suporte completo a controle.
-- **No sofá**: lista pronta com os jogos para jogar junto na mesma TV. Os modos vêm da loja Steam e do IGDB e aparecem na ficha do jogo.
+- **No sofá**: lista pronta com os jogos de PC e emuladores para jogar junto na mesma TV. Os modos vêm da loja Steam, do IGDB, do `gamelist.xml` (Skraper) e de ajuste manual em **Opções do jogo**.
 - **Opções de inicialização** por jogo.
 - **Busca instantânea** tolerante a erros de digitação (botão `Y`).
 - **Armazenamento**: tamanho de instalação de cada jogo e espaço livre por unidade de disco.
@@ -80,22 +80,22 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 ### ⬇️ Downloads
 
 - **Fontes do usuário**: adicione por endereço as suas listas de downloads, em JSON e no mesmo formato que o [Hydra](https://github.com/hydralauncher/hydra) lê. O launcher não traz nem indica nenhuma fonte: ter o direito de baixar o que uma fonte oferece é responsabilidade de quem a adiciona.
-- **Na ficha do jogo**: o botão **Baixar** aparece quando uma das suas fontes tem aquele jogo. Também dá para procurar em todas em **Menu rápido › Downloads**.
+- **Na ficha do jogo e na Biblioteca**: o botão **Baixar** aparece quando uma das suas fontes tem aquele jogo. Também dá para abrir a fila pelo atalho **Downloads** na **Biblioteca** ou em **Menu rápido › Downloads**.
 - **Fila própria**: torrent (magnet e `.torrent`) e links diretos, com progresso, pausa, retomada depois de fechar o launcher, escolha da pasta, até 3 ao mesmo tempo, limite de velocidade e escolha dos arquivos de um torrent. Links que são páginas abrem no navegador.
 - **Extração à sua escolha**: `.zip`, `.7z` e `.rar` pelo 7-Zip instalado no PC (o arquivo continua inteiro) ou pelo [HatchZip](https://github.com/xevrion/hatchzip) (vai apagando o arquivo enquanto extrai e só precisa de espaço para o jogo). O launcher explica a vantagem e a desvantagem de cada um na hora.
 - **Descobrir**: listas públicas e busca da loja Steam, com preço, descrição e imagens. O botão de baixar só aparece para o que existir nas suas fontes.
-- **Do download à biblioteca**: lista os programas da pasta e adiciona o que você escolher. Nenhum arquivo baixado é executado sem a sua confirmação.
+- **Do download à biblioteca**: após concluir o download, permite adicionar à biblioteca, escolher um executável ou atalho instalado (`.exe`/`.lnk`), abrir a pasta ou clicar em **Jogar agora** direto da tela de Downloads. Nenhum arquivo baixado é executado sem a sua confirmação.
 
 ### 💾 Backup dos saves
 
-- **Por jogo**: em **Opções do jogo › Backup dos saves**, o launcher sugere onde o jogo guarda os saves e você confirma ou escolhe a pasta. Guarda sozinho quando o jogo fecha, só se algo mudou, e mantém os 5 últimos.
-- **Google Drive** (opcional): ligue em **Ajustes › Contas** com uma chave sua do Google. O launcher usa a permissão `drive.file`, que só dá acesso aos arquivos que ele mesmo criou.
-- **Restaurar com segurança**: se os saves deste PC forem mais novos que o backup, o launcher avisa e pergunta de novo. Os saves atuais sempre são guardados antes da troca.
+- **Por jogo**: em **Opções do jogo › Backup dos saves**, o launcher sugere onde o jogo guarda os saves (ignorando pastas e arquivos de cache por padrão), mostra prévia antes de confirmar e aceita exclusões personalizadas por jogo. Guarda sozinho quando o jogo fecha, só se algo mudou, e mantém os 5 últimos.
+- **Google Drive em 1 clique** (opcional): conecte em **Ajustes › Contas** clicando em **Entrar com o Google** (ou use uma chave própria no modo avançado). O launcher usa a permissão `drive.file`, que só dá acesso aos arquivos que ele mesmo criou.
+- **Restaurar com segurança**: se os saves deste PC forem mais novos que o backup, o launcher avisa e pergunta de novo. Os saves atuais sempre são guardados antes da troca e itens excluídos manualmente são preservados.
 
 ### ⏸️ Standby, HUD e Resumo da Sessão
 
 - **Standby**: ao abrir um jogo, o launcher pausa animações e música e retoma no segundo exato em que parou.
-- **Modo Gamer** (opcional): libera RAM e processos e pode pausar o WSL.
+- **Modo Gamer** (opcional): lista os programas gerenciados com uso de memória antes de pausar, permite desmarcar qualquer app, protege processos essenciais do sistema e do Friendo Voice, pede confirmação e restaura tudo ao desligar ou fechar o jogo.
 - **HUD sobre o jogo** pelo botão `Guide` ou `Alt+Shift+G`: relógio, volume do jogo e do sistema, conquistas, capturas, gravação e repetição instantânea (NVIDIA App, AMD Adrenalin e Xbox Game Bar), além de pausa opcional para jogos offline.
 - **Resumo da Sessão**: uma tela com o que rolou, assim que você fecha o jogo.
 - **Minhas sessões**: histórico local com filtro por período, duração e acesso às capturas ainda disponíveis na Galeria. Abra em **Perfil › Minhas sessões neste PC**, em **Atividade › Minhas sessões neste PC** ou em **Opções do jogo › Histórico de sessões**. Não exige conta nem mistura dados do Friendo Voice.
@@ -185,10 +185,10 @@ Baixe a versão mais recente na página de **[Releases](https://github.com/creac
 
 | Arquivo | Para que serve |
 |---|---|
-| `Friendo-Launcher_1.1.1_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
-| `Friendo-Launcher_1.1.1_x64-setup.zip` | O mesmo instalador, compactado |
+| `Friendo-Launcher_1.2.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
+| `Friendo-Launcher_1.2.0_x64-setup.zip` | O mesmo instalador, compactado |
 | `SHA256SUMS.txt` | Hashes SHA-256 para conferir os arquivos |
-| `latest.json` + `Friendo-Launcher_1.1.1_x64-setup.exe.sig` | Metadados assinados da atualização automática |
+| `latest.json` + `Friendo-Launcher_1.2.0_x64-setup.exe.sig` | Metadados assinados da atualização automática |
 
 ### Atualização automática
 
@@ -208,7 +208,7 @@ Cada release passa por duas camadas de verificação criptográfica.
 Prova que o instalador foi gerado pelo CI deste repositório, a partir do código público. Para conferir, com o [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.1.1_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.2.0_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Assinatura do updater**
@@ -218,7 +218,7 @@ Cada pacote de atualização é assinado. O launcher recusa qualquer atualizaç�
 **Conferência manual do hash**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.1.1_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.2.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare o resultado com a linha correspondente em `SHA256SUMS.txt`.
