@@ -8,6 +8,7 @@ import { Outlet } from "../../shell/Outlet";
 import { dispatchAction } from "../../nav/dispatch";
 import { initRouter } from "../../nav/router";
 import { HomeScreen, homeSection } from "./HomeScreen";
+import { controllerBattery } from "../../input/battery";
 import { ConsoleFrame, ConsoleHome } from "./ConsoleHome";
 
 describe("telas de console", () => {
@@ -106,4 +107,15 @@ describe("telas de console", () => {
       }
     });
   }
+
+  it("mostra bateria do controle no cabeçalho de console e atalho Downloads na Biblioteca", () => {
+    initRouter("home");
+    controllerBattery.value = [{ slot: 0, source: "battery", level: "medium", percent: 55, name: "DualSense", exactPercent: true }];
+    settings.value = { ...defaults, themeId: "orbita", layoutOverride: "" };
+    homeSection.value = "biblioteca";
+    act(() => render(<Outlet screens={{ home: HomeScreen }} />, root));
+    expect(root.querySelector(".pad-header .pad-battery")?.textContent).toContain("55%");
+    expect(root.querySelector('[data-focus-id="flt:downloads"]')).not.toBeNull();
+    controllerBattery.value = [];
+  });
 });

@@ -23,12 +23,16 @@ const CLIENT_ID: &str = "google_drive_client_id";
 const CLIENT_SECRET: &str = "google_drive_client_secret";
 const REFRESH_TOKEN: &str = "google_drive_refresh_token";
 const MAX_FOLDERS: usize = 5;
+const MAX_EXCLUSIONS: usize = 32;
+const MAX_EXCLUSION_CHARS: usize = 120;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct GameSaves {
     folders: Vec<String>,
     auto: bool,
+    #[serde(default)]
+    exclusions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -38,6 +42,9 @@ struct Config {
     games: HashMap<String, GameSaves>,
     pc_id: String,
     account: Option<String>,
+    using_broker: bool,
+    /// Exact broker URL bound when authorizing via the shared OAuth PKCE broker.
+    broker_url: Option<String>,
 }
 
 pub struct Saves {
@@ -55,6 +62,8 @@ pub struct Saves {
     uploading: tokio::sync::Mutex<()>,
     cancel_login: tokio::sync::Notify,
     login_gen: AtomicU64,
+    /// Cached `(broker_url, checked_at, available)` probe for 1-click Google Drive login.
+    broker_probe: Mutex<Option<(String, std::time::Instant, bool)>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +79,7 @@ pub struct FolderView {
 pub struct SavesView {
     folders: Vec<FolderView>,
     auto: bool,
+    exclusions: Vec<String>,
     backups: Vec<Backup>,
     drive_connected: bool,
 }
@@ -107,12 +117,50 @@ pub enum Restored {
 #[serde(rename_all = "camelCase")]
 pub struct DriveStatus {
     has_client: bool,
+    has_personal_client: bool,
+    broker_available: bool,
+    using_shared_broker: bool,
     connected: bool,
     account: Option<String>,
 }
 
+fn broker_origin(url: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(url.trim()) {
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+        return format!("{}://{host}{port}", parsed.scheme().to_ascii_lowercase());
+    }
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
 fn err_str(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
+}
+
+fn sanitize_exclusions(exclusions: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in exclusions {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(MAX_EXCLUSION_CHARS)
+            .collect();
+        let cleaned = cleaned.trim().to_string();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if seen.insert(cleaned.to_lowercase()) {
+            out.push(cleaned);
+            if out.len() >= MAX_EXCLUSIONS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn game_key(game: &GameRecord) -> String {
@@ -154,6 +202,7 @@ impl Saves {
             uploading: Default::default(),
             cancel_login: Default::default(),
             login_gen: AtomicU64::new(0),
+            broker_probe: Mutex::new(None),
         })
     }
 
@@ -186,10 +235,6 @@ impl Saves {
         Ok(self.config()?.games.remove(&game_key(game)).unwrap_or_default())
     }
 
-    fn folders_of(&self, game: &GameRecord) -> Result<Vec<PathBuf>> {
-        Ok(self.saves_of(game)?.folders.into_iter().map(PathBuf::from).collect())
-    }
-
     fn store_of(&self, game: &GameRecord) -> PathBuf {
         self.store.join(game_key(game))
     }
@@ -205,15 +250,63 @@ impl Saves {
         Ok(())
     }
 
+    fn preview_for(&self, game: &GameRecord) -> Result<backup::Preview> {
+        let saves = self.saves_of(game)?;
+        let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
+        if folders.is_empty() {
+            bail!("Escolha primeiro a pasta dos saves.");
+        }
+        self.check(game, &folders)?;
+        backup::preview_with_exclusions(&folders, &saves.exclusions)
+    }
+
+    fn set_folders_for(&self, game: &GameRecord, folders: Vec<String>, auto: bool) -> Result<()> {
+        if folders.len() > MAX_FOLDERS {
+            bail!("São no máximo {MAX_FOLDERS} pastas por jogo.");
+        }
+        let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+        self.check(game, &paths)?;
+        let exclusions = self.saves_of(game)?.exclusions;
+        backup::stats_with_exclusions(&paths, &exclusions)?;
+        self.change(|c| {
+            let key = game_key(game);
+            let existing_exclusions = c.games.get(&key).map(|g| g.exclusions.clone()).unwrap_or_default();
+            if folders.is_empty() && existing_exclusions.is_empty() {
+                c.games.remove(&key);
+            } else {
+                let effective_auto = !folders.is_empty() && auto;
+                c.games.insert(
+                    key,
+                    GameSaves { folders, auto: effective_auto, exclusions: existing_exclusions },
+                );
+            }
+        })
+    }
+
+    fn set_exclusions_for(&self, game: &GameRecord, exclusions: Vec<String>) -> Result<Vec<String>> {
+        let clean = sanitize_exclusions(exclusions);
+        let saved = clean.clone();
+        self.change(|c| {
+            let key = game_key(game);
+            let entry = c.games.entry(key.clone()).or_default();
+            entry.exclusions = clean;
+            if entry.folders.is_empty() && entry.exclusions.is_empty() {
+                c.games.remove(&key);
+            }
+        })?;
+        Ok(saved)
+    }
+
     /// Backs up what changed. `Ok(false)` when the last backup already has it.
     fn back_up(&self, game: &GameRecord, reason: Reason) -> Result<bool> {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let _save_guard = self.sessions.begin_save_op(game, &self.db, "guardar")?;
-        let folders = self.folders_of(game)?;
-        self.back_up_folders(game, &folders, reason)
+        let saves = self.saves_of(game)?;
+        let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
+        self.back_up_folders(game, &folders, &saves.exclusions, reason)
     }
 
-    fn back_up_folders(&self, game: &GameRecord, folders: &[PathBuf], reason: Reason) -> Result<bool> {
+    fn back_up_folders(&self, game: &GameRecord, folders: &[PathBuf], exclusions: &[String], reason: Reason) -> Result<bool> {
         if folders.is_empty() {
             bail!("Escolha primeiro a pasta dos saves.");
         }
@@ -223,7 +316,7 @@ impl Saves {
         let store = self.store_of(game);
         let last = backup::list(&store).into_iter().find(|b| reason == Reason::BeforeRestore || b.reason != Reason::BeforeRestore);
         let header = Header { title: &game.title, pc: &pc_name(), reason };
-        Ok(backup::create(&store, &header, folders, portable, last.as_ref().map(|b| b.hash.as_str()))?.is_some())
+        Ok(backup::create_with_exclusions(&store, &header, folders, portable, last.as_ref().map(|b| b.hash.as_str()), exclusions)?.is_some())
     }
 
     /// Restores the backup in `file`, a copy that this function may use up.
@@ -232,7 +325,9 @@ impl Saves {
         let _save_guard = self.sessions.begin_save_op(game, &self.db, "restaurar")?;
         let chosen = backup::read(file)?;
         let (places, install) = (places()?, install_dir(game));
-        let folders = self.folders_of(game)?;
+        let saves = self.saves_of(game)?;
+        let exclusions = saves.exclusions;
+        let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
         if folders.is_empty() {
             let there: Option<Vec<PathBuf>> = chosen.folders.iter().map(|p| places.on_this_pc(p, install.as_deref())).collect();
             let there = there.filter(|f| !f.is_empty() && self.check(game, f).is_ok()).ok_or_else(|| anyhow!("Escolha primeiro a pasta dos saves deste jogo neste PC."))?;
@@ -245,30 +340,98 @@ impl Saves {
             chosen.folders.iter().map(|p| folders.iter().find(|f| places.portable(f, install.as_deref()).eq_ignore_ascii_case(p)).cloned()).collect()
         };
         let targets = targets.ok_or_else(|| anyhow!("As pastas escolhidas neste PC não são as do backup: {}.", chosen.folders.join(", ")))?;
-        let now = backup::stats(&targets)?;
+        let now = backup::stats_with_exclusions(&targets, &exclusions)?;
         if now.files > 0 {
-            if backup::current_hash(&targets)? == chosen.hash {
+            if backup::current_hash_with_exclusions(&targets, &exclusions)? == chosen.hash {
                 return Ok(Restored::Same);
             }
             if now.newest > chosen.stats.newest && !overwrite_newer {
                 return Ok(Restored::Newer { current: now.newest, backup: chosen.stats.newest });
             }
             // Without a copy of the exact target folders about to be swapped, nothing is replaced.
-            self.back_up_folders(game, &targets, Reason::BeforeRestore)?;
+            self.back_up_folders(game, &targets, &exclusions, Reason::BeforeRestore)?;
         }
-        backup::restore(file, &targets)?;
+        backup::restore_with_exclusions(file, &targets, &exclusions)?;
         Ok(Restored::Done)
+    }
+
+    fn has_personal_client(&self) -> bool {
+        self.vault.has_secret(CLIENT_ID) && self.vault.has_secret(CLIENT_SECRET)
+    }
+
+    fn shared_broker_url(&self) -> Option<String> {
+        let settings = self.db.get_settings();
+        crate::scrapers::metadata_proxy::resolve_proxy_base_url(&settings)
+    }
+
+    async fn is_broker_available(&self) -> bool {
+        let Some(url) = self.shared_broker_url() else {
+            return false;
+        };
+        if let Some((cached_url, at, ok)) = self.broker_probe.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *cached_url == url && at.elapsed() < std::time::Duration::from_secs(60) {
+                return *ok;
+            }
+        }
+        match self.drive.broker_config(&url).await {
+            Ok(opt) => {
+                let ok = opt.is_some();
+                *self.broker_probe.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((url, std::time::Instant::now(), ok));
+                ok
+            }
+            // Never cache transient network/5xx errors as permanent broker unavailability.
+            Err(_) => false,
+        }
+    }
+
+    fn bound_broker_url(&self, cfg: &Config) -> Option<String> {
+        if !cfg.using_broker {
+            return None;
+        }
+        let bound = cfg.broker_url.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        let current = self.shared_broker_url()?;
+        (broker_origin(bound) == broker_origin(&current)).then(|| bound.to_string())
     }
 
     fn credentials(&self) -> Result<Option<Credentials>> {
         let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let get = |k: &str| self.vault.get_secret(k).map(|v| v.unwrap_or_default());
-        let who = Credentials { client_id: get(CLIENT_ID)?, client_secret: get(CLIENT_SECRET)?, refresh_token: get(REFRESH_TOKEN)? };
-        Ok((!who.client_id.is_empty() && !who.refresh_token.is_empty()).then_some(who))
+        let get = |k: &str| self.vault.get_secret(k).map(|v| v.unwrap_or_default().trim().to_string());
+        let refresh = get(REFRESH_TOKEN)?;
+        if refresh.is_empty() {
+            return Ok(None);
+        }
+        let cfg = self.config().unwrap_or_default();
+        if cfg.using_broker {
+            let Some(broker) = self.bound_broker_url(&cfg) else {
+                return Ok(None);
+            };
+            return Ok(Some(Credentials {
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: refresh,
+                broker_url: Some(broker),
+            }));
+        }
+        let who = Credentials {
+            client_id: get(CLIENT_ID)?,
+            client_secret: get(CLIENT_SECRET)?,
+            refresh_token: refresh,
+            broker_url: None,
+        };
+        Ok((!who.client_id.is_empty() && !who.client_secret.is_empty()).then_some(who))
     }
 
     fn connected(&self) -> bool {
-        [CLIENT_ID, REFRESH_TOKEN].iter().all(|k| self.vault.has_secret(k))
+        if !self.vault.has_secret(REFRESH_TOKEN) {
+            return false;
+        }
+        let cfg = self.config().unwrap_or_default();
+        if cfg.using_broker {
+            self.bound_broker_url(&cfg).is_some()
+        } else {
+            self.has_personal_client()
+        }
     }
 
     /// Forgets a connection that Google no longer accepts, only if it is still the active token.
@@ -277,7 +440,11 @@ impl Saves {
             let _guard = self.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
             if self.vault.get_secret(REFRESH_TOKEN).ok().flatten().as_deref() == Some(used_refresh) {
                 let _ = self.vault.set_secret(REFRESH_TOKEN, "");
-                let _ = self.change(|c| c.account = None);
+                let _ = self.change(|c| {
+                    c.account = None;
+                    c.using_broker = false;
+                    c.broker_url = None;
+                });
                 self.drive.clear_cache();
             }
         }
@@ -364,15 +531,31 @@ pub async fn saves_state(state: State<'_, AppState>, game_id: String) -> Result<
     blocking(&state, move |s| {
         let game = s.game(&game_id)?;
         let saves = s.saves_of(&game)?;
+        let exclusions = saves.exclusions;
         let folders = saves
             .folders
             .into_iter()
-            .map(|path| match backup::stats(&[PathBuf::from(&path)]) {
+            .map(|path| match backup::stats_with_exclusions(&[PathBuf::from(&path)], &exclusions) {
                 Ok(stats) => FolderView { path, stats: Some(stats), error: None },
                 Err(e) => FolderView { path, stats: None, error: Some(err_str(e)) },
             })
             .collect();
-        Ok(SavesView { folders, auto: saves.auto, backups: backup::list(&s.store_of(&game)), drive_connected: s.connected() })
+        Ok(SavesView {
+            folders,
+            auto: saves.auto,
+            exclusions,
+            backups: backup::list(&s.store_of(&game)),
+            drive_connected: s.connected(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_saves(state: State<'_, AppState>, game_id: String) -> Result<backup::Preview, String> {
+    blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        s.preview_for(&game)
     })
     .await
 }
@@ -401,20 +584,16 @@ pub async fn save_suggestions(state: State<'_, AppState>, game_id: String) -> Re
 pub async fn set_save_folders(state: State<'_, AppState>, game_id: String, folders: Vec<String>, auto: bool) -> Result<(), String> {
     blocking(&state, move |s| {
         let game = s.game(&game_id)?;
-        if folders.len() > MAX_FOLDERS {
-            bail!("São no máximo {MAX_FOLDERS} pastas por jogo.");
-        }
-        let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
-        s.check(&game, &paths)?;
-        backup::stats(&paths)?;
-        s.change(|c| {
-            let key = game_key(&game);
-            if folders.is_empty() {
-                c.games.remove(&key);
-            } else {
-                c.games.insert(key, GameSaves { folders, auto });
-            }
-        })
+        s.set_folders_for(&game, folders, auto)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_save_exclusions(state: State<'_, AppState>, game_id: String, exclusions: Vec<String>) -> Result<Vec<String>, String> {
+    blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        s.set_exclusions_for(&game, exclusions)
     })
     .await
 }
@@ -467,28 +646,55 @@ pub async fn restore_saves(state: State<'_, AppState>, game_id: String, backup_i
     result
 }
 
-fn status(saves: &Saves) -> DriveStatus {
+async fn status_async(saves: &Saves) -> DriveStatus {
     let connected = saves.connected();
+    let has_personal = saves.has_personal_client();
+    let broker_available = if has_personal { false } else { saves.is_broker_available().await };
+    let cfg = saves.config().ok();
+    let using_shared_broker = if connected {
+        cfg.as_ref().is_some_and(|c| c.using_broker)
+    } else {
+        !has_personal && broker_available
+    };
     DriveStatus {
-        has_client: saves.vault.has_secret(CLIENT_ID) && saves.vault.has_secret(CLIENT_SECRET),
+        has_client: has_personal || broker_available,
+        has_personal_client: has_personal,
+        broker_available,
+        using_shared_broker,
         connected,
-        account: saves.config().ok().and_then(|c| c.account).filter(|_| connected),
+        account: cfg.and_then(|c| c.account).filter(|_| connected),
     }
 }
 
 #[tauri::command]
-pub fn drive_status(state: State<'_, AppState>) -> DriveStatus {
-    status(&state.saves)
+pub async fn drive_status(state: State<'_, AppState>) -> Result<DriveStatus, String> {
+    Ok(status_async(&state.saves).await)
 }
 
 #[tauri::command]
 pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, String> {
     let saves = &state.saves;
     let secret = |k: &str| saves.vault.get_secret(k).map(|v| v.unwrap_or_default().trim().to_string()).map_err(err_str);
-    let mut who = Credentials { client_id: secret(CLIENT_ID)?, client_secret: secret(CLIENT_SECRET)?, refresh_token: String::new() };
-    if who.client_id.is_empty() || who.client_secret.is_empty() {
-        return Err("Informe primeiro o Client ID e o Client Secret.".into());
-    }
+    let (personal_id, personal_secret) = (secret(CLIENT_ID)?, secret(CLIENT_SECRET)?);
+    let use_broker = personal_id.is_empty() || personal_secret.is_empty();
+    let mut who = if use_broker {
+        let Some(broker) = saves.shared_broker_url() else {
+            return Err("Ative o serviço compartilhado de metadados ou informe sua própria chave do Google em Chave própria (avançado).".into());
+        };
+        Credentials {
+            client_id: String::new(),
+            client_secret: String::new(),
+            refresh_token: String::new(),
+            broker_url: Some(broker),
+        }
+    } else {
+        Credentials {
+            client_id: personal_id,
+            client_secret: personal_secret,
+            refresh_token: String::new(),
+            broker_url: None,
+        }
+    };
     let my_gen = saves.login_gen.fetch_add(1, Ordering::SeqCst) + 1;
     saves.cancel_login.notify_waiters();
     let account = tokio::select! {
@@ -505,9 +711,13 @@ pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, St
             return Err("Conexão cancelada.".into());
         }
         saves.vault.set_secret(REFRESH_TOKEN, &who.refresh_token).map_err(err_str)?;
-        saves.change(|c| c.account = Some(account)).map_err(err_str)?;
+        saves.change(|c| {
+            c.account = Some(account);
+            c.using_broker = use_broker;
+            c.broker_url = if use_broker { who.broker_url.clone() } else { None };
+        }).map_err(err_str)?;
     }
-    Ok(status(saves))
+    Ok(status_async(saves).await)
 }
 
 #[tauri::command]
@@ -526,10 +736,14 @@ pub async fn disconnect_drive(state: State<'_, AppState>) -> Result<DriveStatus,
     {
         let _guard = saves.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
         saves.vault.set_secret(REFRESH_TOKEN, "").map_err(err_str)?;
-        saves.change(|c| c.account = None).map_err(err_str)?;
+        saves.change(|c| {
+            c.account = None;
+            c.using_broker = false;
+            c.broker_url = None;
+        }).map_err(err_str)?;
         saves.drive.clear_cache();
     }
-    Ok(status(saves))
+    Ok(status_async(saves).await)
 }
 
 #[cfg(test)]
@@ -562,6 +776,105 @@ mod tests {
         let current: Result<()> = Err(Expired.into());
         assert!(saves.noticed("R2", current).is_err());
         assert!(vault.get_secret(REFRESH_TOKEN).unwrap().is_none(), "matching token R2 must be cleared");
+
+        drop(saves);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn broker_refresh_token_is_bound_to_authorizing_origin() {
+        let dir = std::env::temp_dir().join(format!("friendo-saves-broker-{}", uuid::Uuid::new_v4()));
+        let db = Arc::new(Database::open(&dir).unwrap());
+        let vault = Arc::new(SecretVault::new(dir.clone()));
+        let sessions = Arc::new(SessionManager::new());
+        let saves = Saves::new(db.clone(), vault.clone(), sessions, &dir).unwrap();
+
+        let mut settings = db.get_settings();
+        settings.shared_metadata_proxy_enabled = true;
+        settings.shared_metadata_proxy_url = "https://broker-a.example".into();
+        db.save_settings(&settings).unwrap();
+
+        vault.set_secret(REFRESH_TOKEN, "tok-from-a").unwrap();
+        saves.change(|c| {
+            c.account = Some("gamer@example.com".into());
+            c.using_broker = true;
+            c.broker_url = Some("https://broker-a.example".into());
+        }).unwrap();
+
+        assert!(saves.connected());
+        assert_eq!(saves.credentials().unwrap().unwrap().broker_url.as_deref(), Some("https://broker-a.example"));
+
+        // Switching the proxy URL to a different origin must refuse to reuse broker A's token.
+        settings.shared_metadata_proxy_url = "https://broker-b.example".into();
+        db.save_settings(&settings).unwrap();
+        assert!(!saves.connected());
+        assert!(saves.credentials().unwrap().is_none());
+
+        drop(saves);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exclusions_are_sanitized_persisted_and_preserved_when_changing_folders() {
+        let dir = std::env::temp_dir().join(format!("friendo-saves-excl-{}", uuid::Uuid::new_v4()));
+        let app_dir = dir.join("app");
+        let folder_a = dir.join("saves_a");
+        let folder_b = dir.join("saves_b");
+        std::fs::create_dir_all(folder_a.join("screenshots")).unwrap();
+        std::fs::create_dir_all(&folder_b).unwrap();
+        std::fs::write(folder_a.join("slot1.sav"), "progresso").unwrap();
+        std::fs::write(folder_a.join("part1.replay"), "replay").unwrap();
+        std::fs::write(folder_a.join("screenshots/shot.png"), "img").unwrap();
+        std::fs::write(folder_b.join("slot2.sav"), "progresso-b").unwrap();
+
+        let db = Arc::new(Database::open(&app_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(app_dir.clone()));
+        let sessions = Arc::new(SessionManager::new());
+        let saves = Saves::new(db, vault, sessions, &app_dir).unwrap();
+        let game = GameRecord { provider: GameProviderId::Manual, platform_id: "pc".into(), title: "Excl Teste".into(), ..Default::default() };
+
+        // Sanitization: trim, drop empty, deduplicate case-insensitively, cap length & count.
+        let mut noisy = vec![
+            "   ".into(),
+            " *.replay ".into(),
+            "*.REPLAY".into(),
+            "a".repeat(160),
+        ];
+        for i in 0..40 {
+            noisy.push(format!("pat-{i}"));
+        }
+        let clean = saves.set_exclusions_for(&game, noisy).unwrap();
+        assert_eq!(clean.len(), MAX_EXCLUSIONS);
+        assert_eq!(clean[0], "*.replay");
+        assert_eq!(clean[1].chars().count(), MAX_EXCLUSION_CHARS);
+
+        // Save simple custom exclusions and ensure set_folders_for preserves them.
+        let saved = saves
+            .set_exclusions_for(&game, vec![" *.replay ".into(), "screenshots".into(), "SCREENSHOTS".into(), "".into()])
+            .unwrap();
+        assert_eq!(saved, vec!["*.replay", "screenshots"]);
+
+        saves.set_folders_for(&game, vec![folder_a.to_string_lossy().into_owned()], true).unwrap();
+        let loaded = saves.saves_of(&game).unwrap();
+        assert_eq!(loaded.exclusions, vec!["*.replay", "screenshots"]);
+        assert!(loaded.auto);
+
+        let preview = saves.preview_for(&game).unwrap();
+        assert_eq!(preview.files, 1);
+        assert_eq!(preview.ignored_custom_files, 2);
+        assert_eq!(preview.sample_files, vec!["slot1.sav"]);
+
+        // Switching folders must keep exclusions intact.
+        saves.set_folders_for(&game, vec![folder_b.to_string_lossy().into_owned()], false).unwrap();
+        let after_swap = saves.saves_of(&game).unwrap();
+        assert_eq!(after_swap.exclusions, vec!["*.replay", "screenshots"]);
+        assert!(!after_swap.auto);
+
+        // Clearing folders preserves exclusions until exclusions themselves are cleared.
+        saves.set_folders_for(&game, vec![], false).unwrap();
+        assert_eq!(saves.saves_of(&game).unwrap().exclusions, vec!["*.replay", "screenshots"]);
+        assert!(saves.set_exclusions_for(&game, vec![]).unwrap().is_empty());
+        assert!(!saves.config().unwrap().games.contains_key(&game_key(&game)));
 
         drop(saves);
         let _ = std::fs::remove_dir_all(dir);

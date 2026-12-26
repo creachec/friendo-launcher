@@ -4,7 +4,7 @@ use crate::achievements;
 use crate::db::Database;
 use crate::models::{
     AchievementRecord, ActiveGameSession, EmulatorProfile, GameProviderId, GameRecord,
-    SessionRecap, ShellSettings,
+    SessionLaunchFailure, SessionRecap, ShellSettings,
 };
 use crate::providers::{self, steam};
 use crate::session::modo_gamer::ModoGamerManager;
@@ -52,6 +52,8 @@ struct ActiveSessionState {
     /// What the monitor watches; kept here so "Encerrar jogo" can close the same processes.
     spawned_pid: Option<u32>,
     xbox_pfn: Option<String>,
+    /// Owned process handle (emulators and direct executables) so we capture exact exit codes.
+    child: Arc<Mutex<Option<std::process::Child>>>,
 }
 
 #[derive(Default)]
@@ -225,16 +227,58 @@ impl SessionManager {
         let baseline_screenshots = scan_screenshot_files();
 
         // Launch the actual game process / store URI / Xbox COM AUMID
-        let spawned_pid = match args_for_this_run {
+        let launched = match args_for_this_run {
             Some(args) => {
                 let mut run = game.clone();
                 run.launch_args = Some(args);
-                providers::launch_game_process(&run, &emulators, false)?
+                providers::launch_game_process_handle(&run, &emulators, false)?
             }
-            None if !netplay => providers::launch_configured(&game, &emulators,
-                settings.launch_options.get(&game.id).map(String::as_str).unwrap_or(""))?,
-            None => providers::launch_game_process(&game, &emulators, false)?,
+            None if !netplay => providers::launch_configured_handle(
+                &game,
+                &emulators,
+                settings.launch_options.get(&game.id).map(String::as_str).unwrap_or(""),
+            )?,
+            None => providers::launch_game_process_handle(&game, &emulators, false)?,
         };
+
+        let (emulator_id, emulator_name) = resolve_emulator_identity(&game, &emulators);
+
+        Ok(self.attach_launched_session(
+            app_handle,
+            db,
+            vault,
+            game,
+            settings,
+            music_ts,
+            netplay,
+            launched,
+            baseline_unlocked_ids,
+            achievements_at_start,
+            baseline_screenshots,
+            emulator_id,
+            emulator_name,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attach_launched_session(
+        &self,
+        app_handle: Option<tauri::AppHandle>,
+        db: Arc<Database>,
+        vault: Arc<SecretVault>,
+        game: GameRecord,
+        settings: ShellSettings,
+        music_ts: Option<f64>,
+        netplay: bool,
+        launched: providers::LaunchedProcess,
+        baseline_unlocked_ids: HashSet<String>,
+        achievements_at_start: u32,
+        baseline_screenshots: HashSet<PathBuf>,
+        emulator_id: Option<String>,
+        emulator_name: Option<String>,
+    ) -> ActiveGameSession {
+        let spawned_pid = launched.pid;
+        let child_handle = Arc::new(Mutex::new(launched.child));
 
         // Enter Standby Mode. The launcher stays open BEHIND the game (as Steam Big Picture
         // does): hiding it dropped the user on the desktop while the game loaded and when it
@@ -264,6 +308,8 @@ impl SessionManager {
             screenshots_count: 0,
             missed_alerts_count: 0,
             modo_gamer_active,
+            loading_stage: "launching".into(),
+            loading_note: Some(initial_loading_note(&game.provider).into()),
         };
 
         let cancel = Arc::new(AtomicBool::new(false));
@@ -288,6 +334,7 @@ impl SessionManager {
                 new_screenshots: Vec::new(),
                 spawned_pid,
                 xbox_pfn: xbox_pfn.clone(),
+                child: Arc::clone(&child_handle),
             });
         }
 
@@ -317,12 +364,15 @@ impl SessionManager {
                 settings,
                 spawned_pid,
                 xbox_pfn,
+                child_handle,
+                emulator_id,
+                emulator_name,
                 cancel,
             )
             .await;
         });
 
-        Ok(active_session)
+        active_session
     }
 
     /// Force-ends an active session immediately, persisting playtime and returning the `SessionRecap`.
@@ -356,11 +406,209 @@ impl SessionManager {
         let target = {
             let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let st = guard.as_ref()?;
+            // Stop the background monitor before killing processes so manual close never reports a crash.
+            st.cancel.store(true, Ordering::SeqCst);
             (st.game.clone(), st.spawned_pid, st.xbox_pfn.clone())
         };
         let (game, pid, pfn) = target;
         close_game_processes(&game, pid, pfn.as_deref(), close_grace_for(&game.provider));
         self.force_end_session_with_app(app_handle, db)
+    }
+}
+
+fn initial_loading_note(provider: &GameProviderId) -> &'static str {
+    if *provider == GameProviderId::Steam {
+        "Aguardando a Steam abrir o jogo…"
+    } else {
+        "Iniciando o processo do jogo…"
+    }
+}
+
+fn resolve_emulator_identity(
+    game: &GameRecord,
+    emulators: &[EmulatorProfile],
+) -> (Option<String>, Option<String>) {
+    if game.provider != GameProviderId::Emulator {
+        return (None, None);
+    }
+    let found = game
+        .emulator_id
+        .as_deref()
+        .and_then(|id| {
+            emulators
+                .iter()
+                .find(|e| e.id == id && providers::emulators::is_usable_emulator(e))
+        })
+        .or_else(|| providers::emulators::pick_best_emulator(&game.platform_id, emulators));
+    match found {
+        Some(emu) => (Some(emu.id.clone()), Some(emu.name.clone())),
+        None => (game.emulator_id.clone(), None),
+    }
+}
+
+fn format_exit_code(code: u32) -> String {
+    if code >= 0x8000_0000 {
+        let detail = match code {
+            0xC000_0005 => " — falha de acesso à memória / crash",
+            0xC000_0135 => " — DLL ou biblioteca ausente",
+            0xC000_001D => " — instrução inválida",
+            0xC000_00FD => " — estouro de pilha",
+            0xC000_0409 => " — erro fatal de execução",
+            _ => " — exceção crítica do Windows",
+        };
+        format!("0x{code:08X}{detail}")
+    } else {
+        format!("código {code}")
+    }
+}
+
+/// Classifies whether an exited game/emulator session represents a launch failure or crash
+/// that must NOT be counted as playtime or saved to session history.
+#[allow(clippy::too_many_arguments)]
+pub fn classify_session_exit(
+    provider: &GameProviderId,
+    duration_ms: u64,
+    exit_code: Option<u32>,
+    seen_running: bool,
+    rom_path: Option<&str>,
+    emulator_name: Option<&str>,
+    game_id: &str,
+    game_title: &str,
+    emulator_id: Option<&str>,
+) -> Option<SessionLaunchFailure> {
+    let is_emulator = *provider == GameProviderId::Emulator;
+    let is_win_exception = exit_code.is_some_and(|c| c >= 0x8000_0000);
+    let is_crash_exception =
+        is_win_exception && ((is_emulator && duration_ms < 120_000) || duration_ms < 60_000);
+    let is_early_nonzero = exit_code.is_some_and(|c| c != 0) && duration_ms < 20_000;
+    let never_started = !seen_running
+        && matches!(provider, GameProviderId::Emulator | GameProviderId::Manual)
+        && exit_code != Some(0);
+
+    if !is_crash_exception && !is_early_nonzero && !never_started {
+        return None;
+    }
+
+    let cleaned_rom = rom_path.map(str::trim).filter(|s| !s.is_empty());
+    let is_nsz = cleaned_rom.is_some_and(|p| {
+        let low = p.to_ascii_lowercase();
+        low.ends_with(".nsz") || low.ends_with(".xcz")
+    });
+    let missing_rom = cleaned_rom.is_some_and(|p| !Path::new(p).is_file());
+
+    let actor = if is_emulator {
+        emulator_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("O emulador")
+    } else if !game_title.trim().is_empty() {
+        game_title.trim()
+    } else {
+        "O jogo"
+    };
+
+    let secs = (duration_ms as f64 / 1000.0).max(0.1);
+    let reason = if never_started && exit_code.is_none() {
+        format!("{actor} não chegou a abrir.")
+    } else if let Some(code) = exit_code {
+        if code >= 0x8000_0000 {
+            format!(
+                "{actor} fechou inesperadamente após {secs:.1}s ({}).",
+                format_exit_code(code)
+            )
+        } else {
+            format!(
+                "{actor} encerrou logo ao abrir ({secs:.1}s, {}).",
+                format_exit_code(code)
+            )
+        }
+    } else {
+        format!("{actor} fechou logo após iniciar.")
+    };
+
+    let mut hints: Vec<String> = Vec::new();
+    if missing_rom {
+        if let Some(p) = cleaned_rom {
+            hints.push(format!(
+                "O arquivo da ROM não foi encontrado em \"{p}\". Verifique se a pasta ou o disco mudou e reescaneie as pastas em Ajustes › Bibliotecas."
+            ));
+        }
+    }
+    if is_nsz {
+        let emu_label = emulator_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("o emulador");
+        hints.push(format!(
+            "Arquivos .nsz/.xcz são compactados e não são abertos diretamente por {emu_label} (que exige .nsp ou .xci). Descomprima a ROM para .nsp antes de jogar."
+        ));
+    }
+    if is_emulator {
+        hints.push(
+            "Confira as configurações do emulador, chaves/firmware e pastas de ROMs em Ajustes › Bibliotecas."
+                .into(),
+        );
+    } else if hints.is_empty() {
+        hints.push(
+            "Verifique os arquivos do jogo e as opções de inicialização antes de tentar novamente."
+                .into(),
+        );
+    }
+
+    Some(SessionLaunchFailure {
+        game_id: game_id.to_string(),
+        game_title: game_title.to_string(),
+        provider: provider.clone(),
+        emulator_id: emulator_id.map(str::to_string),
+        emulator_name: emulator_name.map(str::to_string),
+        exit_code,
+        duration_ms,
+        reason,
+        hint: Some(hints.join("\n")),
+        is_nsz,
+        missing_rom,
+    })
+}
+
+#[cfg(windows)]
+struct ProcessExitHandle(isize);
+
+#[cfg(windows)]
+impl ProcessExitHandle {
+    fn open(pid: u32) -> Option<Self> {
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        if handle.0.is_null() {
+            None
+        } else {
+            Some(Self(handle.0 as isize))
+        }
+    }
+
+    fn try_exit_code(&self) -> Option<u32> {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::GetExitCodeProcess;
+        const STILL_ACTIVE_CODE: u32 = 259;
+        let mut code = STILL_ACTIVE_CODE;
+        let ok = unsafe {
+            GetExitCodeProcess(HANDLE(self.0 as *mut core::ffi::c_void), &mut code)
+        }
+        .is_ok();
+        if ok && code != STILL_ACTIVE_CODE {
+            Some(code)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessExitHandle {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        unsafe {
+            let _ = CloseHandle(HANDLE(self.0 as *mut core::ffi::c_void));
+        }
     }
 }
 
@@ -700,7 +948,7 @@ fn bring_game_to_front(
         while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(500));
             // The process list is costly (Xbox games check every package): every 2 s.
-            if pids.is_empty() || tick % 4 == 0 {
+            if pids.is_empty() || tick.is_multiple_of(4) {
                 sys.refresh_processes_specifics(
                     ProcessesToUpdate::All,
                     true,
@@ -792,6 +1040,9 @@ async fn monitor_session_loop(
     settings: ShellSettings,
     spawned_pid: Option<u32>,
     xbox_pfn: Option<String>,
+    child_handle: Arc<Mutex<Option<std::process::Child>>>,
+    emulator_id: Option<String>,
+    emulator_name: Option<String>,
     cancel: Arc<AtomicBool>,
 ) {
     let mut sys = System::new();
@@ -799,7 +1050,22 @@ async fn monitor_session_loop(
         .with_memory()
         .with_exe(UpdateKind::OnlyIfNotSet);
 
+    #[cfg(windows)]
+    let pid_exit_handle = if child_handle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_none()
+    {
+        spawned_pid.and_then(ProcessExitHandle::open)
+    } else {
+        None
+    };
+
     let mut seen_running = false;
+    let mut seen_running_at: Option<Instant> = None;
+    let mut current_stage: &'static str = "launching";
+    let mut captured_exit_code: Option<u32> = None;
+    let mut child_exited = false;
     let mut wait_elapsed_secs = 0u64;
     let mut missing_streak_secs = 0u64;
     let mut last_ach_poll = Instant::now();
@@ -813,15 +1079,65 @@ async fn monitor_session_loop(
             return;
         }
 
+        let mut child_alive = false;
+        if !child_exited {
+            let mut guard = child_handle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(ch) = guard.as_mut() {
+                match ch.try_wait() {
+                    Ok(Some(status)) => {
+                        captured_exit_code = status.code().map(|c| c as u32);
+                        child_exited = true;
+                        *guard = None;
+                    }
+                    Ok(None) => {
+                        child_alive = true;
+                    }
+                    Err(_) => {
+                        child_exited = true;
+                        *guard = None;
+                    }
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        if captured_exit_code.is_none() {
+            if let Some(ref handle) = pid_exit_handle {
+                if let Some(code) = handle.try_exit_code() {
+                    captured_exit_code = Some(code);
+                    child_exited = true;
+                }
+            }
+        }
+
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
-        let running = is_game_running_now(&sys, &game, spawned_pid, xbox_pfn.as_deref());
+        let pids = matching_game_pids(&sys, &game, spawned_pid, xbox_pfn.as_deref());
+        let running = child_alive || is_game_running_with_pids(&game, &pids);
 
         if running {
-            seen_running = true;
+            if !seen_running {
+                seen_running = true;
+                seen_running_at = Some(Instant::now());
+            }
             missing_streak_secs = 0;
+        } else if child_exited
+            && (captured_exit_code.is_some_and(|c| c != 0)
+                || game.provider == GameProviderId::Emulator)
+        {
+            // Owned emulator/direct process exited with error (or emulator finished): stop immediately.
+            break;
         } else if !seen_running {
             wait_elapsed_secs += 1;
-            if wait_elapsed_secs >= STARTUP_WAIT_SECS {
+            // If a direct manual game executable is a bootstrapper that exits cleanly (code 0)
+            // before spawning the real game process, keep waiting up to STARTUP_WAIT_SECS.
+            let startup_limit = if child_exited && captured_exit_code.is_some_and(|c| c != 0) {
+                EXIT_GRACE_SECS + 2
+            } else {
+                STARTUP_WAIT_SECS
+            };
+            if wait_elapsed_secs >= startup_limit {
                 break;
             }
         } else {
@@ -831,7 +1147,29 @@ async fn monitor_session_loop(
             }
         }
 
-        // Update live elapsed time, RSS, and newly captured screenshots
+        // Update loading stage/note for Standby feedback
+        let (target_stage, target_note): (&'static str, Option<String>) = if !seen_running {
+            ("launching", Some(initial_loading_note(&game.provider).into()))
+        } else if current_stage == "running" {
+            ("running", None)
+        } else {
+            let pid_u32s: Vec<u32> = pids.iter().map(|p| p.as_u32()).collect();
+            let has_visible_window = main_window_of(&pid_u32s).is_some();
+            let running_for = seen_running_at
+                .map(|t| t.elapsed())
+                .unwrap_or(Duration::ZERO);
+            if has_visible_window || running_for >= Duration::from_secs(3) {
+                ("running", None)
+            } else {
+                (
+                    "loading",
+                    Some("Carregando o jogo… Jogos em HD podem levar alguns instantes.".into()),
+                )
+            }
+        };
+        current_stage = target_stage;
+
+        // Update live elapsed time, RSS, loading stage, and newly captured screenshots
         let current_rss = SessionManager::current_process_rss_mb();
         // Walking every capture folder each second is heavy during gameplay; every few seconds
         // is plenty for the live counter (the session end does its own final scan).
@@ -841,11 +1179,18 @@ async fn monitor_session_loop(
         } else {
             None
         };
+        let mut stage_changed_snapshot: Option<ActiveGameSession> = None;
         {
             let mut guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(st) = guard.as_mut().filter(|st| st.session.session_id == session_id) {
                 st.session.elapsed_ms = st.started_instant.elapsed().as_millis() as u64;
                 st.session.standby_rss_mb = current_rss;
+                if st.session.loading_stage != target_stage || st.session.loading_note != target_note
+                {
+                    st.session.loading_stage = target_stage.to_string();
+                    st.session.loading_note = target_note;
+                    stage_changed_snapshot = Some(st.session.clone());
+                }
                 if let Some(current_shots) = current_shots {
                     let mut added: Vec<String> = current_shots
                         .difference(&st.baseline_screenshots)
@@ -858,6 +1203,9 @@ async fn monitor_session_loop(
             } else {
                 return;
             }
+        }
+        if let (Some(ref app), Some(ref snapshot)) = (&app_handle, &stage_changed_snapshot) {
+            let _ = app.emit("standby-changed", Some(snapshot));
         }
 
         // Live achievement polling every ~20 seconds while in-game
@@ -873,11 +1221,12 @@ async fn monitor_session_loop(
                     if let Some(st) = guard.as_mut().filter(|st| st.session.session_id == session_id) {
                         st.session.achievements_now = summary.unlocked;
                         for ach in &summary.achievements {
-                            if ach.unlocked && !st.baseline_unlocked_ids.contains(&ach.id) {
-                                if !st.earned_trophies.iter().any(|e| e.id == ach.id) {
-                                    st.earned_trophies.push(ach.clone());
-                                    newly_unlocked.push(ach.clone());
-                                }
+                            if ach.unlocked
+                                && !st.baseline_unlocked_ids.contains(&ach.id)
+                                && !st.earned_trophies.iter().any(|e| e.id == ach.id)
+                            {
+                                st.earned_trophies.push(ach.clone());
+                                newly_unlocked.push(ach.clone());
                             }
                         }
                     }
@@ -894,6 +1243,60 @@ async fn monitor_session_loop(
     }
 
     if cancel.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let duration_ms = {
+        let guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|st| st.session.session_id == session_id)
+            .map(|st| st.started_instant.elapsed().as_millis() as u64)
+    };
+    let Some(duration_ms) = duration_ms else {
+        return;
+    };
+
+    let rom_path = if game.provider == GameProviderId::Emulator {
+        game.executable_path.as_deref()
+    } else {
+        None
+    };
+
+    // A manual `.url` game launched via URI (e.g. `steam://rungameid/...`) has no trackable
+    // executable or PID; do not misclassify its lack of a spawned PID as a launch failure.
+    let untracked_manual_uri = game.provider == GameProviderId::Manual
+        && game.launch_uri.is_some()
+        && game.executable_path.is_none()
+        && captured_exit_code.is_none();
+
+    if let Some(failure) = (!untracked_manual_uri)
+        .then(|| {
+            classify_session_exit(
+                &game.provider,
+                duration_ms,
+                captured_exit_code,
+                seen_running,
+                rom_path,
+                emulator_name.as_deref(),
+                &game.id,
+                &game.title,
+                emulator_id.as_deref(),
+            )
+        })
+        .flatten()
+    {
+        let maybe_state = {
+            let mut guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|st| st.session.session_id == session_id) {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(state) = maybe_state {
+            abort_failed_session(state, failure, &modo_gamer, app_handle.as_ref());
+        }
         return;
     }
 
@@ -930,12 +1333,45 @@ async fn monitor_session_loop(
     }
 }
 
+fn abort_failed_session(
+    state: ActiveSessionState,
+    failure: SessionLaunchFailure,
+    modo_gamer: &ModoGamerManager,
+    app_handle: Option<&tauri::AppHandle>,
+) {
+    if let Ok(mut ch) = state.child.lock() {
+        *ch = None;
+    }
+
+    crate::system::diag::log(format!(
+        "session: launch failed for {} ({}): {} (exit={:?}, duration_ms={})",
+        failure.game_title,
+        failure.game_id,
+        failure.reason,
+        failure.exit_code,
+        failure.duration_ms
+    ));
+
+    if modo_gamer.status().active {
+        modo_gamer.restore();
+    }
+
+    if let Some(app) = app_handle {
+        crate::restore_main_window(app);
+        let _ = app.emit("standby-changed", Option::<ActiveGameSession>::None);
+        let _ = app.emit("session-launch-failed", &failure);
+    }
+}
+
 fn finalize_taken_session(
     mut state: ActiveSessionState,
     db: &Database,
     modo_gamer: &ModoGamerManager,
     app_handle: Option<&tauri::AppHandle>,
 ) -> SessionRecap {
+    if let Ok(mut ch) = state.child.lock() {
+        *ch = None;
+    }
     let ended_at = chrono::Utc::now().timestamp_millis();
     let duration_ms = state.started_instant.elapsed().as_millis().max(1) as u64;
 
@@ -1014,12 +1450,7 @@ fn finalize_taken_session(
     recap
 }
 
-fn is_game_running_now(
-    sys: &System,
-    game: &GameRecord,
-    spawned_pid: Option<u32>,
-    xbox_pfn: Option<&str>,
-) -> bool {
+fn is_game_running_with_pids(game: &GameRecord, pids: &[Pid]) -> bool {
     // Steam's own RunningAppID is the most reliable signal for Steam games.
     if game.provider == GameProviderId::Steam {
         if let Ok(appid) = game.provider_game_id.parse::<u32>() {
@@ -1028,7 +1459,17 @@ fn is_game_running_now(
             }
         }
     }
-    !matching_game_pids(sys, game, spawned_pid, xbox_pfn).is_empty()
+    !pids.is_empty()
+}
+
+fn is_game_running_now(
+    sys: &System,
+    game: &GameRecord,
+    spawned_pid: Option<u32>,
+    xbox_pfn: Option<&str>,
+) -> bool {
+    let pids = matching_game_pids(sys, game, spawned_pid, xbox_pfn);
+    is_game_running_with_pids(game, &pids)
 }
 
 fn is_generic_launcher_exe(lower_exe: &str) -> bool {
@@ -1376,6 +1817,156 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(emulator_exe_name(&rom, &emus).as_deref(), Some("pcsx2-qt.exe"));
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn classify_session_exit_detects_eden_crashes_nsz_and_allows_normal_exits() {
+        let missing_nsz = std::env::temp_dir().join(format!(
+            "friendo_missing_{}/Tricky Towers.nsz",
+            uuid::Uuid::new_v4()
+        ));
+        let missing_nsz_str = missing_nsz.to_string_lossy().into_owned();
+        let eden_crash = classify_session_exit(
+            &GameProviderId::Emulator,
+            5_200,
+            Some(0xC000_0005),
+            true,
+            Some(missing_nsz_str.as_str()),
+            Some("Eden / Yuzu"),
+            "emu:switch:tricky",
+            "Tricky Towers",
+            Some("eden"),
+        )
+        .expect("0xC0000005 in Eden after 5s must be classified as launch failure");
+        assert_eq!(eden_crash.exit_code, Some(0xC000_0005));
+        assert!(eden_crash.reason.contains("0xC0000005"), "{}", eden_crash.reason);
+        assert!(eden_crash.is_nsz);
+        assert!(eden_crash.missing_rom);
+        let hint = eden_crash.hint.as_deref().unwrap_or("");
+        assert!(hint.contains(".nsz"), "{hint}");
+        assert!(hint.contains("Ajustes › Bibliotecas"), "{hint}");
+
+        let normal_exit = classify_session_exit(
+            &GameProviderId::Emulator,
+            60_000,
+            Some(0),
+            true,
+            None,
+            Some("Eden / Yuzu"),
+            "emu:switch:tricky",
+            "Tricky Towers",
+            Some("eden"),
+        );
+        assert!(normal_exit.is_none(), "clean exit code 0 must not fail");
+
+        let early_err = classify_session_exit(
+            &GameProviderId::Manual,
+            2_000,
+            Some(1),
+            true,
+            None,
+            None,
+            "manual:game",
+            "Broken Game",
+            None,
+        )
+        .expect("exit code 1 in 2s must be classified as launch failure");
+        assert_eq!(early_err.exit_code, Some(1));
+        assert!(early_err.reason.contains("código 1"), "{}", early_err.reason);
+
+        let late_nonzero = classify_session_exit(
+            &GameProviderId::Manual,
+            300_000,
+            Some(1),
+            true,
+            None,
+            None,
+            "manual:long",
+            "Long Game",
+            None,
+        );
+        assert!(
+            late_nonzero.is_none(),
+            "long play session ending with code 1 should still be recorded"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_fast_process_does_not_record_session_or_playtime() {
+        let tmp = std::env::temp_dir().join(format!("friendo_fail_sess_{}", uuid::Uuid::new_v4()));
+        let db = Arc::new(Database::open(&tmp).unwrap());
+        let vault = Arc::new(SecretVault::new(tmp.clone()));
+        let mgr = SessionManager::new();
+
+        let game = win_util::base_game_record(
+            "manual:test_fail_fast".into(),
+            GameProviderId::Manual,
+            "test_fail_fast".into(),
+            "pc_manual",
+            "PC / Manual",
+            "Broken Launch Test".into(),
+        );
+        db.save_game_exact(&game).unwrap();
+
+        #[cfg(windows)]
+        let child = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+                .args(["/C", "exit", "1"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+
+        mgr.attach_launched_session(
+            None,
+            Arc::clone(&db),
+            Arc::clone(&vault),
+            game.clone(),
+            ShellSettings::default(),
+            None,
+            false,
+            providers::LaunchedProcess::from_child(child),
+            HashSet::new(),
+            0,
+            HashSet::new(),
+            None,
+            None,
+        );
+
+        let mut cleared = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if mgr.get_active_session().is_none() {
+                cleared = true;
+                break;
+            }
+        }
+        assert!(cleared, "failed launch session must clear quickly without waiting 45s");
+
+        let persisted = db.get_game(&game.id).unwrap().unwrap();
+        assert_eq!(persisted.play_count, 0, "failed launch must not increment play_count");
+        assert_eq!(persisted.play_time_ms, 0, "failed launch must not add play_time_ms");
+        assert!(persisted.last_played_at.is_none());
+        assert!(
+            db.recent_sessions(5).unwrap().is_empty(),
+            "failed launch must not create a session history entry"
+        );
 
         drop(db);
         let _ = std::fs::remove_dir_all(&tmp);

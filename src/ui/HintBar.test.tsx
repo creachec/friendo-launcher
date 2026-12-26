@@ -3,6 +3,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { useGlobalActions } from "../nav/dispatch";
 import type { Action } from "../nav/actions";
+import { focusElement } from "../nav/focus";
 import { resetToRoot, topScreen } from "../nav/router";
 import { glyphFor } from "./glyphs";
 import { HintBar } from "./HintBar";
@@ -46,5 +47,37 @@ describe("hint bar with the mouse", () => {
 
   it("shows M as the keyboard key for the menu", () => {
     expect(glyphFor("start", "keyboard").label).toBe("M");
+  });
+
+  it("updates confirm hint immediately when the focused element changes data-hint-confirm in place", async () => {
+    resetToRoot();
+    const key = topScreen.value.key;
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    act(() => {
+      screenHints.value = { [key]: [{ action: "guide", label: "Menu no jogo" }] };
+      render(
+        <div data-screen-key={key}>
+          <button type="button" data-focus-id="sb:stream" data-hint-confirm="Transmitir em teste">
+            Transmitir em teste
+          </button>
+          <HintBar />
+        </div>,
+        host!,
+      );
+      const el = host!.querySelector<HTMLButtonElement>('[data-focus-id="sb:stream"]')!;
+      focusElement(el, { scroll: false, silent: true });
+    });
+    const hintsBar = () => host!.querySelector<HTMLElement>(".hints")!;
+    expect(hintsBar().textContent).toContain("Transmitir em teste");
+
+    const btn = host.querySelector<HTMLButtonElement>('[data-focus-id="sb:stream"]')!;
+    await act(async () => {
+      btn.setAttribute("data-hint-confirm", "Parar transmissão");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(hintsBar().textContent).toContain("Parar transmissão");
+    expect(hintsBar().textContent).not.toContain("Transmitir em teste");
   });
 });

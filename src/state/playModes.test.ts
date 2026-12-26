@@ -43,6 +43,12 @@ describe("play-mode filters", () => {
     expect(selectGames(legacy, list, s)).toHaveLength(5);
   });
 
+  it("treats emulator console games as controller-ready in No sofá", () => {
+    const emu = { ...game("Mario Party", ["multiplayer", "shared_screen"], 4), provider: "emulator" } as unknown as GameRecord;
+    const s = createDefaultShellSettings();
+    expect(selectGames({ ...emptyList, mode: "couch", players: 4, controller: true }, [emu, solo], s).map((g) => g.id)).toEqual(["Mario Party"]);
+  });
+
   it("badges lead with what matters on the couch", () => {
     expect(playModeBadges(couchCoop, 4)).toEqual(["Co-op no sofá · até 4", "Co-op online", "Controle completo"]);
     expect(playModeBadges(solo)).toEqual(["Um jogador", "Controle completo"]);

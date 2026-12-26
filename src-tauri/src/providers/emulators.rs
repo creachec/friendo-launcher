@@ -658,9 +658,19 @@ pub fn infer_platform_from_path(
     path: &Path,
     forced: Option<&str>,
 ) -> Option<(&'static str, &'static str)> {
+    infer_platform_from_path_checked(path, forced).ok().flatten()
+}
+
+/// Like [`infer_platform_from_path`], returning `Err` when sniffing a generic `.iso` fails due
+/// to a filesystem read/open error (e.g. file temporarily locked by another app) so scanners
+/// know the root was scanned incompletely and must not prune missing entries.
+fn infer_platform_from_path_checked(
+    path: &Path,
+    forced: Option<&str>,
+) -> std::io::Result<Option<(&'static str, &'static str)>> {
     if let Some(f) = forced {
         if let Some(mapped) = map_platform_token(f) {
-            return Some(mapped);
+            return Ok(Some(mapped));
         }
     }
 
@@ -672,79 +682,86 @@ pub fn infer_platform_from_path(
         };
         if let Some(name) = dir.file_name().and_then(|s| s.to_str()) {
             if let Some(mapped) = map_platform_token(name) {
-                return Some(mapped);
+                return Ok(Some(mapped));
             }
         }
         cur = dir.parent();
     }
 
     // Infer unambiguously from extension
-    let ext = path
+    let Some(ext) = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_lowercase())?;
+        .map(|s| s.to_lowercase())
+    else {
+        return Ok(None);
+    };
     match ext.as_str() {
-        "nsp" | "nsz" | "xci" => Some(("switch", "Nintendo Switch")),
-        "nes" | "unf" => Some(("nes", "NES")),
-        "sfc" | "smc" => Some(("snes", "Super Nintendo")),
-        "z64" | "n64" | "v64" => Some(("n64", "Nintendo 64")),
-        "gb" => Some(("gb", "Game Boy")),
-        "gbc" => Some(("gbc", "Game Boy Color")),
-        "gba" => Some(("gba", "Game Boy Advance")),
-        "nds" | "dsi" => Some(("nds", "Nintendo DS")),
-        "3ds" | "cci" | "cia" => Some(("3ds", "Nintendo 3DS")),
-        "rvz" | "gcz" | "gcm" => Some(("gc", "GameCube")),
-        "wbfs" | "wad" => Some(("wii", "Nintendo Wii")),
-        "wua" | "wux" | "wud" | "rpx" => Some(("wiiu", "Wii U")),
-        "cso" | "pbp" => Some(("psp", "PlayStation Portable")),
-        "md" | "gen" | "smd" => Some(("genesis", "Mega Drive / Genesis")),
-        "sms" => Some(("mastersystem", "Master System")),
-        "gg" => Some(("gamegear", "Game Gear")),
-        "gdi" | "cdi" => Some(("dreamcast", "Dreamcast")),
-        "pce" => Some(("pce", "PC Engine")),
-        "a26" => Some(("atari2600", "Atari 2600")),
-        "vpk" => Some(("vita", "PS Vita")),
-        "xiso" => Some(("xbox_orig", "Xbox")),
-        "xex" => Some(("xbox360", "Xbox 360")),
-        "iso" => sniff_iso_platform(path),
-        _ => None,
+        "nsp" | "nsz" | "xci" => Ok(Some(("switch", "Nintendo Switch"))),
+        "nes" | "unf" => Ok(Some(("nes", "NES"))),
+        "sfc" | "smc" => Ok(Some(("snes", "Super Nintendo"))),
+        "z64" | "n64" | "v64" => Ok(Some(("n64", "Nintendo 64"))),
+        "gb" => Ok(Some(("gb", "Game Boy"))),
+        "gbc" => Ok(Some(("gbc", "Game Boy Color"))),
+        "gba" => Ok(Some(("gba", "Game Boy Advance"))),
+        "nds" | "dsi" => Ok(Some(("nds", "Nintendo DS"))),
+        "3ds" | "cci" | "cia" => Ok(Some(("3ds", "Nintendo 3DS"))),
+        "rvz" | "gcz" | "gcm" => Ok(Some(("gc", "GameCube"))),
+        "wbfs" | "wad" => Ok(Some(("wii", "Nintendo Wii"))),
+        "wua" | "wux" | "wud" | "rpx" => Ok(Some(("wiiu", "Wii U"))),
+        "cso" | "pbp" => Ok(Some(("psp", "PlayStation Portable"))),
+        "md" | "gen" | "smd" => Ok(Some(("genesis", "Mega Drive / Genesis"))),
+        "sms" => Ok(Some(("mastersystem", "Master System"))),
+        "gg" => Ok(Some(("gamegear", "Game Gear"))),
+        "gdi" | "cdi" => Ok(Some(("dreamcast", "Dreamcast"))),
+        "pce" => Ok(Some(("pce", "PC Engine"))),
+        "a26" => Ok(Some(("atari2600", "Atari 2600"))),
+        "vpk" => Ok(Some(("vita", "PS Vita"))),
+        "xiso" => Ok(Some(("xbox_orig", "Xbox"))),
+        "xex" => Ok(Some(("xbox360", "Xbox 360"))),
+        "iso" => sniff_iso_platform_checked(path),
+        _ => Ok(None),
     }
 }
 
 /// Probes small disc magic bytes of an `.iso` file when placed in a generic folder without a system name.
-fn sniff_iso_platform(path: &Path) -> Option<(&'static str, &'static str)> {
+fn sniff_iso_platform_checked(path: &Path) -> std::io::Result<Option<(&'static str, &'static str)>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = fs::File::open(path).ok()?;
+    let mut f = fs::File::open(path)?;
     let mut hdr = [0u8; 32];
-    if f.read_exact(&mut hdr).is_ok() {
-        // Wii magic at 0x18..0x1C
-        if hdr[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
-            return Some(("wii", "Nintendo Wii"));
+    match f.read_exact(&mut hdr) {
+        Ok(()) => {
+            // Wii magic at 0x18..0x1C
+            if hdr[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
+                return Ok(Some(("wii", "Nintendo Wii")));
+            }
+            // GameCube magic at 0x1C..0x20
+            if hdr[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+                return Ok(Some(("gc", "GameCube")));
+            }
         }
-        // GameCube magic at 0x1C..0x20
-        if hdr[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
-            return Some(("gc", "GameCube"));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
     }
     // ISO9660 Primary Volume Descriptor at sector 16 (offset 0x8000)
-    if f.seek(SeekFrom::Start(0x8000)).is_ok() {
-        let mut pvd = [0u8; 1024];
-        if f.read(&mut pvd).unwrap_or(0) >= 64 {
-            let text = String::from_utf8_lossy(&pvd);
-            if text.contains("PSP GAME") {
-                return Some(("psp", "PlayStation Portable"));
+    f.seek(SeekFrom::Start(0x8000))?;
+    let mut pvd = [0u8; 1024];
+    let n = f.read(&mut pvd)?;
+    if n >= 64 {
+        let text = String::from_utf8_lossy(&pvd[..n]);
+        if text.contains("PSP GAME") {
+            return Ok(Some(("psp", "PlayStation Portable")));
+        }
+        if text.contains("PLAYSTATION") {
+            // PS2 ISOs are DVD-sized (> 700 MB) or contain CD001 DVD markers; default to PS2 when > 720 MB
+            let size = f.metadata()?.len();
+            if size > 720 * 1024 * 1024 {
+                return Ok(Some(("ps2", "PlayStation 2")));
             }
-            if text.contains("PLAYSTATION") {
-                // PS2 ISOs are DVD-sized (> 700 MB) or contain CD001 DVD markers; default to PS2 when > 720 MB
-                let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-                if size > 720 * 1024 * 1024 {
-                    return Some(("ps2", "PlayStation 2"));
-                }
-                return Some(("ps1", "PlayStation"));
-            }
+            return Ok(Some(("ps1", "PlayStation")));
         }
     }
-    None
+    Ok(None)
 }
 
 fn map_platform_token(raw: &str) -> Option<(&'static str, &'static str)> {
@@ -916,6 +933,16 @@ pub fn scan_emulator_roms(
     user_roots: &[LibraryRoot],
     emulators: &[EmulatorProfile],
 ) -> Result<(Vec<GameRecord>, Vec<String>)> {
+    let (games, warnings, _) = scan_emulator_roms_detailed(user_roots, emulators)?;
+    Ok((games, warnings))
+}
+
+/// Like [`scan_emulator_roms`], also returning any root folders that encountered directory
+/// traversal / I/O errors so callers never prune records from an incompletely scanned root.
+pub fn scan_emulator_roms_detailed(
+    user_roots: &[LibraryRoot],
+    emulators: &[EmulatorProfile],
+) -> Result<(Vec<GameRecord>, Vec<String>, Vec<PathBuf>)> {
     let mut all_roots: Vec<LibraryRoot> = user_roots
         .iter()
         .filter(|r| r.kind.is_empty() || r.kind.eq_ignore_ascii_case("roms"))
@@ -933,6 +960,7 @@ pub fn scan_emulator_roms(
 
     let mut warnings = Vec::new();
     let mut games = Vec::new();
+    let mut incomplete_roots = Vec::new();
 
     for root in all_roots {
         let root_path = PathBuf::from(&root.path);
@@ -943,12 +971,22 @@ pub fn scan_emulator_roms(
 
         let mut m3u_referenced: HashSet<PathBuf> = HashSet::new();
         let mut raw_files: Vec<PathBuf> = Vec::new();
+        let mut root_had_io_error = false;
 
-        for entry in WalkDir::new(&root_path)
-            .max_depth(max_depth)
-            .into_iter()
-            .flatten()
-        {
+        for entry_res in WalkDir::new(&root_path).max_depth(max_depth) {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    if !root_had_io_error {
+                        root_had_io_error = true;
+                        warnings.push(format!(
+                            "Varredura parcial na pasta de ROMs \"{}\": {err}",
+                            root_path.display()
+                        ));
+                    }
+                    continue;
+                }
+            };
             let p = entry.path();
             if !p.is_file() {
                 continue;
@@ -989,17 +1027,20 @@ pub fn scan_emulator_roms(
             raw_files.push(p.to_path_buf());
         }
 
-        let (root_games, root_warnings) = group_and_build_rom_records(
+        let (root_games, root_warnings, read_failed) = group_and_build_rom_records_checked(
             &raw_files,
             &m3u_referenced,
             root.forced_platform_id.as_deref(),
             emulators,
         );
+        if root_had_io_error || read_failed {
+            incomplete_roots.push(root_path.clone());
+        }
         games.extend(root_games);
         warnings.extend(root_warnings);
     }
 
-    Ok((games, warnings))
+    Ok((games, warnings, incomplete_roots))
 }
 
 /// Pure multi-disc collapsing & GameRecord builder (also directly unit-testable!).
@@ -1009,21 +1050,48 @@ pub fn group_and_build_rom_records(
     forced_platform: Option<&str>,
     emulators: &[EmulatorProfile],
 ) -> (Vec<GameRecord>, Vec<String>) {
+    let (games, warnings, _) =
+        group_and_build_rom_records_checked(files, m3u_referenced, forced_platform, emulators);
+    (games, warnings)
+}
+
+fn group_and_build_rom_records_checked(
+    files: &[PathBuf],
+    m3u_referenced: &HashSet<PathBuf>,
+    forced_platform: Option<&str>,
+    emulators: &[EmulatorProfile],
+) -> (Vec<GameRecord>, Vec<String>, bool) {
     let mut warnings = Vec::new();
     let mut games = Vec::new();
+    let mut had_read_error = false;
+    type MultiDiscKey = (String, String, String);
+    type MultiDiscGroup = (String, String, Vec<(u32, PathBuf)>);
     // Group key: (parent_dir_lower, platform_id, clean_base_lower) -> Vec<(disc_num, PathBuf)>
-    let mut multi_disc_groups: BTreeMap<(String, String, String), (String, String, Vec<(u32, PathBuf)>)> =
-        BTreeMap::new();
+    let mut multi_disc_groups: BTreeMap<MultiDiscKey, MultiDiscGroup> = BTreeMap::new();
     let mut singles: Vec<(PathBuf, &'static str, &'static str)> = Vec::new();
+    static RE_SWITCH_TID: OnceLock<Option<Regex>> = OnceLock::new();
+    let re_switch_tid = RE_SWITCH_TID
+        .get_or_init(|| Regex::new(r"(?i)\[0100[0-9a-f]{9}([0-9a-f]{3})\]").ok())
+        .as_ref();
 
     // Skip `.bin` if `.cue` exists; skip anything referenced by an `.m3u`
     for path in files {
         if m3u_referenced.contains(&normalize_path_key(path)) {
             continue;
         }
-        let Some((platform_id, platform_label)) = infer_platform_from_path(path, forced_platform)
-        else {
-            continue;
+        let (platform_id, platform_label) = match infer_platform_from_path_checked(path, forced_platform) {
+            Ok(Some(pair)) => pair,
+            Ok(None) => continue,
+            Err(err) => {
+                if !had_read_error {
+                    had_read_error = true;
+                    warnings.push(format!(
+                        "Não foi possível ler a ROM \"{}\": {err}",
+                        path.display()
+                    ));
+                }
+                continue;
+            }
         };
         let ext = path
             .extension()
@@ -1039,11 +1107,8 @@ pub fn group_and_build_rom_records(
         let stem_lower = stem.to_lowercase();
         let path_lower = path.to_string_lossy().to_lowercase();
         if platform_id == "switch" {
-            static RE_SWITCH_TID: OnceLock<Regex> = OnceLock::new();
-            let re_tid = RE_SWITCH_TID
-                .get_or_init(|| Regex::new(r"(?i)\[0100[0-9a-f]{9}([0-9a-f]{3})\]").unwrap());
-            let tid_is_non_base = re_tid
-                .captures(stem)
+            let tid_is_non_base = re_switch_tid
+                .and_then(|re| re.captures(stem))
                 .and_then(|c| c.get(1))
                 .map(|m| m.as_str() != "000")
                 .unwrap_or(false);
@@ -1139,21 +1204,21 @@ pub fn group_and_build_rom_records(
         games.push(rec);
     }
 
-    // Emit friendly note if Switch `.nsz` files are found
+    // Emit friendly note if Switch `.nsz` / `.xcz` files are found
     let has_nsz = games.iter().any(|g| {
-        g.executable_path
-            .as_deref()
-            .map(|p| p.to_lowercase().ends_with(".nsz"))
-            .unwrap_or(false)
+        g.executable_path.as_deref().is_some_and(|p| {
+            let low = p.to_ascii_lowercase();
+            low.ends_with(".nsz") || low.ends_with(".xcz")
+        })
     });
     if has_nsz {
         warnings.push(
-            "ROMs Switch (.nsz) detectadas: Ryujinx suporta .nsp/.xci diretamente; descomprima .nsz se o emulador exigir."
+            "ROMs Switch (.nsz) detectadas: Eden e Ryujinx exigem .nsp ou .xci; descomprima os arquivos .nsz antes de jogar."
                 .into(),
         );
     }
 
-    (games, warnings)
+    (games, warnings, had_read_error)
 }
 
 fn build_rom_game_record(
@@ -1307,11 +1372,47 @@ pub fn usable_emulators(cached: Option<Vec<EmulatorProfile>>) -> (Vec<EmulatorPr
     }
 }
 
-/// Launches an emulated ROM using the best matching installed emulator profile.
-pub fn launch_emulator_game(
+/// Pre-flight validation for an emulator ROM before spawning the emulator process:
+/// rejects missing/moved ROM files and compressed Switch `.nsz`/`.xcz` archives on emulators
+/// that only accept `.nsp` or `.xci` (Eden/Yuzu family and Ryujinx).
+pub fn validate_emulator_rom(emu_id: &str, emu_name: &str, rom_path: &Path) -> Result<()> {
+    if !rom_path.is_file() {
+        return Err(anyhow!(
+            "Arquivo da ROM não encontrado em \"{}\". Verifique se a pasta ou o disco mudou e atualize as pastas de ROMs em Ajustes › Bibliotecas.",
+            rom_path.display()
+        ));
+    }
+
+    let ext = rom_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let emu_key = emu_id.trim().to_ascii_lowercase();
+    let requires_uncompressed_switch = matches!(
+        emu_key.as_str(),
+        "eden" | "yuzu" | "suyu" | "citron" | "ryujinx"
+    );
+    if requires_uncompressed_switch && matches!(ext.as_str(), "nsz" | "xcz") {
+        let display_name = if emu_name.trim().is_empty() {
+            emu_id.trim()
+        } else {
+            emu_name.trim()
+        };
+        return Err(anyhow!(
+            "Arquivo .{ext} compactado não é aberto diretamente por {display_name} (que exige .nsp ou .xci). Descomprima a ROM para .nsp ou .xci antes de jogar, ou confira as configurações do emulador em Ajustes › Bibliotecas."
+        ));
+    }
+
+    Ok(())
+}
+
+/// Launches an emulated ROM using the best matching installed emulator profile and returns
+/// the owned `Child` process handle so the session monitor can observe its real exit code.
+pub fn launch_emulator_game_child(
     game: &GameRecord,
     emulators: &[EmulatorProfile],
-) -> Result<Option<u32>> {
+) -> Result<std::process::Child> {
     let rom_path = game
         .executable_path
         .as_deref()
@@ -1337,6 +1438,8 @@ pub fn launch_emulator_game(
             emu.executable_path
         ));
     }
+
+    validate_emulator_rom(&emu.id, &emu.name, Path::new(rom_path))?;
 
     // A game can carry its own arguments (netplay sessions use this to pass
     // the room's host/port); otherwise the emulator's template is used.
@@ -1380,7 +1483,15 @@ pub fn launch_emulator_game(
         c
     };
 
-    let child = cmd.spawn()?;
+    Ok(cmd.spawn()?)
+}
+
+/// Launches an emulated ROM using the best matching installed emulator profile.
+pub fn launch_emulator_game(
+    game: &GameRecord,
+    emulators: &[EmulatorProfile],
+) -> Result<Option<u32>> {
+    let child = launch_emulator_game_child(game, emulators)?;
     Ok(Some(child.id()))
 }
 
@@ -1509,6 +1620,51 @@ mod tests {
         assert!(ff7.disc_paths[0].contains("Disc 1"));
         assert!(ff7.disc_paths[1].contains("Disc 2"));
         assert!(ff7.disc_paths[2].contains("Disc 3"));
+    }
+
+    #[test]
+    fn validate_emulator_rom_handles_missing_nsz_and_valid_nsp() {
+        let tmp = std::env::temp_dir().join(format!("friendo_rom_val_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let missing = tmp.join("Tricky Towers.nsp");
+        let missing_err = validate_emulator_rom("eden", "Eden / Yuzu", &missing).unwrap_err();
+        let missing_msg = missing_err.to_string();
+        assert!(missing_msg.contains("não encontrado"), "{missing_msg}");
+        assert!(missing_msg.contains("Ajustes › Bibliotecas"), "{missing_msg}");
+
+        let nsz = tmp.join("Tricky Towers.nsz");
+        fs::write(&nsz, b"NSZ").unwrap();
+        let nsz_err = validate_emulator_rom("eden", "Eden / Yuzu", &nsz).unwrap_err();
+        let nsz_msg = nsz_err.to_string();
+        assert!(nsz_msg.contains(".nsz"), "{nsz_msg}");
+        assert!(nsz_msg.contains("Eden / Yuzu"), "{nsz_msg}");
+        assert!(nsz_msg.contains(".nsp"), "{nsz_msg}");
+        assert!(validate_emulator_rom("ryujinx", "Ryujinx", &nsz).is_err());
+
+        let xcz = tmp.join("Tricky Towers.xcz");
+        fs::write(&xcz, b"XCZ").unwrap();
+        let xcz_err = validate_emulator_rom("yuzu", "Yuzu", &xcz).unwrap_err();
+        assert!(xcz_err.to_string().contains(".xcz"), "{xcz_err}");
+
+        let nsp = tmp.join("Tricky Towers.nsp");
+        fs::write(&nsp, b"NSP").unwrap();
+        assert!(validate_emulator_rom("eden", "Eden / Yuzu", &nsp).is_ok());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn switch_nsz_scan_warning_mentions_eden_and_ryujinx() {
+        let files = vec![PathBuf::from(r"E:\ROMS Switch\Tricky Towers.nsz")];
+        let (_games, warnings) =
+            group_and_build_rom_records(&files, &HashSet::new(), Some("switch"), &[]);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Eden e Ryujinx") && w.contains(".nsz")),
+            "expected Eden/Ryujinx .nsz warning, got: {warnings:?}"
+        );
     }
 }
 

@@ -28,6 +28,9 @@ export function PadBattery(p: { class?: string }) {
       data-level={level ?? pad.source}
     >
       <Icon strokeWidth={iconStroke()} aria-hidden="true" />
+      {pad.source === "battery" && pad.exactPercent && pad.percent !== null && (
+        <span class="pad-battery-pct t-num">{pad.percent}%</span>
+      )}
       {pad.slot > 0 && <span class="pad-battery-slot t-num">{pad.slot + 1}</span>}
     </span>
   );

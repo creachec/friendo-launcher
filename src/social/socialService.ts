@@ -20,7 +20,29 @@ export const voiceRooms = signal<Record<string, VoiceMember[]>>({});
 /** Ids of people talking right now (from LiveKit). */
 export const speakingIds = signal<Set<string>>(new Set());
 /** Screen shares available in the current room. */
-export const streams = signal<Array<{ id: string; name: string }>>([]);
+const STREAM_VOL_KEY = "fl:streamVolume";
+function readSavedStreamVolume(): number {
+  try {
+    const raw = window.localStorage?.getItem(STREAM_VOL_KEY);
+    if (raw === null || raw === undefined) return 0.8;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.8;
+  } catch {
+    return 0.8;
+  }
+}
+
+export interface StreamSummary {
+  id: string;
+  name: string;
+  hasAudio: boolean;
+}
+
+export const streams = signal<StreamSummary[]>([]);
+export const watchingStreamId = signal<string | null>(null);
+export const streamVolume = signal<number>(readSavedStreamVolume());
+export const streamMuted = signal<boolean>(false);
+export const streamVideoReady = signal<boolean>(false);
 /** The room the user is in: guild + channel, for the "in call" bar. */
 export const currentRoom = signal<{ guildId: string | null; channelId: string; name: string } | null>(null);
 export const voiceAudio = signal<"off" | "connecting" | "on" | "unavailable">("off");
@@ -160,20 +182,35 @@ interface LkTrack {
   source?: string;
   attach(): HTMLMediaElement;
   detach(): HTMLMediaElement[];
+  setVolume?(volume: number): void;
+}
+interface LkPublication {
+  trackSid?: string;
+  kind: string;
+  source?: string;
+  track?: LkTrack;
+  isSubscribed?: boolean;
+  setSubscribed?(subscribed: boolean): void;
+  setVideoQuality?(quality: number): void;
+}
+interface LkRemoteParticipant extends LkParticipant {
+  trackPublications?: Map<string, LkPublication>;
 }
 interface LkRoom {
-  connect(url: string, token: string): Promise<void>;
+  connect(url: string, token: string, opts?: { autoSubscribe?: boolean }): Promise<void>;
   disconnect(): Promise<void>;
   on(event: string, cb: (...args: unknown[]) => void): LkRoom;
   localParticipant: { setMicrophoneEnabled(on: boolean): Promise<unknown> };
-  remoteParticipants: Map<string, LkParticipant & { trackPublications: Map<string, { track?: LkTrack; kind: string }> }>;
+  remoteParticipants?: Map<string, LkRemoteParticipant>;
 }
 interface LkGlobal {
   Room: new (opts?: Record<string, unknown>) => LkRoom;
   RoomEvent: Record<string, string>;
+  VideoQuality?: { LOW: number; MEDIUM: number; HIGH: number };
 }
 
 let lkPromise: Promise<LkGlobal> | null = null;
+let lkLoaded: LkGlobal | null = null;
 let room: LkRoom | null = null;
 /** Bumped on every connect/disconnect: a connect that finishes after the user left is discarded. */
 let audioGen = 0;
@@ -181,13 +218,21 @@ let audioGen = 0;
 let voiceOpGen = 0;
 let pendingChannelId: string | null = null;
 let leavingLocallyOp: number | null = null;
-const audioEls = new Map<string, HTMLMediaElement>();
+/** Voice microphone audio elements (always subscribed while in room). */
+const voiceAudioEls = new Map<string, HTMLMediaElement>();
+/** Watched screen-share audio elements (subscribed only while explicitly watching). */
+const streamAudioEls = new Map<string, { el: HTMLMediaElement; track: LkTrack; streamId: string }>();
 const videoTracks = new Map<string, LkTrack>();
+/** Active viewer DOM container when `StreamScreen` is mounted. */
+let activeViewer: { id: string; container: HTMLElement; el: HTMLMediaElement | null } | null = null;
 
 function loadLivekit(): Promise<LkGlobal> {
   if (lkPromise) return lkPromise;
   lkPromise = import("livekit-client")
-    .then((mod) => mod as unknown as LkGlobal)
+    .then((mod) => {
+      lkLoaded = mod as unknown as LkGlobal;
+      return lkLoaded;
+    })
     .catch((e) => {
       lkPromise = null; // try again on the next join
       throw new Error(`livekit-client não carregou: ${e instanceof Error ? e.message : e}`);
@@ -197,9 +242,171 @@ function loadLivekit(): Promise<LkGlobal> {
 
 const baseIdentity = (id: string) => id.split("~")[0];
 
+function isScreenVideoPub(pub: { kind?: string; source?: string }, participant: LkParticipant): boolean {
+  return pub.source === "screen_share" || (pub.kind === "video" && participant.identity.endsWith("~tela"));
+}
+
+function isScreenAudioPub(pub: { kind?: string; source?: string }, participant: LkParticipant): boolean {
+  return pub.source === "screen_share_audio" || (pub.kind === "audio" && participant.identity.endsWith("~tela"));
+}
+
+function isScreenPub(pub: { kind?: string; source?: string }, participant: LkParticipant): boolean {
+  return isScreenVideoPub(pub, participant) || isScreenAudioPub(pub, participant);
+}
+
+function isOwnScreenParticipant(identity: string): boolean {
+  const me = profile.peek().userId;
+  return Boolean(me && identity === `${me}~tela`);
+}
+
+function matchesWatchedStream(streamId: string | null, participantIdentity: string): boolean {
+  if (!streamId) return false;
+  return streamId === participantIdentity || baseIdentity(streamId) === baseIdentity(participantIdentity);
+}
+
+function applyStreamAudioVolume(): void {
+  const deaf = voiceCall.value.deafened;
+  const muted = deaf || streamMuted.value;
+  const vol = muted ? 0 : streamVolume.value;
+  for (const entry of streamAudioEls.values()) {
+    entry.el.muted = muted;
+    entry.el.volume = streamVolume.value;
+    entry.track.setVolume?.(vol);
+  }
+}
+
 function applyDeafen(): void {
   const deaf = voiceCall.value.deafened;
-  for (const el of audioEls.values()) el.muted = deaf;
+  for (const el of voiceAudioEls.values()) el.muted = deaf;
+  applyStreamAudioVolume();
+}
+
+function syncStreamsFromRoom(r: LkRoom | null): void {
+  if (!r?.remoteParticipants) {
+    streams.value = [];
+    return;
+  }
+  const found = new Map<string, StreamSummary>();
+  const audioByBase = new Set<string>();
+  for (const participant of r.remoteParticipants.values()) {
+    if (!participant.trackPublications) continue;
+    for (const pub of participant.trackPublications.values()) {
+      if (isScreenAudioPub(pub, participant)) {
+        audioByBase.add(baseIdentity(participant.identity));
+      }
+      if (isScreenVideoPub(pub, participant)) {
+        const name = participant.name || participant.identity;
+        found.set(participant.identity, { id: participant.identity, name, hasAudio: false });
+      }
+    }
+  }
+  for (const s of found.values()) {
+    if (audioByBase.has(baseIdentity(s.id))) s.hasAudio = true;
+  }
+  streams.value = Array.from(found.values());
+}
+
+function setStreamSubscription(r: LkRoom | null, streamId: string, subscribed: boolean): void {
+  if (!r?.remoteParticipants) return;
+  for (const participant of r.remoteParticipants.values()) {
+    if (!matchesWatchedStream(streamId, participant.identity) || !participant.trackPublications) continue;
+    for (const pub of participant.trackPublications.values()) {
+      if (isScreenVideoPub(pub, participant)) {
+        pub.setSubscribed?.(subscribed);
+        if (subscribed && lkLoaded?.VideoQuality) {
+          pub.setVideoQuality?.(lkLoaded.VideoQuality.HIGH);
+        }
+      } else if (isScreenAudioPub(pub, participant)) {
+        // Never subscribe to our own ~tela audio (prevents echo).
+        if (subscribed && isOwnScreenParticipant(participant.identity)) continue;
+        pub.setSubscribed?.(subscribed);
+      }
+    }
+  }
+}
+
+function mountViewerVideo(id: string, track: LkTrack): void {
+  if (!activeViewer || activeViewer.id !== id) return;
+  if (activeViewer.el) {
+    activeViewer.el.remove();
+    activeViewer.el = null;
+  }
+  const el = track.attach();
+  el.setAttribute("playsinline", "");
+  activeViewer.container.appendChild(el);
+  activeViewer.el = el;
+  streamVideoReady.value = true;
+}
+
+/** Detaches stream media owned by one exact participant (e.g. voice `u2` leaving without touching `u2~tela`). */
+function clearParticipantMedia(identity: string): void {
+  for (const [key, entry] of Array.from(streamAudioEls.entries())) {
+    if (entry.streamId === identity) {
+      for (const el of entry.track.detach()) el.remove();
+      entry.el.remove();
+      streamAudioEls.delete(key);
+    }
+  }
+  if (activeViewer && activeViewer.id === identity) {
+    const t = videoTracks.get(identity);
+    if (t && activeViewer.el) {
+      t.detach().forEach((e) => {
+        if (e === activeViewer?.el) e.remove();
+      });
+    }
+    activeViewer.el?.remove();
+    activeViewer.el = null;
+  }
+  videoTracks.delete(identity);
+  if (watchingStreamId.peek() === identity) {
+    streamVideoReady.value = false;
+  }
+}
+
+function clearStreamMedia(streamId?: string): void {
+  for (const [key, entry] of Array.from(streamAudioEls.entries())) {
+    if (!streamId || matchesWatchedStream(streamId, entry.streamId)) {
+      for (const el of entry.track.detach()) el.remove();
+      entry.el.remove();
+      streamAudioEls.delete(key);
+    }
+  }
+  if (activeViewer && (!streamId || activeViewer.id === streamId)) {
+    const t = videoTracks.get(activeViewer.id);
+    if (t && activeViewer.el) {
+      t.detach().forEach((e) => {
+        if (e === activeViewer?.el) e.remove();
+      });
+    }
+    activeViewer.el?.remove();
+    activeViewer.el = null;
+  }
+  if (!streamId) {
+    videoTracks.clear();
+    streamVideoReady.value = false;
+  } else if (watchingStreamId.peek() === streamId) {
+    streamVideoReady.value = false;
+  }
+}
+
+function handlePublished(pub: LkPublication, participant: LkParticipant, r: LkRoom): void {
+  if (!isScreenPub(pub, participant)) {
+    // Voice call microphone tracks subscribe right away.
+    if (pub.kind === "audio") pub.setSubscribed?.(true);
+    return;
+  }
+  syncStreamsFromRoom(r);
+  const watching = watchingStreamId.peek();
+  if (watching && matchesWatchedStream(watching, participant.identity)) {
+    if (isScreenAudioPub(pub, participant) && isOwnScreenParticipant(participant.identity)) return;
+    pub.setSubscribed?.(true);
+    if (isScreenVideoPub(pub, participant) && lkLoaded?.VideoQuality) {
+      pub.setVideoQuality?.(lkLoaded.VideoQuality.HIGH);
+    }
+  } else {
+    // Never auto-receive remote screen share video or audio until the user clicks "Assistir".
+    pub.setSubscribed?.(false);
+  }
 }
 
 async function connectAudio(access: { url: string; token: string }): Promise<void> {
@@ -208,9 +415,10 @@ async function connectAudio(access: { url: string; token: string }): Promise<voi
   // Release any previously connected room before opening a new one so rapid joins never leak an open mic.
   const prev = room;
   room = null;
-  for (const el of audioEls.values()) el.remove();
-  audioEls.clear();
-  videoTracks.clear();
+  for (const el of voiceAudioEls.values()) el.remove();
+  voiceAudioEls.clear();
+  clearStreamMedia();
+  watchingStreamId.value = null;
   streams.value = [];
   speakingIds.value = new Set();
   voiceAudio.value = "connecting";
@@ -221,29 +429,98 @@ async function connectAudio(access: { url: string; token: string }): Promise<voi
     if (stale()) return;
     const r = new Lk.Room({ adaptiveStream: true, dynacast: true });
     const E = Lk.RoomEvent;
+    if (E.TrackPublished) {
+      r.on(E.TrackPublished, (...args) => {
+        if (stale()) return;
+        const [pub, participant] = args as [LkPublication, LkParticipant];
+        handlePublished(pub, participant, r);
+      });
+    }
+    if (E.TrackUnpublished) {
+      r.on(E.TrackUnpublished, (...args) => {
+        if (stale()) return;
+        const [pub, participant] = args as [LkPublication, LkParticipant];
+        if (isScreenVideoPub(pub, participant)) {
+          videoTracks.delete(participant.identity);
+          clearStreamMedia(participant.identity);
+          if (watchingStreamId.peek() === participant.identity) {
+            setStreamSubscription(r, participant.identity, false);
+          }
+        }
+        syncStreamsFromRoom(r);
+      });
+    }
+    if (E.ParticipantDisconnected) {
+      r.on(E.ParticipantDisconnected, (...args) => {
+        if (stale()) return;
+        const [participant] = args as [LkParticipant];
+        const wasWatchedVideo = watchingStreamId.peek() === participant.identity;
+        clearParticipantMedia(participant.identity);
+        if (wasWatchedVideo) {
+          // The video streamer themselves left: also tear down any companion screen-share audio.
+          setStreamSubscription(r, participant.identity, false);
+          clearStreamMedia(participant.identity);
+        }
+        syncStreamsFromRoom(r);
+      });
+    }
     r.on(E.TrackSubscribed, (...args) => {
       if (stale()) return;
-      const [track, , participant] = args as [LkTrack, unknown, LkParticipant];
-      const key = `${participant.identity}:${track.source ?? track.kind}`;
+      const [track, pub, participant] = args as [LkTrack, LkPublication | undefined, LkParticipant];
+      const source = pub?.source ?? track.source;
+      const key = `${participant.identity}:${source ?? track.kind}`;
       if (track.kind === "audio") {
+        if (isScreenAudioPub({ kind: track.kind, source }, participant)) {
+          const watching = watchingStreamId.peek();
+          if (!watching || !matchesWatchedStream(watching, participant.identity) || isOwnScreenParticipant(participant.identity)) {
+            pub?.setSubscribed?.(false);
+            return;
+          }
+          const el = track.attach();
+          const muted = voiceCall.value.deafened || streamMuted.value;
+          el.muted = muted;
+          el.volume = streamVolume.value;
+          track.setVolume?.(muted ? 0 : streamVolume.value);
+          streamAudioEls.set(key, { el, track, streamId: participant.identity });
+          document.body.appendChild(el);
+          return;
+        }
         const el = track.attach();
         el.muted = voiceCall.value.deafened;
-        audioEls.set(key, el);
+        voiceAudioEls.set(key, el);
         document.body.appendChild(el);
       } else if (track.kind === "video") {
-        videoTracks.set(participant.identity, track);
-        const name = participant.name || participant.identity;
-        streams.value = [...streams.value.filter((s) => s.id !== participant.identity), { id: participant.identity, name }];
+        if (isScreenVideoPub({ kind: track.kind, source }, participant)) {
+          const watching = watchingStreamId.peek();
+          if (!watching || !matchesWatchedStream(watching, participant.identity)) {
+            pub?.setSubscribed?.(false);
+            syncStreamsFromRoom(r);
+            return;
+          }
+          videoTracks.set(participant.identity, track);
+          syncStreamsFromRoom(r);
+          mountViewerVideo(participant.identity, track);
+        }
       }
     });
     r.on(E.TrackUnsubscribed, (...args) => {
-      const [track, , participant] = args as [LkTrack, unknown, LkParticipant];
-      const key = `${participant.identity}:${track.source ?? track.kind}`;
+      const [track, pub, participant] = args as [LkTrack, LkPublication | undefined, LkParticipant];
+      const source = pub?.source ?? track.source;
+      const key = `${participant.identity}:${source ?? track.kind}`;
       for (const el of track.detach()) el.remove();
-      audioEls.delete(key);
+      voiceAudioEls.delete(key);
+      const sa = streamAudioEls.get(key);
+      if (sa) {
+        sa.el.remove();
+        streamAudioEls.delete(key);
+      }
       if (track.kind === "video") {
         videoTracks.delete(participant.identity);
-        streams.value = streams.value.filter((s) => s.id !== participant.identity);
+        if (activeViewer?.id === participant.identity) {
+          activeViewer.el?.remove();
+          activeViewer.el = null;
+          streamVideoReady.value = false;
+        }
       }
     });
     r.on(E.ActiveSpeakersChanged, (...args) => {
@@ -258,16 +535,28 @@ async function connectAudio(access: { url: string; token: string }): Promise<voi
       else {
         voiceAudio.value = "off";
         speakingIds.value = new Set();
+        watchingStreamId.value = null;
+        streamVideoReady.value = false;
         streams.value = [];
       }
     });
-    await r.connect(access.url, access.token);
+    await r.connect(access.url, access.token, { autoSubscribe: false });
     // The user left or switched rooms while we were connecting: never open the mic here.
     if (stale()) {
       await r.disconnect().catch(() => {});
       return;
     }
     room = r;
+    // Subscribe to voice microphones already in the room; keep screen shares on-demand.
+    if (r.remoteParticipants) {
+      for (const participant of r.remoteParticipants.values()) {
+        if (!participant.trackPublications) continue;
+        for (const pub of participant.trackPublications.values()) {
+          handlePublished(pub, participant, r);
+        }
+      }
+    }
+    syncStreamsFromRoom(r);
     await r.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {
       pushToast({ kind: "error", title: "Microfone indisponível", body: "Você entra ouvindo; confira a permissão do microfone." });
     });
@@ -288,9 +577,10 @@ async function disconnectAudio(): Promise<void> {
   audioGen++;
   const r = room;
   room = null;
-  for (const el of audioEls.values()) el.remove();
-  audioEls.clear();
-  videoTracks.clear();
+  for (const el of voiceAudioEls.values()) el.remove();
+  voiceAudioEls.clear();
+  clearStreamMedia();
+  watchingStreamId.value = null;
   streams.value = [];
   speakingIds.value = new Set();
   voiceAudio.value = "off";
@@ -362,18 +652,62 @@ export async function toggleDeafen(): Promise<void> {
   await room?.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {});
 }
 
-/** Puts a friend's screen share in `container` (the stream viewer screen). */
+/** Starts receiving video and audio for one friend's screen share on demand. */
+export function watchStream(id: string): void {
+  const prev = watchingStreamId.peek();
+  if (prev && prev !== id) {
+    setStreamSubscription(room, prev, false);
+    clearStreamMedia(prev);
+  }
+  watchingStreamId.value = id;
+  streamVideoReady.value = videoTracks.has(id);
+  setStreamSubscription(room, id, true);
+}
+
+/** Stops receiving the watched screen share (video + audio immediately detached). */
+export function stopWatchingStream(id?: string): void {
+  const current = watchingStreamId.peek();
+  const target = id ?? current;
+  if (!target) return;
+  if (!id || current === id) watchingStreamId.value = null;
+  setStreamSubscription(room, target, false);
+  clearStreamMedia(target);
+}
+
+/** Sets independent screen-share audio volume (`0..1`), without changing voice call volume. */
+export function setStreamVolume(volume: number): void {
+  const clamped = Math.max(0, Math.min(1, Math.round(volume * 100) / 100));
+  streamVolume.value = clamped;
+  if (clamped > 0 && streamMuted.peek()) streamMuted.value = false;
+  try {
+    window.localStorage?.setItem(STREAM_VOL_KEY, String(clamped));
+  } catch {
+    /* ignore storage errors */
+  }
+  applyStreamAudioVolume();
+}
+
+export function stepStreamVolume(delta: number): void {
+  setStreamVolume(streamVolume.peek() + delta);
+}
+
+export function toggleStreamMute(): void {
+  streamMuted.value = !streamMuted.peek();
+  applyStreamAudioVolume();
+}
+
+/** Subscribes to and mounts a friend's screen share in `container`, stopping on unmount. */
 export function attachStream(id: string, container: HTMLElement): () => void {
-  const track = videoTracks.get(id);
-  if (!track) return () => {};
-  const el = track.attach();
-  el.setAttribute("playsinline", "");
-  container.appendChild(el);
+  activeViewer = { id, container, el: null };
+  watchStream(id);
+  const existing = videoTracks.get(id);
+  if (existing) mountViewerVideo(id, existing);
   return () => {
-    track.detach().forEach((e) => {
-      if (e === el) e.remove();
-    });
-    el.remove();
+    if (activeViewer?.id === id) {
+      activeViewer.el?.remove();
+      activeViewer = null;
+    }
+    stopWatchingStream(id);
   };
 }
 

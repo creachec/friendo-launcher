@@ -5,6 +5,7 @@ import {
   ArrowDownAZ, Clock3, Grid2X2, ListFilter, Star,
   BookOpen,
   Dices,
+  Download,
   Gamepad2,
   MonitorPlay,
   Volume2,
@@ -57,6 +58,7 @@ import { Shelf, Tile } from "../../ui/Tile";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameDetails, openGameOptions, playGame, scanLibraries } from "./gameActions";
 import { openGamePicker } from "./GamePickerSheet";
+import { activeDownloadsCount } from "../../state/downloads";
 import { FACTORY_THEMES } from "../../theme/manifest";
 import { AchievementsOverview } from "./Achievements";
 import { MediaSection } from "../media/MediaScreens";
@@ -131,7 +133,10 @@ function EmptyLibrary() {
       <p class="t-body" style={{ margin: 0, color: "var(--text-dim)" }}>
         O launcher encontra jogos da Steam, Epic, Xbox, GOG, EA, Ubisoft, Battle.net, emuladores e C:\Games.
       </p>
-      <Button id="empty:scan" label="Procurar jogos" icon={RefreshCw} variant="primary" autoFocus onConfirm={() => void scanLibraries()} />
+      <div class="hero-actions">
+        <Button id="empty:scan" label="Procurar jogos" icon={RefreshCw} variant="primary" autoFocus onConfirm={() => void scanLibraries()} />
+        <Button id="empty:downloads" label="Downloads" icon={Download} onConfirm={() => pushScreen("downloads")} />
+      </div>
     </section>
   );
 }
@@ -210,6 +215,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
   }, [collection]);
   const list = selection.value;
   const store = source === "all" ? "Todas as lojas" : providerDisplayName(source);
+  const activeDownloads = activeDownloadsCount.value;
   useLayoutEffect(() => {
     if (grid.current) grid.current.scrollTop = 0;
   }, [source, sort.id, collection, compact]);
@@ -260,6 +266,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
       gameSortMode.value = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length].id;
     }}><ArrowDownAZ /><span>{sort.label}</span></Action>
     <Action id="flt:lists" name="Listas e armazenamento" run={() => pushScreen("organizer")}><LibraryBig /><span>Listas</span></Action>
+    <Action id="flt:downloads" name="Downloads" run={() => pushScreen("downloads")}><Download /><span>{activeDownloads ? `Downloads (${activeDownloads})` : "Downloads"}</span></Action>
     {list.length > 0 && <Action id="flt:pick" name="Sortear jogo" run={() => openGamePicker(selection)}><Dices /><span>Sortear</span></Action>}
     <Action id="flt:size" name={compact ? "Aumentar capas" : "Diminuir capas"} run={() => { compactLibrary.value = !compact; }}>
       <Grid2X2 /><span>{compact ? "Compacta" : "Padrão"}</span>
@@ -294,6 +301,7 @@ function Biblioteca() {
   }, [visible]);
   const list = filteredGames.value;
   const sort = SORTS.find((s) => s.id === gameSortMode.value) ?? SORTS[0];
+  const activeDownloads = activeDownloadsCount.value;
 
   if (visible.length === 0) return <EmptyLibrary />;
   return (
@@ -301,6 +309,7 @@ function Biblioteca() {
       <div class="section-head">
         <h1 class="t-section">Biblioteca</h1>
         <Button id="lib:lists" icon={LibraryBig} label="Listas e armazenamento" onConfirm={() => pushScreen("organizer")} />
+        <Button id="lib:downloads" icon={Download} label={activeDownloads ? `Downloads (${activeDownloads})` : "Downloads"} onConfirm={() => pushScreen("downloads")} />
         <Button id="lib:search" icon={Search} label="Buscar jogo" onConfirm={() => pushScreen("search")} />
         {list.length > 0 && <Button id="lib:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(filteredGames)} />}
         <span class="t-caption t-num">{list.length} jogos</span>

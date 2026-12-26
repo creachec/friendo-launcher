@@ -9,7 +9,7 @@ import { closeScreen, pushScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
 import { downloadDetail, downloadPercent, downloads, downloadSources, formatBytes, loadDownloads } from "../../state/downloads";
-import type { DownloadFiles, DownloadItem, DownloadOption, DownloadSource } from "../../types";
+import type { DownloadFiles, DownloadItem, DownloadOption, DownloadSource, GameRecord } from "../../types";
 import { iconStroke } from "../../ui/controls";
 import { ActionRow, FormSection, PickerRow } from "../../ui/form";
 import { useHints } from "../../ui/hints";
@@ -59,6 +59,65 @@ export function DownloadsScreen({ entry }: ScreenProps) {
   );
 }
 
+async function linkInstalledExecutable(
+  item: DownloadItem,
+  opts?: { onLinked?: (game: GameRecord) => void; setBusy?: (v: boolean) => void },
+): Promise<GameRecord | null> {
+  const chosen = await api.pickFile([{ name: "Executável", extensions: ["exe", "lnk"] }]);
+  if (!chosen) return null;
+  const title = (await askText({ title: "Nome na biblioteca", initial: item.title, maxLength: 200, submitLabel: "Vincular" }))?.trim();
+  if (!title) return null;
+  opts?.setBusy?.(true);
+  let game: GameRecord;
+  try {
+    game = await api.linkDownloadExecutable(item.id, chosen, title);
+  } catch (err) {
+    if (!api.isTauriRuntime()) {
+      pushToast({
+        kind: "error",
+        title: "Não foi possível vincular o jogo",
+        body: err instanceof Error ? err.message : String(err),
+      });
+    }
+    opts?.setBusy?.(false);
+    return null;
+  }
+
+  try {
+    const [gamesRes, downloadsRes] = await Promise.allSettled([api.listGames(), api.listDownloads()]);
+    // In Tauri, read-only IPC commands degrade to empty fallback arrays on transient failure
+    // instead of rejecting. Accept the refreshed list only when it includes the linked record.
+    if (gamesRes.status === "fulfilled" && gamesRes.value.some((g) => g.id === game.id)) {
+      games.value = gamesRes.value;
+    } else {
+      const current = games.peek();
+      games.value = current.some((g) => g.id === game.id)
+        ? current.map((g) => (g.id === game.id ? game : g))
+        : [game, ...current];
+    }
+    if (
+      downloadsRes.status === "fulfilled" &&
+      downloadsRes.value.items.some((d) => d.id === item.id && d.libraryGameId === game.id)
+    ) {
+      downloads.value = {
+        ...downloadsRes.value,
+        freeBytes: downloadsRes.value.freeBytes ?? downloads.peek().freeBytes,
+      };
+    } else {
+      const snap = downloads.peek();
+      downloads.value = {
+        ...snap,
+        items: snap.items.map((d) => (d.id === item.id ? { ...d, libraryGameId: game.id } : d)),
+      };
+    }
+    pushToast({ kind: "success", title: "Jogo vinculado à biblioteca", body: title });
+    opts?.onLinked?.(game);
+    return game;
+  } finally {
+    opts?.setBusy?.(false);
+  }
+}
+
 function openItemMenu(item: DownloadItem): void {
   const items: MenuItem[] = [];
   const control = (action: "pause" | "resume" | "remove") => quietly(api.controlDownload(item.id, action));
@@ -77,11 +136,31 @@ function openItemMenu(item: DownloadItem): void {
   if (item.status === "completed") {
     const game = games.peek().find((g) => g.id === item.libraryGameId);
     if (game) {
-      items.push({ id: "play", icon: Play, label: "Jogar", onConfirm: () => void playGame(game) });
+      items.push({ id: "play", icon: Play, label: "Jogar agora", onConfirm: () => void playGame(game) });
       items.push({ id: "game", icon: Gamepad2, label: "Abrir ficha do jogo", onConfirm: () => openGameDetails(game) });
+      items.push({ id: "folder", icon: FolderOpen, label: "Abrir pasta", onConfirm: () => quietly(api.openDownloadFolder(item.id)) });
+      items.push({ id: "files", icon: PackageOpen, label: "Arquivos do download", onConfirm: () => pushScreen("download-files", { downloadId: item.id }) });
+    } else {
+      items.push({ id: "files", icon: PackageOpen, label: "Adicionar à biblioteca", onConfirm: () => pushScreen("download-files", { downloadId: item.id }) });
+      items.push({
+        id: "link-exe",
+        icon: Link,
+        label: "Escolher executável instalado (.exe)",
+        onConfirm: () =>
+          void linkInstalledExecutable(item, {
+            onLinked: (linked) =>
+              openMenu({
+                kicker: "Vinculado à biblioteca",
+                title: linked.title,
+                items: [
+                  { id: "play", icon: Play, label: "Jogar agora", onConfirm: () => void playGame(linked) },
+                  { id: "game", icon: Gamepad2, label: "Abrir ficha do jogo", onConfirm: () => openGameDetails(linked) },
+                ],
+              }),
+          }),
+      });
+      items.push({ id: "folder", icon: FolderOpen, label: "Abrir pasta", onConfirm: () => quietly(api.openDownloadFolder(item.id)) });
     }
-    items.push({ id: "files", icon: PackageOpen, label: game ? "Arquivos do download" : "Adicionar à biblioteca", onConfirm: () => pushScreen("download-files", { downloadId: item.id }) });
-    items.push({ id: "folder", icon: FolderOpen, label: "Abrir pasta", onConfirm: () => quietly(api.openDownloadFolder(item.id)) });
     items.push({ id: "forget", icon: Trash2, label: "Tirar da lista (mantém os arquivos)", onConfirm: () => control("remove") });
   } else if (item.status !== "extracting") {
     items.push({
@@ -391,6 +470,8 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
     );
   }
 
+  const linkedGame = item.libraryGameId ? games.value.find((g) => g.id === item.libraryGameId) ?? null : null;
+
   const add = async (path: string) => {
     const title = (await askText({ title: "Nome na biblioteca", initial: item.title, maxLength: 200, submitLabel: "Adicionar" }))?.trim();
     if (!title) return;
@@ -408,9 +489,20 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   const runInstaller = (path: string) =>
     askConfirm({
       title: "Executar este instalador?",
-      body: `${path}\nEle veio da fonte “${item.sourceName}”. O Friendo Launcher não verifica o conteúdo: só continue se confia nela.`,
+      body: `${path}\nEle veio da fonte “${item.sourceName}”. O Friendo Launcher não verifica o conteúdo: só continue se confia nela.\nDepois de instalar, basta clicar em “Escolher executável já instalado no PC (.exe)” aqui mesmo para vincular o jogo à biblioteca.`,
       confirmLabel: "Executar",
-      onConfirm: () => api.runDownloadInstaller(id, path).catch(() => {}),
+      onConfirm: () => {
+        void api.runDownloadInstaller(id, path).then(
+          () => {
+            pushToast({
+              kind: "info",
+              title: "Instalador iniciado",
+              body: "Ao terminar a instalação, clique em “Escolher executável já instalado no PC (.exe)” aqui mesmo para vincular o jogo à biblioteca.",
+            });
+          },
+          () => {},
+        );
+      },
     });
 
   const ready = files && files !== "error" ? files : null;
@@ -420,18 +512,39 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   programs.sort((a, b) => Number(b.path === ready?.suggested) - Number(a.path === ready?.suggested));
   return (
     <Page kicker={item.sourceName} title={item.title}>
+      {linkedGame && (
+        <FormSection title="Na sua biblioteca" desc="Este download já está vinculado a um jogo instalado.">
+          <ActionRow id="dlf:play" autoFocus icon={Play} label="Jogar agora" value={linkedGame.title} hint="Jogar" onConfirm={() => void playGame(linkedGame)} />
+          <ActionRow id="dlf:game" icon={Gamepad2} label="Abrir ficha do jogo" hint="Abrir" onConfirm={() => openGameDetails(linkedGame)} />
+        </FormSection>
+      )}
       {extracting && <p class="t-body" role="status">Extraindo os arquivos{item.extractPercent ? `: ${item.extractPercent}%` : ""}. Isto pode demorar em jogos grandes.</p>}
       {!files && !extracting && <p class="t-body" role="status">Lendo a pasta…</p>}
       {files === "error" && <p class="t-body" role="alert">Não deu para ler a pasta deste download.</p>}
       {ready && !extracting && (
         <>
-          {programs.length > 0 && (
-            <FormSection title="Adicionar à biblioteca" desc="Escolha o programa que abre o jogo. Nada é executado agora.">
-              {programs.map((f, i) => (
-                <ActionRow key={f.path} id={`dlf:p:${f.path}`} autoFocus={i === 0} icon={Library} label={f.path} desc={f.path === ready.suggested ? "Provavelmente é o jogo" : undefined} value={formatBytes(f.size)} hint="Adicionar" disabled={adding} onConfirm={() => void add(f.path)} />
-              ))}
-            </FormSection>
-          )}
+          <FormSection
+            title="Adicionar à biblioteca"
+            desc={
+              programs.length > 0
+                ? "Escolha o programa que abre o jogo ou vincule um executável já instalado no PC. Nada é executado agora."
+                : "Já instalou este jogo no PC? Escolha o executável (.exe ou .lnk) instalado para vincular à biblioteca."
+            }
+          >
+            {programs.map((f, i) => (
+              <ActionRow key={f.path} id={`dlf:p:${f.path}`} autoFocus={!linkedGame && i === 0} icon={Library} label={f.path} desc={f.path === ready.suggested ? "Provavelmente é o jogo" : undefined} value={formatBytes(f.size)} hint="Adicionar" disabled={adding} onConfirm={() => void add(f.path)} />
+            ))}
+            <ActionRow
+              id="dlf:link-exe"
+              autoFocus={!linkedGame && programs.length === 0}
+              icon={Link}
+              label="Escolher executável já instalado no PC (.exe)"
+              desc="Use após rodar um instalador (ex.: Arquivos de Programas) para vincular o jogo a este download."
+              hint="Escolher"
+              disabled={adding}
+              onConfirm={() => void linkInstalledExecutable(item, { setBusy: setAdding })}
+            />
+          </FormSection>
           {(ready.archives.length > 0 || ready.unfinished) && (
             <FormSection title="Extrair" desc="Você escolhe entre 7-Zip e HatchZip. Os arquivos vão para uma pasta nova ao lado.">
               {ready.unfinished && (
@@ -450,7 +563,7 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
             </FormSection>
           )}
           {installers.length > 0 && (
-            <FormSection title="Instaladores" desc="Depois de instalar, adicione o jogo em Ajustes › Bibliotecas › Adicionar jogo ou programa.">
+            <FormSection title="Instaladores" desc="Depois de instalar, basta clicar em “Escolher executável já instalado no PC (.exe)” aqui mesmo para vincular o jogo à biblioteca.">
               {installers.map((f) => (
                 <ActionRow key={f.path} id={`dlf:i:${f.path}`} icon={PackageOpen} label={f.path} value={formatBytes(f.size)} hint="Executar" onConfirm={() => runInstaller(f.path)} />
               ))}

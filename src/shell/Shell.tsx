@@ -18,6 +18,7 @@ import {
   completeSessionWithRecap,
   games,
   hydrateStoreFromBackend,
+  markSessionLaunchFailed,
   notifications,
   musicPlaying,
   padBindings,
@@ -35,7 +36,7 @@ import {
 } from "../state/appStore";
 import { applyTheme, legacyPresetFor } from "../theme/manifest";
 import { applyThemePreset } from "../theme/presets";
-import type { AchievementRecord, ActiveGameSession, DashNotification, SessionRecap } from "../types";
+import type { AchievementRecord, ActiveGameSession, DashNotification, SessionLaunchFailure, SessionRecap } from "../types";
 import { Backdrop } from "../ui/Backdrop";
 import { HintBar } from "../ui/HintBar";
 import { Toasts } from "../ui/Toasts";
@@ -65,7 +66,7 @@ import { SketchScreen } from "../views/social/SketchScreen";
 import { startSocialLive } from "../social/socialService";
 import { checkForAppUpdate } from "../system/autoUpdater";
 import { MenuSheet } from "../ui/MenuSheet";
-import { ConfirmDialog } from "../views/system/ConfirmDialog";
+import { ConfirmDialog, askConfirm } from "../views/system/ConfirmDialog";
 import { IdleClock } from "../views/system/IdleClock";
 import { PowerMenu } from "../views/system/PowerMenu";
 import { Outlet, type ScreenRegistry } from "./Outlet";
@@ -202,6 +203,8 @@ export function Shell() {
     };
     document.addEventListener("click", click, true);
     const offIpc = api.onIpcError((report) => {
+      // Pre-flight launch failures already open the dedicated "Falha ao abrir" dialog in playGame.
+      if (report.command === "launch_game") return;
       pushToast({ id: `ipc-${report.command}`, kind: "error", title: "Algo deu errado", body: report.message });
     });
     return () => {
@@ -300,6 +303,39 @@ export function Shell() {
       })
       .then(keepUnsub);
     void api
+      .subscribeEvent<SessionLaunchFailure>("session-launch-failed", (failure) => {
+        const standby = screenStack.peek().find((e) => e.id === "standby");
+        markSessionLaunchFailed(failure.gameId);
+        if (standby) closeScreen(standby.key);
+        if (!settings.peek().allowMusicDuringStandby) {
+          soundEngine.resumeExactPosition();
+        }
+        soundEngine.playError();
+        const details: string[] = [failure.reason];
+        if (failure.exitCode !== null && failure.exitCode !== undefined) {
+          const code = failure.exitCode >>> 0;
+          const hex = `0x${code.toString(16).toUpperCase().padStart(8, "0")}`;
+          if (!failure.reason.toUpperCase().includes(hex.toUpperCase())) {
+            details.push(`Código de saída: ${hex} (${code})`);
+          }
+        }
+        if (failure.hint) {
+          details.push(failure.hint);
+        }
+        const isEmulator = failure.provider === "emulator";
+        askConfirm({
+          title: `Falha ao abrir ${failure.gameTitle}`,
+          body: details.join("\n\n"),
+          confirmLabel: isEmulator ? "Conferir emuladores" : "Entendi",
+          onConfirm: () => {
+            if (isEmulator) {
+              pushScreen("settings", { section: "bibliotecas" });
+            }
+          },
+        });
+      })
+      .then(keepUnsub);
+    void api
       .subscribeEvent<DashNotification>("quick-toast", (n) => {
         if (document.hasFocus()) {
           pushToast({ id: n.id, kind: n.isError ? "error" : "info", title: n.title, body: n.body || undefined });
@@ -388,6 +424,8 @@ export function Shell() {
       for (const n of list) {
         if (seen.has(n.id)) continue;
         seen.add(n.id);
+        // Launch failures are already surfaced by playGame's modal; avoid a duplicate toast.
+        if (n.id.startsWith("launch-err-")) continue;
         pushToast({ id: n.id, kind: NOTIF_TOAST[n.kind] ?? "info", title: n.title, body: n.body });
       }
     });

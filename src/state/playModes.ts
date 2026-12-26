@@ -68,7 +68,7 @@ export function fitsPlayers(g: GameRecord, players: number | undefined): boolean
 }
 
 export function hasControllerSupport(g: GameRecord): boolean {
-  return playModes(g).includes("controller");
+  return g.provider === "emulator" || playModes(g).includes("controller");
 }
 
 /** The few modes worth a badge on the game page, most useful on the couch first. */

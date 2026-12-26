@@ -553,9 +553,21 @@ pub fn build_manual_game_record(
 
     if ext == "lnk" {
         if let Some((target, lnk_args)) = win_util::parse_lnk_file(path) {
-            resolved_exe = Some(target);
+            let expanded = win_util::expand_env_vars(target.trim());
+            let target_path = Path::new(&expanded);
+            let resolved_target = if target_path.is_absolute() {
+                target_path.to_path_buf()
+            } else if let Some(parent) = path.parent() {
+                parent.join(target_path)
+            } else {
+                target_path.to_path_buf()
+            };
+            resolved_exe = Some(resolved_target.to_string_lossy().into_owned());
             if resolved_args.is_none() {
-                resolved_args = lnk_args;
+                resolved_args = lnk_args.and_then(|a| {
+                    let t = a.trim();
+                    (!t.is_empty()).then(|| t.to_string())
+                });
             }
         }
     } else if ext == "url" {

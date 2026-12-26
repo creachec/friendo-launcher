@@ -1,5 +1,5 @@
 import { hdrStatus } from "../../ui/HdrSurface";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Archive,
   Bell,
@@ -21,6 +21,7 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Upload,
   UserRound,
@@ -28,7 +29,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-preact";
-import type { DriveStatus, EmulatorProfile, GameBarConflictStatus, LibraryRoot, ShellSettings } from "../../types";
+import type { DriveStatus, EmulatorProfile, GameBarConflictStatus, LibraryRoot, ModoGamerPreview, ShellSettings } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { appUpdateState, checkForAppUpdate, installAppUpdate } from "../../system/autoUpdater";
@@ -544,6 +545,7 @@ function SecretRow(p: { id: string; label: string; desc?: string; secretKey: str
 function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys: string[]) => void }) {
   const [status, setStatus] = useState<DriveStatus | null>(null);
   const [waiting, setWaiting] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   useEffect(() => {
     let alive = true;
     api.driveStatus().then((st) => alive && setStatus(st)).catch(() => {});
@@ -566,11 +568,16 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
       setWaiting(false);
     }
   };
+  const hasPersonal = Boolean(status?.hasPersonalClient || (keys.includes("google_drive_client_id") && keys.includes("google_drive_client_secret")));
+  const oneClickReady = Boolean(status?.brokerAvailable && !hasPersonal);
+  const needsPersonal = status !== null && !status.hasClient && !status.connected;
+  const desc = oneClickReady
+    ? "Entre direto com sua conta Google em 1 clique. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves."
+    : hasPersonal
+      ? "Usando sua chave própria do Google. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves."
+      : "Guarde seus saves na pasta Friendo Launcher Saves do seu Drive. Quando o login direto estiver ativo no servidor compartilhado, basta 1 clique; você também pode usar uma chave própria.";
   return (
-    <FormSection title="Google Drive · backup dos saves" desc="Usa uma chave sua do Google. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves.">
-      <ActionRow id="ac:gd:help" icon={HelpCircle} label="Como pegar a chave do Google?" hint="Ver guia" onConfirm={showGoogleDriveGuide} />
-      <SecretRow id="ac:gd:id" label="Google Client ID" secretKey="google_drive_client_id" keys={keys} onSaved={onSaved} />
-      <SecretRow id="ac:gd:secret" label="Google Client Secret" secretKey="google_drive_client_secret" keys={keys} onSaved={onSaved} />
+    <FormSection title="Google Drive · backup dos saves" desc={desc}>
       {status?.connected ? (
         <ActionRow
           id="ac:gd:off"
@@ -590,7 +597,34 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
       ) : waiting ? (
         <ActionRow id="ac:gd:wait" icon={CloudUpload} label="Esperando você permitir no navegador…" hint="Cancelar" onConfirm={() => void api.cancelDrive()} />
       ) : (
-        <ActionRow id="ac:gd:on" icon={CloudUpload} label="Conectar ao Google Drive" desc="Abre a tela do Google no navegador." disabled={!status?.hasClient} onConfirm={() => void connect()} />
+        <ActionRow
+          id="ac:gd:on"
+          icon={CloudUpload}
+          label={oneClickReady ? "Entrar com o Google" : "Conectar ao Google Drive"}
+          desc={
+            oneClickReady
+              ? "Abre o navegador para escolher sua conta Google."
+              : needsPersonal
+                ? "Login direto ainda não ativo no servidor compartilhado. Abra Chave própria (avançado) abaixo."
+                : "Abre a tela do Google no navegador."
+          }
+          disabled={!status?.hasClient}
+          onConfirm={() => void connect()}
+        />
+      )}
+      <ActionRow
+        id="ac:gd:adv"
+        icon={KeyRound}
+        label="Chave própria do Google (avançado)"
+        value={hasPersonal ? "Configurada" : showAdvanced ? "Ocultar" : "Opcional"}
+        onConfirm={() => setShowAdvanced((v) => !v)}
+      />
+      {(showAdvanced || (needsPersonal && !status?.connected)) && (
+        <>
+          <ActionRow id="ac:gd:help" icon={HelpCircle} label="Como pegar a chave do Google?" hint="Ver guia" onConfirm={showGoogleDriveGuide} />
+          <SecretRow id="ac:gd:id" label="Google Client ID" secretKey="google_drive_client_id" keys={keys} onSaved={onSaved} />
+          <SecretRow id="ac:gd:secret" label="Google Client Secret" secretKey="google_drive_client_secret" keys={keys} onSaved={onSaved} />
+        </>
       )}
     </FormSection>
   );
@@ -752,6 +786,211 @@ function Notificacoes() {
 function Sistema() {
   const s = settings.value;
   const upd = appUpdateState.value;
+  const [mgPreview, setMgPreview] = useState<ModoGamerPreview | null>(null);
+  const [mgPreviewLoading, setMgPreviewLoading] = useState(true);
+  const [mgPreviewError, setMgPreviewError] = useState<string | null>(null);
+  const [mgBusy, setMgBusy] = useState(false);
+  const previewSeqRef = useRef(0);
+  const aliveRef = useRef(true);
+  const localExclusionsDirtyRef = useRef(false);
+
+  const reconcilePreviewWithLocalSelections = (raw: ModoGamerPreview): ModoGamerPreview => {
+    if (!localExclusionsDirtyRef.current) return raw;
+    const excludedSet = new Set(
+      (settings.peek().modoGamerExcludedProcesses ?? []).map((p) => p.toLowerCase()),
+    );
+    const candidates = raw.candidates.map((c) =>
+      c.protected ? c : { ...c, selected: !excludedSet.has(c.name.toLowerCase()) },
+    );
+    const runningSelected = candidates.filter((c) => c.running && c.selected && !c.protected);
+    return {
+      ...raw,
+      candidates,
+      runningSelectedCount: runningSelected.length,
+      estimatedRamMb: runningSelected.reduce((sum, c) => sum + c.ramMb, 0),
+    };
+  };
+
+  type ModoGamerPreviewResult =
+    | { status: "ok"; preview: ModoGamerPreview }
+    | { status: "stale" }
+    | { status: "error" };
+
+  const loadModoGamerPreview = async (): Promise<ModoGamerPreviewResult> => {
+    const reqId = ++previewSeqRef.current;
+    if (aliveRef.current) {
+      setMgPreviewLoading(true);
+      setMgPreviewError(null);
+    }
+    try {
+      const raw = await api.previewModoGamer();
+      if (!aliveRef.current || reqId !== previewSeqRef.current) {
+        return { status: "stale" };
+      }
+      const next = reconcilePreviewWithLocalSelections(raw);
+      setMgPreview(next);
+      setMgPreviewLoading(false);
+      setMgPreviewError(null);
+      return { status: "ok", preview: next };
+    } catch (err) {
+      if (!aliveRef.current || reqId !== previewSeqRef.current) {
+        return { status: "stale" };
+      }
+      const msg = err instanceof Error ? err.message : String(err ?? "Não foi possível consultar os processos.");
+      setMgPreviewLoading(false);
+      setMgPreviewError(msg);
+      return { status: "error" };
+    }
+  };
+
+  const refreshModoGamerPreview = () => {
+    void loadModoGamerPreview();
+  };
+
+  useEffect(() => {
+    aliveRef.current = true;
+    void loadModoGamerPreview();
+    api.getModoGamerStatus().then((st) => aliveRef.current && (modoGamer.value = st)).catch(() => {});
+    return () => {
+      aliveRef.current = false;
+      previewSeqRef.current += 1;
+    };
+  }, []);
+
+  const updateModoGamerFlag = (patch: Partial<Pick<ShellSettings, "modoGamerAutoBoost" | "modoGamerWslShutdown">>) => {
+    set(patch);
+    // Invalidate any in-flight preview captured before the WSL/auto-boost toggle changed.
+    previewSeqRef.current += 1;
+    const nextAuto = patch.modoGamerAutoBoost ?? settings.peek().modoGamerAutoBoost;
+    const nextWsl = patch.modoGamerWslShutdown ?? settings.peek().modoGamerWslShutdown;
+    const excluded = settings.peek().modoGamerExcludedProcesses ?? [];
+    void api
+      .configureModoGamer(nextAuto, nextWsl, excluded)
+      .then((st) => {
+        modoGamer.value = st;
+        refreshModoGamerPreview();
+      })
+      .catch(fail("Modo Gamer falhou"));
+  };
+
+  const toggleCandidate = (name: string, include: boolean) => {
+    localExclusionsDirtyRef.current = true;
+    const current = settings.peek().modoGamerExcludedProcesses ?? [];
+    const lower = name.toLowerCase();
+    const nextExcluded = include
+      ? current.filter((p) => p.toLowerCase() !== lower)
+      : [...current.filter((p) => p.toLowerCase() !== lower), name];
+    set({ modoGamerExcludedProcesses: nextExcluded });
+    // Invalidate any in-flight preview response from before this toggle.
+    previewSeqRef.current += 1;
+    setMgPreview((prev) => {
+      if (!prev) return prev;
+      const candidates = prev.candidates.map((c) =>
+        c.name.toLowerCase() === lower && !c.protected ? { ...c, selected: include } : c,
+      );
+      const runningSelected = candidates.filter((c) => c.running && c.selected && !c.protected);
+      return {
+        ...prev,
+        candidates,
+        runningSelectedCount: runningSelected.length,
+        estimatedRamMb: runningSelected.reduce((sum, c) => sum + c.ramMb, 0),
+      };
+    });
+    void api
+      .configureModoGamer(settings.peek().modoGamerAutoBoost, settings.peek().modoGamerWslShutdown, nextExcluded)
+      .then((st) => {
+        modoGamer.value = st;
+        refreshModoGamerPreview();
+      })
+      .catch(fail("Modo Gamer falhou"));
+  };
+
+  const confirmActivateModoGamer = async () => {
+    setMgBusy(true);
+    let result: ModoGamerPreviewResult;
+    try {
+      result = await loadModoGamerPreview();
+    } finally {
+      if (aliveRef.current) setMgBusy(false);
+    }
+    if (result.status === "stale") {
+      // Superseded by a newer setting change or screen unmount — abort silently.
+      return;
+    }
+    if (result.status === "error") {
+      fail("Modo Gamer falhou")("Não foi possível verificar os processos em execução agora.");
+      return;
+    }
+    const currentPreview = result.preview;
+    const candidates = currentPreview.candidates;
+    const selectedCandidates = candidates.filter((c) => c.selected && !c.protected);
+    const runningSelected = selectedCandidates.filter((c) => c.running);
+    const wslOn = currentPreview.wslShutdownEnabled ?? settings.peek().modoGamerWslShutdown;
+    const lines: string[] = [];
+    if (runningSelected.length > 0) {
+      lines.push(
+        `Processos em execução que serão pausados (${runningSelected.length}, ~${currentPreview.estimatedRamMb} MB):`,
+        ...runningSelected.map((c) => `• ${c.name} (${c.ramMb} MB)`),
+      );
+    } else {
+      lines.push("Nenhum dos processos selecionados está em execução neste momento.");
+    }
+    if (wslOn) {
+      lines.push("• WSL: máquinas Linux ativas serão desligadas (wsl --shutdown).");
+    }
+    lines.push(
+      "Os processos são apenas pausados de forma reversível (nada é encerrado à força) e restaurados automaticamente ao fechar o jogo ou desligar o Modo Gamer.",
+    );
+    const selectedNames = selectedCandidates.map((c) => c.name);
+    askConfirm({
+      title: "Ligar Modo Gamer agora?",
+      body: lines.join("\n"),
+      confirmLabel: "Pausar e ligar",
+      onConfirm: async () => {
+        setMgBusy(true);
+        try {
+          const st = await api.activateModoGamerWithSelection(selectedNames);
+          modoGamer.value = st;
+          refreshModoGamerPreview();
+          pushToast({
+            kind: "success",
+            title: "Modo Gamer ativo",
+            body: st.suspendedProcesses.length
+              ? `${st.suspendedProcesses.length} pausados · ${st.freedRamMb} MB liberados`
+              : "Ativado sem processos pendentes.",
+          });
+        } catch (e) {
+          fail("Modo Gamer falhou")(e);
+        } finally {
+          setMgBusy(false);
+        }
+      },
+    });
+  };
+
+  const deactivateModoGamer = () => {
+    setMgBusy(true);
+    void api
+      .toggleModoGamerBoost(false)
+      .then((m) => {
+        modoGamer.value = m;
+        refreshModoGamerPreview();
+        pushToast({ kind: "success", title: "Modo Gamer desligado", body: "Todos os processos pausados foram restaurados." });
+      })
+      .catch(fail("Modo Gamer falhou"))
+      .finally(() => setMgBusy(false));
+  };
+
+  const mg = modoGamer.value;
+  const activePausedDesc = mg.suspendedProcesses.length > 0
+    ? `${mg.suspendedProcesses.length} ${mg.suspendedProcesses.length === 1 ? "processo pausado" : "processos pausados"}: ${mg.suspendedProcesses.join(", ")}`
+    : "Modo Gamer ativo (nenhum processo da lista estava em execução).";
+  const idleBoostDesc = mgPreview
+    ? mgPreview.runningSelectedCount > 0
+      ? `${mgPreview.runningSelectedCount} ${mgPreview.runningSelectedCount === 1 ? "processo selecionado em execução" : "processos selecionados em execução"} (~${mgPreview.estimatedRamMb} MB). Confirma antes de pausar.`
+      : "Nenhum processo selecionado está em execução agora. Confirma antes de ativar."
+    : "Pede confirmação mostrando os processos antes de pausar.";
+
   const checkUpdates = async () => {
     const r = await checkForAppUpdate();
     if (r.status === "available" && r.latestVersion) {
@@ -824,28 +1063,81 @@ function Sistema() {
   };
   return (
     <>
-      <FormSection title="Modo Gamer" desc="Fecha processos que pesam enquanto você joga">
-        <ToggleRow id="sy:boost" icon={Zap} label="Ligar ao abrir um jogo" value={s.modoGamerAutoBoost} onChange={(v) => set({ modoGamerAutoBoost: v })} />
+      <FormSection title="Modo Gamer" desc="Pausa de forma reversível apenas apps de segundo plano escolhidos por você e restaura tudo ao sair do jogo.">
+        <p
+          class="t-caption"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "0.5rem",
+            margin: "0 0 0.5rem",
+            padding: "0.65rem 0.9rem",
+            borderRadius: "var(--r-control, 0.75rem)",
+            background: "var(--surface)",
+            border: "1px solid var(--border)",
+            color: "var(--text-dim)",
+          }}
+        >
+          <ShieldCheck size={18} strokeWidth={2} style={{ flexShrink: 0 }} />
+          <span>Processos essenciais (Windows, drivers de vídeo/áudio, Friendo Launcher e Friendo Voice) são sempre protegidos e nunca encerrados.</span>
+        </p>
+        <ToggleRow id="sy:boost" icon={Zap} label="Ligar ao abrir um jogo" value={s.modoGamerAutoBoost} onChange={(v) => updateModoGamerFlag({ modoGamerAutoBoost: v })} />
         <ToggleRow
           id="sy:wsl"
           label="Desligar o WSL junto"
           desc="Libera a memória das máquinas Linux do WSL enquanto o Modo Gamer estiver ligado"
           value={s.modoGamerWslShutdown}
-          onChange={(v) => set({ modoGamerWslShutdown: v })}
+          onChange={(v) => updateModoGamerFlag({ modoGamerWslShutdown: v })}
         />
         <ActionRow
           id="sy:boostnow"
           icon={Zap}
-          label={modoGamer.value.active ? "Desligar agora" : "Ligar agora"}
-          value={modoGamer.value.active ? `${modoGamer.value.freedRamMb} MB livres` : undefined}
-          hint={modoGamer.value.active ? "Desligar" : "Ligar"}
+          label={mg.active ? "Desligar e restaurar agora" : "Ligar agora"}
+          desc={mg.active ? activePausedDesc : idleBoostDesc}
+          value={mg.active ? `${mg.freedRamMb} MB livres` : mgPreview && mgPreview.runningSelectedCount > 0 ? `~${mgPreview.estimatedRamMb} MB` : undefined}
+          hint={mg.active ? "Restaurar" : "Revisar e ligar"}
+          disabled={mgBusy}
           onConfirm={() => {
-            api
-              .toggleModoGamerBoost(!modoGamer.value.active)
-              .then((m) => (modoGamer.value = m))
-              .catch(fail("Modo Gamer falhou"));
+            if (mg.active) deactivateModoGamer();
+            else void confirmActivateModoGamer();
           }}
         />
+      </FormSection>
+      <FormSection title="Processos gerenciados pelo Modo Gamer" desc="Desmarque qualquer programa que você queira manter rodando mesmo com o Modo Gamer ativo.">
+        {mgPreview === null && mgPreviewLoading ? (
+          <p class="t-caption" role="status">Verificando processos em execução…</p>
+        ) : mgPreview === null && mgPreviewError ? (
+          <ActionRow
+            id="sy:mg:retry"
+            icon={RefreshCw}
+            label="Não foi possível carregar os processos"
+            desc={mgPreviewError}
+            hint="Tentar novamente"
+            onConfirm={refreshModoGamerPreview}
+          />
+        ) : mgPreview === null ? (
+          <p class="t-caption">Nenhum processo configurado.</p>
+        ) : (
+          mgPreview.candidates.map((c) => {
+            const safeId = `sy:mg:${c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+            const statusDesc = c.running
+              ? c.instanceCount > 1
+                ? `Em execução (${c.instanceCount} instâncias) · ${c.ramMb} MB`
+                : `Em execução · ${c.ramMb} MB`
+              : "Fechado agora";
+            return (
+              <ToggleRow
+                key={c.name}
+                id={safeId}
+                label={c.name}
+                desc={c.protected ? "Protegido pelo sistema" : statusDesc}
+                value={c.selected && !c.protected}
+                disabled={c.protected || mgBusy}
+                onChange={(v) => toggleCandidate(c.name, v)}
+              />
+            );
+          })
+        )}
       </FormSection>
       <FormSection title="Dados">
         <ActionRow id="sy:backup" icon={Archive} label="Fazer backup" desc="Biblioteca, ajustes, temas e artes num .zip" onConfirm={() => void backup()} />

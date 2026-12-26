@@ -48,7 +48,7 @@ export interface ExecutionContextLike {
 }
 
 const VALID_SLOTS = new Set<ArtworkSlot>(["cover", "hero", "logo", "banner", "icon"]);
-const SERVICE_VERSION = "1.0.1";
+const SERVICE_VERSION = "1.1.0";
 const MAX_TITLE_LEN = 120;
 const RATE_WINDOW_MS = 60_000;
 const DEFAULT_MAX_TRACKED_IPS = 2_000;
@@ -118,7 +118,8 @@ function jsonResponse(
       "Content-Type": "application/json; charset=utf-8",
       "X-Content-Type-Options": "nosniff",
       "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
       ...extraHeaders,
     },
   });
@@ -194,15 +195,16 @@ export function createHandler(deps?: {
         status: 204,
         headers: {
           "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, OPTIONS",
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
           "Access-Control-Max-Age": "86400",
         },
       });
     }
 
-    if (request.method !== "GET") {
+    if (request.method !== "GET" && request.method !== "POST") {
       return jsonResponse({ error: "Method not allowed" }, 405, {
-        Allow: "GET, OPTIONS",
+        Allow: "GET, POST, OPTIONS",
         "Cache-Control": "no-store",
       });
     }
@@ -221,6 +223,9 @@ export function createHandler(deps?: {
           providers: {
             steamgriddb: Boolean(env.STEAMGRIDDB_API_KEY?.trim()),
             igdb: Boolean(env.IGDB_CLIENT_ID?.trim() && env.IGDB_CLIENT_SECRET?.trim()),
+            googleDriveOAuth: Boolean(
+              env.GOOGLE_DRIVE_CLIENT_ID?.trim() && env.GOOGLE_DRIVE_CLIENT_SECRET?.trim(),
+            ),
           },
         },
         disabled ? 503 : 200,
@@ -230,6 +235,137 @@ export function createHandler(deps?: {
 
     if (disabled) {
       return jsonResponse({ error: "Proxy temporarily disabled" }, 503, {
+        "Cache-Control": "no-store",
+      });
+    }
+
+    // Google Drive OAuth PKCE broker: keeps the app's client_secret exclusively in Cloudflare Secrets
+    // so desktop users can connect in 1 click without creating a Google Cloud project.
+    // Save files and Drive API traffic still go directly between the user's PC and Google Drive.
+    if (path === "/v1/oauth/google-drive/config") {
+      if (request.method !== "GET") {
+        return jsonResponse({ error: "Method not allowed" }, 405, {
+          Allow: "GET, OPTIONS",
+          "Cache-Control": "no-store",
+        });
+      }
+      const gClientId = env.GOOGLE_DRIVE_CLIENT_ID?.trim() ?? "";
+      const gClientSecret = env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() ?? "";
+      const enabled = Boolean(gClientId && gClientSecret);
+      return jsonResponse(
+        { enabled, clientId: enabled ? gClientId : null },
+        200,
+        { "Cache-Control": "no-store" },
+      );
+    }
+
+    if (path === "/v1/oauth/google-drive/exchange" || path === "/v1/oauth/google-drive/refresh") {
+      if (request.method !== "POST") {
+        return jsonResponse({ error: "Method not allowed" }, 405, {
+          Allow: "POST, OPTIONS",
+          "Cache-Control": "no-store",
+        });
+      }
+      const oauthIp = request.headers.get("cf-connecting-ip") ?? "local";
+      const oauthLimit = Math.min(parsePositiveInt(env.RATE_LIMIT_PER_MIN ?? null, 60), 30);
+      const orl = checkRate(`oauth:${oauthIp}`, oauthLimit, nowFn());
+      if (!orl.allowed) {
+        return jsonResponse({ error: "Rate limit exceeded" }, 429, {
+          "Retry-After": String(orl.retryAfterSec),
+          "Cache-Control": "no-store",
+        });
+      }
+      const gClientId = env.GOOGLE_DRIVE_CLIENT_ID?.trim() ?? "";
+      const gClientSecret = env.GOOGLE_DRIVE_CLIENT_SECRET?.trim() ?? "";
+      if (!gClientId || !gClientSecret) {
+        return jsonResponse(
+          { error: "oauth_not_configured", message: "Google Drive 1-click sign-in is not configured on this proxy." },
+          503,
+          { "Cache-Control": "no-store" },
+        );
+      }
+      let body: Record<string, unknown>;
+      try {
+        const parsed = await request.json();
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return jsonResponse({ error: "invalid_request" }, 400, { "Cache-Control": "no-store" });
+        }
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return jsonResponse({ error: "invalid_json" }, 400, { "Cache-Control": "no-store" });
+      }
+
+      const form = new URLSearchParams();
+      form.set("client_id", gClientId);
+      form.set("client_secret", gClientSecret);
+
+      if (path === "/v1/oauth/google-drive/exchange") {
+        const code = typeof body.code === "string" ? body.code.trim() : "";
+        const codeVerifier = typeof body.codeVerifier === "string" ? body.codeVerifier.trim() : "";
+        const redirectUri = typeof body.redirectUri === "string" ? body.redirectUri.trim() : "";
+        const redirectMatch = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/?$/.exec(redirectUri);
+        const redirectPort = redirectMatch ? Number.parseInt(redirectMatch[1], 10) : 0;
+        if (
+          !code || code.length > 2048 ||
+          codeVerifier.length < 32 || codeVerifier.length > 128 ||
+          redirectPort < 1 || redirectPort > 65535
+        ) {
+          return jsonResponse({ error: "invalid_request" }, 400, { "Cache-Control": "no-store" });
+        }
+        form.set("grant_type", "authorization_code");
+        form.set("code", code);
+        form.set("code_verifier", codeVerifier);
+        form.set("redirect_uri", redirectUri);
+      } else {
+        const refreshToken = typeof body.refreshToken === "string" ? body.refreshToken.trim() : "";
+        if (!refreshToken || refreshToken.length > 2048) {
+          return jsonResponse({ error: "invalid_request" }, 400, { "Cache-Control": "no-store" });
+        }
+        form.set("grant_type", "refresh_token");
+        form.set("refresh_token", refreshToken);
+      }
+
+      let upstream: Response;
+      try {
+        upstream = await fetcher("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        });
+      } catch {
+        return jsonResponse({ error: "upstream_unreachable" }, 502, { "Cache-Control": "no-store" });
+      }
+
+      let payload: Record<string, unknown>;
+      try {
+        payload = (await upstream.json()) as Record<string, unknown>;
+      } catch {
+        return jsonResponse({ error: "invalid_upstream_response" }, 502, { "Cache-Control": "no-store" });
+      }
+
+      if (!upstream.ok) {
+        const err = typeof payload.error === "string" ? payload.error : "oauth_failed";
+        return jsonResponse({ error: err }, upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502, {
+          "Cache-Control": "no-store",
+        });
+      }
+
+      return jsonResponse(
+        {
+          access_token: typeof payload.access_token === "string" ? payload.access_token : undefined,
+          refresh_token: typeof payload.refresh_token === "string" ? payload.refresh_token : undefined,
+          expires_in: typeof payload.expires_in === "number" ? payload.expires_in : undefined,
+          scope: typeof payload.scope === "string" ? payload.scope : undefined,
+          token_type: typeof payload.token_type === "string" ? payload.token_type : undefined,
+        },
+        200,
+        { "Cache-Control": "no-store" },
+      );
+    }
+
+    if (request.method !== "GET") {
+      return jsonResponse({ error: "Method not allowed" }, 405, {
+        Allow: "GET, OPTIONS",
         "Cache-Control": "no-store",
       });
     }

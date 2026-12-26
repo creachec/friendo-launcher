@@ -5,16 +5,30 @@ import * as api from "../../api/tauri";
 import { closeScreen, initRouter, topScreen } from "../../nav/router";
 import { Outlet } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
-import type { GameRecord, SaveBackupEvent, SavesState } from "../../types";
+import type { GameRecord, SaveBackupEvent, SavePreview, SavesState } from "../../types";
+import * as keyboard from "../../ui/keyboard";
 import { dismissToast, toasts } from "../../ui/toast";
 import { ConfirmDialog } from "../system/ConfirmDialog";
 import { GameSavesScreen, startSaveBackupNotices } from "./GameSavesScreen";
 
 const root = document.createElement("div");
 const game = { id: "g1", title: "Nave Livre", provider: "manual" } as unknown as GameRecord;
-const stats = { files: 2, bytes: 10, newest: 5 };
+const stats = { files: 2, bytes: 10, newest: 5, ignoredCacheFiles: 0, ignoredCustomFiles: 0, ignoredBytes: 0, likelyProgressFiles: 2 };
+const preview = (over: Partial<SavePreview> = {}): SavePreview => ({
+  files: 2,
+  bytes: 10,
+  newest: 5,
+  sampleFiles: ["SaveGames/slot1.sav", "config.ini"],
+  ignoredCacheFiles: 0,
+  ignoredCustomFiles: 0,
+  ignoredBytes: 0,
+  likelyProgressFiles: 2,
+  onlyCache: false,
+  warning: null,
+  ...over,
+});
 const state = (over: Partial<SavesState> = {}): SavesState => ({
-  folders: [{ path: "C:\\S", stats, error: null }], auto: true, driveConnected: true,
+  folders: [{ path: "C:\\S", stats, error: null }], auto: true, exclusions: [], driveConnected: true,
   backups: [{ id: "1.zip", createdAt: 1, reason: "manual", pc: "Sala", stats, hash: "h" }], ...over,
 });
 const button = (id: string) => [...root.querySelectorAll<HTMLButtonElement>("[data-focus-id]")].find((b) => b.dataset.focusId === id) ?? null;
@@ -34,6 +48,7 @@ beforeEach(() => {
   document.body.append(root);
   games.value = [game];
   vi.spyOn(api, "savesState").mockResolvedValue(state());
+  vi.spyOn(api, "previewSaves").mockResolvedValue(preview());
   vi.spyOn(api, "saveSuggestions").mockResolvedValue([]);
   vi.spyOn(api, "cloudSaves").mockResolvedValue([{ id: "c1", createdAt: 9, newest: 8, pc: "Quarto", size: 3, hash: "x" }]);
 });
@@ -87,8 +102,111 @@ it("guarda aqui mesmo quando o Drive falha, e avisa", async () => {
   vi.spyOn(api, "backupSaves").mockResolvedValue({ changed: true, cloud: { state: "failed", error: "Sem internet." } });
   await show();
   await click("gs:now");
+  await click("confirm:ok");
   expect(toasts.value).toHaveLength(1);
   expect(toasts.value[0].title).toContain("não foi para o Google Drive");
+});
+
+it("mostra prévia com arquivos, tamanho, cache ignorado e alerta antes de confirmar backup", async () => {
+  vi.mocked(api.previewSaves).mockResolvedValue(
+    preview({
+      files: 8,
+      bytes: 2048,
+      sampleFiles: ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png", "g.png"],
+      ignoredCacheFiles: 14,
+      ignoredCustomFiles: 3,
+      ignoredBytes: 1024 * 1024,
+      likelyProgressFiles: 0,
+      onlyCache: false,
+      warning: "Nenhum arquivo típico de save/progresso foi identificado nesta pasta. Confira a lista antes de confirmar o backup.",
+    }),
+  );
+  const doBackup = vi.spyOn(api, "backupSaves").mockResolvedValue({ changed: true, cloud: { state: "off" } });
+  await show();
+  await click("gs:now");
+  expect(doBackup).not.toHaveBeenCalled();
+  expect(root.textContent).toContain("Confirmar backup dos saves?");
+  expect(root.textContent).toContain("8 arquivos");
+  expect(root.textContent).toContain("2 KB");
+  expect(root.textContent).toContain("14 de cache");
+  expect(root.textContent).toContain("3 por exclusão personalizada");
+  expect(root.textContent).toContain("1 MB");
+  expect(root.textContent).toContain("Nenhum arquivo típico de save/progresso");
+  expect(root.textContent).toContain("•\u00A0a.png");
+  expect(root.textContent).toContain("… e mais 2 arquivos");
+  const dialogBody = root.querySelector<HTMLElement>(".dialog-body");
+  expect(dialogBody).not.toBeNull();
+  await click("confirm:ok");
+  expect(doBackup).toHaveBeenCalledExactlyOnceWith("g1");
+  expect(toasts.value.map((t) => t.title)).toEqual(["Saves guardados"]);
+});
+
+it("bloqueia backup e exibe aviso claro quando a pasta só contém cache", async () => {
+  vi.mocked(api.savesState).mockResolvedValue(
+    state({
+      folders: [
+        {
+          path: "C:\\Users\\PC\\AppData\\Local\\PushFPS",
+          stats: { files: 0, bytes: 0, newest: null, ignoredCacheFiles: 27, ignoredCustomFiles: 0, ignoredBytes: 4096, likelyProgressFiles: 0 },
+          error: null,
+        },
+      ],
+    }),
+  );
+  vi.mocked(api.previewSaves).mockResolvedValue(
+    preview({
+      files: 0,
+      bytes: 0,
+      newest: null,
+      sampleFiles: [],
+      ignoredCacheFiles: 27,
+      ignoredCustomFiles: 0,
+      ignoredBytes: 4096,
+      likelyProgressFiles: 0,
+      onlyCache: true,
+      warning: "Esta pasta só contém arquivos de cache ou ignorados — nenhum arquivo real de progresso foi encontrado.",
+    }),
+  );
+  const doBackup = vi.spyOn(api, "backupSaves").mockResolvedValue({ changed: true, cloud: { state: "off" } });
+  await show();
+  expect(root.textContent).toContain("Só contém cache — nenhum progresso encontrado");
+  expect(root.textContent).toContain("27 de cache ignorados");
+  await click("gs:now");
+  expect(doBackup).not.toHaveBeenCalled();
+  expect(button("confirm:ok")).toBeNull();
+  const alert = root.querySelector<HTMLElement>('[role="alert"]');
+  expect(alert).not.toBeNull();
+  expect(alert?.textContent).toContain("27 arquivos de cache ignorados");
+  expect(alert?.textContent).toContain("0 arquivos de progresso");
+  expect(toasts.value[0]?.kind).toBe("error");
+  expect(toasts.value[0]?.title).toContain("só contém cache");
+});
+
+it("permite adicionar e remover exclusões personalizadas", async () => {
+  let currentExclusions = ["*.bak"];
+  const states = vi.spyOn(api, "savesState").mockImplementation(async () => state({ exclusions: [...currentExclusions] }));
+  const setExcl = vi.spyOn(api, "setSaveExclusions").mockImplementation(async (_gameId, next) => {
+    currentExclusions = [...next];
+    return [...next];
+  });
+  vi.spyOn(keyboard, "askText").mockResolvedValueOnce("screenshots, pasta/temp");
+
+  await show();
+  expect(root.textContent).toContain("Exclusões personalizadas");
+  expect(button("gs:ex:*.bak")).not.toBeNull();
+
+  await click("gs:ex:add");
+  expect(setExcl).toHaveBeenNthCalledWith(1, "g1", ["*.bak", "screenshots", "pasta/temp"]);
+  expect(button("gs:ex:screenshots")).not.toBeNull();
+  expect(button("gs:ex:pasta/temp")).not.toBeNull();
+
+  await click("gs:ex:*.bak");
+  expect(root.textContent).toContain("Remover esta exclusão?");
+  await click("confirm:ok");
+  expect(setExcl).toHaveBeenNthCalledWith(2, "g1", ["screenshots", "pasta/temp"]);
+  expect(states).toHaveBeenCalledTimes(3);
+  expect(button("gs:ex:*.bak")).toBeNull();
+  expect(button("gs:ex:screenshots")).not.toBeNull();
 });
 
 it("depois de jogar, avisa só o que importa", async () => {
@@ -127,4 +245,36 @@ it("recarrega a conexão do Drive ao voltar dos Ajustes e após falha por sessã
   expect(states).toHaveBeenCalledTimes(3);
   expect(cloud).toHaveBeenCalledTimes(1);
   expect(button("gs:connect")).not.toBeNull();
+});
+
+it("desabilita Conectar Google Drive enquanto salva pasta e não rouba o foco para o rodapé", async () => {
+  let resolveSet!: () => void;
+  const pendingSet = new Promise<void>((resolve) => {
+    resolveSet = resolve;
+  });
+  vi.mocked(api.savesState)
+    .mockResolvedValueOnce(state({ folders: [], backups: [], driveConnected: false }))
+    .mockResolvedValueOnce(state({ folders: [{ path: "C:\\NovaPasta", stats, error: null }], backups: [], driveConnected: false }));
+  vi.spyOn(api, "pickFolder").mockResolvedValueOnce("C:\\NovaPasta");
+  vi.spyOn(api, "setSaveFolders").mockImplementationOnce(() => pendingSet);
+
+  await show();
+  expect(button("gs:connect")?.hasAttribute("data-disabled")).toBe(false);
+
+  await act(async () => {
+    button("gs:pick")!.click();
+  });
+  await settle();
+
+  // While busy, gs:connect must also be disabled so Outlet focus recovery cannot jump to the footer.
+  expect(button("gs:connect")?.hasAttribute("data-disabled")).toBe(true);
+  expect(button("gs:connect")?.hasAttribute("data-focused")).toBe(false);
+
+  await act(async () => {
+    resolveSet();
+    await pendingSet;
+  });
+  await settle();
+  expect(button("gs:f:C:\\NovaPasta")).not.toBeNull();
+  expect(button("gs:connect")?.hasAttribute("data-focused")).toBe(false);
 });

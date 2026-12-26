@@ -1,6 +1,6 @@
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
-import { AppWindow, Camera, ChevronLeft, CircleDot, CircleStop, Clapperboard, Gamepad2, HeadphoneOff, Headphones, Home, Lock, MessageCircle, Mic, MicOff, Pause, Play, PhoneOff, Power, Radio, SkipBack, SkipForward, Trophy, Users, Video, Volume2, VolumeX, Monitor, PenLine } from "lucide-preact";
+import { AppWindow, Camera, ChevronLeft, CircleDot, CircleStop, Clapperboard, Gamepad2, HeadphoneOff, Headphones, Home, Lock, MessageCircle, Mic, MicOff, Pause, Play, PhoneOff, Power, Radio, RefreshCw, SkipBack, SkipForward, Trophy, Users, Video, Volume2, VolumeX, Monitor, PenLine } from "lucide-preact";
 import type { AchievementRecord, ActiveGameSession, DashNotification, DirectMessage, FriendEntry, GuildChannel, GuildSummary, SocialProfile, VoiceCallState, VoiceMember } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import { Outlet, type ScreenRegistry } from "../../shell/Outlet";
@@ -56,13 +56,14 @@ async function syncShown(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
-  const [s, sess, social, vol, med, rep] = await Promise.all([
+  const [s, sess, social, vol, med, rep, st] = await Promise.all([
     api.getSettings(),
     api.getActiveSession(),
     api.getSocialState(),
     api.getSystemVolume().catch(() => null),
     api.getSmtcState(),
     api.nvidiaStatus().catch(() => null),
+    api.getGameStream().catch(() => null),
   ]);
   settings.value = s;
   session.value = sess;
@@ -72,6 +73,7 @@ async function refresh(): Promise<void> {
   volume.value = vol;
   smtc.value = med;
   if (rep) nvidia.value = rep;
+  if (st) stream.value = st;
 }
 
 const pauseStatus = signal<"paused" | "failed" | null>(null);
@@ -112,7 +114,7 @@ export function nextHudTab(current: HudTab, dir: 1 | -1): HudTab {
   return HUD_TABS[(i + dir + HUD_TABS.length) % HUD_TABS.length].id;
 }
 
-const stream = signal<api.GameStreamState>({ live: false, audio: false });
+const stream = signal<api.GameStreamState>({ live: false, status: "idle", audio: false });
 /** What the next stream sends: only the game window, or the whole screen. */
 const streamWhole = signal(false);
 const streamAudio = signal(true);
@@ -611,6 +613,71 @@ function TabCapturar({ sess }: { sess: ActiveGameSession | null }) {
   );
 }
 
+/** Canonical lifecycle phase for a stream state (handles legacy states without `status`). */
+export function streamPhase(st: api.GameStreamState): api.GameStreamPhase {
+  if (st.status) return st.status;
+  if (st.starting) return "connecting";
+  if (st.live) return "live";
+  if (st.error) return "error";
+  return "idle";
+}
+
+/** Human-readable status badge for the HUD Transmitir tab. */
+export function streamStatusLabel(st: api.GameStreamState): string {
+  switch (streamPhase(st)) {
+    case "connecting":
+      return "Conectando…";
+    case "live":
+      return st.firstFrameSent ? "Ao vivo" : "Conectando · aguardando 1º quadro";
+    case "reconnecting":
+      return "Reconectando…";
+    case "error":
+      return "Erro na transmissão";
+    case "idle":
+    default:
+      return "Aguardando";
+  }
+}
+
+function formatStreamBitrate(kbps: number, configured: boolean): string {
+  const suffix = configured ? " config." : "";
+  if (kbps >= 1000) {
+    const mbps = Number((kbps / 1000).toFixed(1));
+    return `${mbps} Mbps${suffix}`;
+  }
+  return `${Math.round(kbps)} kbps${suffix}`;
+}
+
+/** Concise telemetry line (resolution, FPS, bitrate, encoder and first-frame confirmation). */
+export function streamTelemetrySummary(st: api.GameStreamState): string {
+  const parts: string[] = [];
+  if (st.width && st.height) {
+    parts.push(`${st.width}×${st.height}`);
+  } else if (st.sourceResolution) {
+    parts.push(st.sourceResolution.replace(/x/i, "×"));
+  }
+  if (st.fps != null && st.fps > 0) {
+    parts.push(`${st.fps} FPS`);
+  } else if (st.configuredFps != null && st.configuredFps > 0) {
+    parts.push(`${st.configuredFps} FPS config.`);
+  }
+  if (st.bitrateKbps != null && st.bitrateKbps > 0) {
+    parts.push(formatStreamBitrate(st.bitrateKbps, false));
+  } else if (st.configuredBitrateKbps != null && st.configuredBitrateKbps > 0) {
+    parts.push(formatStreamBitrate(st.configuredBitrateKbps, true));
+  }
+  if (st.encoder) {
+    parts.push(st.encoder.replace(/^h264_/i, "").toUpperCase());
+  }
+  const phase = streamPhase(st);
+  if (st.firstFrameSent) {
+    parts.push("1º quadro enviado");
+  } else if (phase === "live" || phase === "connecting" || phase === "reconnecting") {
+    parts.push("aguardando 1º quadro");
+  }
+  return parts.join(" · ");
+}
+
 async function startStream(channelId: string, channelName: string): Promise<void> {
   const audio = streamAudio.value;
   try {
@@ -624,63 +691,150 @@ async function startStream(channelId: string, channelName: string): Promise<void
       pushToast({ kind: "info", title: "Transmitindo sem som", body: "O som precisa do app do Friendo Voice instalado neste PC." });
     }
   } catch (e) {
-    pushToast({ kind: "error", title: "Transmissão não começou", body: String(e) });
+    const msg = String(e);
+    stream.value = {
+      live: false,
+      status: "error",
+      starting: false,
+      channelId,
+      channelName,
+      audio,
+      wholeScreen: streamWhole.value,
+      error: msg,
+    };
+    pushToast({ kind: "error", title: "Transmissão não começou", body: msg });
   }
 }
 
 function TabTransmitir() {
   const vc = call.value;
   const st = stream.value;
+  const phase = streamPhase(st);
+  const active = phase === "connecting" || phase === "live" || phase === "reconnecting";
+  const statusLabel = streamStatusLabel(st);
+  const telemetry = streamTelemetrySummary(st);
+  const sourceDetail = [
+    st.source || (st.wholeScreen ? "Tela inteira" : null),
+    st.audio ? (st.wholeScreen ? "com som do PC (sem vozes)" : "com som do jogo") : "sem som",
+  ].filter(Boolean).join(" · ");
+  const reconnectLabel = (st.reconnectCount ?? 0) > 0
+    ? (st.reconnectCount === 1 ? "1 reconexão" : `${st.reconnectCount} reconexões`)
+    : null;
+
+  if (active) {
+    const isConfirmedLive = phase === "live" && Boolean(st.firstFrameSent);
+    const badgeClass = isConfirmedLive ? "t-label guide-live" : "t-label guide-wait";
+    return (
+      <>
+        <div class="guide-hero">
+          <span class={badgeClass} role={phase === "reconnecting" ? "alert" : "status"} data-stream-phase={phase}>
+            {statusLabel}
+          </span>
+          <h2 class="t-title">{st.channelName ?? "Sala de voz"}</h2>
+          <span class="t-caption">{sourceDetail}</span>
+          {telemetry && <span class="t-caption t-num">{telemetry}</span>}
+        </div>
+        {st.connectionNote && (
+          <p class="t-caption guide-note" role={phase === "reconnecting" ? "alert" : "status"}>
+            {st.connectionNote}
+          </p>
+        )}
+        {st.lastWarning && st.lastWarning !== st.connectionNote && (
+          <p class="t-caption guide-note" role="status">
+            {[st.lastWarning, reconnectLabel].filter(Boolean).join(" · ")}
+          </p>
+        )}
+        <GuideRow id="ov:st-stop" icon={CircleStop} label="Parar transmissão" autoFocus danger onConfirm={async () => (stream.value = await api.stopGameStream())} />
+      </>
+    );
+  }
+
+  if (phase === "error") {
+    return (
+      <>
+        <div class="guide-hero" role="alert">
+          <span class="t-label guide-live" data-stream-phase="error">{statusLabel}</span>
+          <h2 class="t-title">{st.channelName ?? vc.channelName ?? "Transmissão interrompida"}</h2>
+          <span class="t-caption">{st.error ?? "Não foi possível manter a transmissão."}</span>
+          {telemetry && <span class="t-caption t-num">{telemetry}</span>}
+        </div>
+        {st.lastWarning && (
+          <p class="t-caption guide-note" role="status">
+            {[st.lastWarning, reconnectLabel].filter(Boolean).join(" · ")}
+          </p>
+        )}
+        {vc.connected && vc.roomName ? (
+          <>
+            <GuideRow
+              id="ov:st-retry"
+              icon={RefreshCw}
+              label="Tentar novamente"
+              value={vc.channelName ?? "Sala atual"}
+              autoFocus
+              onConfirm={() => void startStream(vc.roomName!, vc.channelName ?? "Sala")}
+            />
+            <GuideRow
+              id="ov:st-what"
+              icon={streamWhole.value ? Monitor : AppWindow}
+              label="O que transmitir"
+              value={streamWhole.value ? "Tela inteira" : "Só o jogo"}
+              hint="Trocar"
+              onConfirm={() => (streamWhole.value = !streamWhole.value)}
+            />
+            <GuideRow
+              id="ov:st-audio"
+              icon={streamAudio.value ? Volume2 : VolumeX}
+              label="Som"
+              value={streamAudio.value ? (streamWhole.value ? "Som do PC, sem as vozes" : "Som do jogo") : "Sem som"}
+              hint="Trocar"
+              onConfirm={() => (streamAudio.value = !streamAudio.value)}
+            />
+          </>
+        ) : (
+          <GuideRow id="ov:st-rooms" icon={Headphones} label="Escolher servidor e sala" autoFocus onConfirm={() => (hudTab.value = "voz")} />
+        )}
+      </>
+    );
+  }
+
+  if (vc.connected && vc.roomName) {
+    return (
+      <>
+        <GuideRow
+          id="ov:st-go"
+          icon={Radio}
+          label={`Transmitir em ${vc.channelName ?? "sala atual"}`}
+          autoFocus
+          onConfirm={() => void startStream(vc.roomName!, vc.channelName ?? "Sala")}
+        />
+        <GuideRow
+          id="ov:st-what"
+          icon={streamWhole.value ? Monitor : AppWindow}
+          label="O que transmitir"
+          value={streamWhole.value ? "Tela inteira" : "Só o jogo"}
+          hint="Trocar"
+          onConfirm={() => (streamWhole.value = !streamWhole.value)}
+        />
+        <GuideRow
+          id="ov:st-audio"
+          icon={streamAudio.value ? Volume2 : VolumeX}
+          label="Som"
+          value={streamAudio.value ? (streamWhole.value ? "Som do PC, sem as vozes" : "Som do jogo") : "Sem som"}
+          hint="Trocar"
+          onConfirm={() => (streamAudio.value = !streamAudio.value)}
+        />
+      </>
+    );
+  }
+
   return (
     <>
-      {st.live || st.starting ? (
-        <>
-          <div class="guide-hero">
-            <span class="t-label guide-live">{st.live ? "Ao vivo" : "Conectando…"}</span>
-            <h2 class="t-title">{st.channelName ?? "Sala de voz"}</h2>
-            <span class="t-caption">
-              {[st.source, st.audio ? "com som do jogo" : "sem som", st.encoder ? st.encoder.replace("h264_", "").toUpperCase() : null].filter(Boolean).join(" · ")}
-            </span>
-          </div>
-          <GuideRow id="ov:st-stop" icon={CircleStop} label="Parar transmissão" autoFocus danger onConfirm={async () => (stream.value = await api.stopGameStream())} />
-        </>
-      ) : vc.connected && vc.roomName ? (
-        <>
-          <GuideRow
-            id="ov:st-go"
-            icon={Radio}
-            label={`Transmitir em ${vc.channelName ?? "sala atual"}`}
-            autoFocus
-            onConfirm={() => void startStream(vc.roomName!, vc.channelName ?? "Sala")}
-          />
-          <GuideRow
-            id="ov:st-what"
-            icon={streamWhole.value ? Monitor : AppWindow}
-            label="O que transmitir"
-            value={streamWhole.value ? "Tela inteira" : "Só o jogo"}
-            hint="Trocar"
-            onConfirm={() => (streamWhole.value = !streamWhole.value)}
-          />
-          <GuideRow
-            id="ov:st-audio"
-            icon={streamAudio.value ? Volume2 : VolumeX}
-            label="Som"
-            value={streamAudio.value ? (streamWhole.value ? "Som do PC, sem as vozes" : "Som do jogo") : "Sem som"}
-            hint="Trocar"
-            onConfirm={() => (streamAudio.value = !streamAudio.value)}
-          />
-        </>
-      ) : (
-        <>
-          <div class="guide-hero">
-            <span class="t-label guide-wait">Aguardando</span>
-            <h2 class="t-title">Entre numa sala de voz</h2>
-            <span class="t-caption">A transmissão fica pronta assim que você entrar numa sala do Friendo Voice.</span>
-          </div>
-          {st.error && <p class="t-caption guide-note">Última transmissão: {st.error}</p>}
-          <GuideRow id="ov:st-rooms" icon={Headphones} label="Escolher servidor e sala" autoFocus onConfirm={() => (hudTab.value = "voz")} />
-        </>
-      )}
+      <div class="guide-hero">
+        <span class="t-label guide-wait">{statusLabel}</span>
+        <h2 class="t-title">Entre numa sala de voz</h2>
+        <span class="t-caption">A transmissão fica pronta assim que você entrar numa sala do Friendo Voice.</span>
+      </div>
+      <GuideRow id="ov:st-rooms" icon={Headphones} label="Escolher servidor e sala" autoFocus onConfirm={() => (hudTab.value = "voz")} />
     </>
   );
 }
@@ -784,6 +938,21 @@ function OverlayMain(_: ScreenProps) {
     if (tab === "transmitir") void api.getGameStream().then((s) => (stream.value = s));
   }, [tab, shown.value, vozGuild.value, dmOpen.value?.id]);
 
+  // Restore controller focus when Transmitir switches action groups (active / error / idle).
+  const streamStPhase = streamPhase(stream.value);
+  const streamActionGroup =
+    streamStPhase === "connecting" || streamStPhase === "live" || streamStPhase === "reconnecting"
+      ? "active"
+      : streamStPhase;
+  useEffect(() => {
+    if (!shown.value || tab !== "transmitir") return;
+    window.requestAnimationFrame(() => {
+      const root = document.querySelector(".guide-body");
+      const first = root?.querySelector<HTMLElement>("[data-autofocus]") ?? root?.querySelector<HTMLElement>("[data-focus-id]:not([data-disabled])");
+      if (first?.dataset.focusId) focusById(first.dataset.focusId, { silent: true });
+    });
+  }, [shown.value, tab, streamActionGroup]);
+
   useScreenActions((a) => {
     if (a === "back") {
       // B first goes back inside the tab (server → list, conversation → list).
@@ -829,6 +998,10 @@ function OverlayMain(_: ScreenProps) {
         <Glyph action="lb" />
         {HUD_TABS.map((t) => {
           const I = t.icon;
+          const st = stream.value;
+          const stPhase = streamPhase(st);
+          const streamActive = stPhase === "connecting" || stPhase === "live" || stPhase === "reconnecting";
+          const tabLabel = t.id === "transmitir" && stPhase !== "idle" ? `${t.label} (${streamStatusLabel(st)})` : t.label;
           return (
             <button
               key={t.id}
@@ -836,8 +1009,8 @@ function OverlayMain(_: ScreenProps) {
               role="tab"
               class="guide-tab"
               aria-selected={t.id === tab}
-              aria-label={t.label}
-              data-live={t.id === "transmitir" && stream.value.live ? "" : undefined}
+              aria-label={tabLabel}
+              data-live={t.id === "transmitir" && streamActive ? stPhase : undefined}
               tabIndex={-1}
               onClick={() => (hudTab.value = t.id)}
             >
