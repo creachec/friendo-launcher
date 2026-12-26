@@ -916,6 +916,16 @@ pub fn scan_emulator_roms(
     user_roots: &[LibraryRoot],
     emulators: &[EmulatorProfile],
 ) -> Result<(Vec<GameRecord>, Vec<String>)> {
+    let (games, warnings, _) = scan_emulator_roms_detailed(user_roots, emulators)?;
+    Ok((games, warnings))
+}
+
+/// Like [`scan_emulator_roms`], also returning any root folders that encountered directory
+/// traversal / I/O errors so callers never prune records from an incompletely scanned root.
+pub fn scan_emulator_roms_detailed(
+    user_roots: &[LibraryRoot],
+    emulators: &[EmulatorProfile],
+) -> Result<(Vec<GameRecord>, Vec<String>, Vec<PathBuf>)> {
     let mut all_roots: Vec<LibraryRoot> = user_roots
         .iter()
         .filter(|r| r.kind.is_empty() || r.kind.eq_ignore_ascii_case("roms"))
@@ -933,6 +943,7 @@ pub fn scan_emulator_roms(
 
     let mut warnings = Vec::new();
     let mut games = Vec::new();
+    let mut incomplete_roots = Vec::new();
 
     for root in all_roots {
         let root_path = PathBuf::from(&root.path);
@@ -943,12 +954,22 @@ pub fn scan_emulator_roms(
 
         let mut m3u_referenced: HashSet<PathBuf> = HashSet::new();
         let mut raw_files: Vec<PathBuf> = Vec::new();
+        let mut root_had_io_error = false;
 
-        for entry in WalkDir::new(&root_path)
-            .max_depth(max_depth)
-            .into_iter()
-            .flatten()
-        {
+        for entry_res in WalkDir::new(&root_path).max_depth(max_depth) {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    if !root_had_io_error {
+                        root_had_io_error = true;
+                        warnings.push(format!(
+                            "Varredura parcial na pasta de ROMs \"{}\": {err}",
+                            root_path.display()
+                        ));
+                    }
+                    continue;
+                }
+            };
             let p = entry.path();
             if !p.is_file() {
                 continue;
@@ -989,6 +1010,10 @@ pub fn scan_emulator_roms(
             raw_files.push(p.to_path_buf());
         }
 
+        if root_had_io_error {
+            incomplete_roots.push(root_path.clone());
+        }
+
         let (root_games, root_warnings) = group_and_build_rom_records(
             &raw_files,
             &m3u_referenced,
@@ -999,7 +1024,7 @@ pub fn scan_emulator_roms(
         warnings.extend(root_warnings);
     }
 
-    Ok((games, warnings))
+    Ok((games, warnings, incomplete_roots))
 }
 
 /// Pure multi-disc collapsing & GameRecord builder (also directly unit-testable!).

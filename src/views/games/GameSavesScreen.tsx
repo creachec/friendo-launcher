@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Cloud, CloudUpload, FolderCheck, FolderPlus, HardDriveDownload, History, Link2, Plus, Trash2, TriangleAlert } from "lucide-preact";
 import * as api from "../../api/tauri";
+import { focusById } from "../../nav/focus";
 import { pushScreen, topScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
@@ -65,7 +66,8 @@ function formatPreviewBody(p: SavePreview): string {
   if (p.sampleFiles.length > 0) {
     const shown = p.sampleFiles.slice(0, MAX_PREVIEW_SAMPLES);
     const extra = Math.max(0, p.files - shown.length);
-    lines.push("", "Arquivos incluídos:", ...shown.map((file) => `• ${file}`));
+    // Keep bullet glued to the path so long filenames never leave an orphan "•" on its own line.
+    lines.push("", "Arquivos incluídos:", ...shown.map((file) => `•\u00A0${file}`));
     if (extra > 0) lines.push(`… e mais ${countWord(extra, "arquivo", "arquivos")}`);
   }
   return lines.join("\n");
@@ -107,6 +109,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const busyRef = useRef(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const savesRef = useRef<SavesState | null>(null);
   savesRef.current = saves;
   const active = topScreen.value.key === entry.key;
@@ -156,10 +159,17 @@ export function GameSavesScreen({ entry }: ScreenProps) {
   };
   const folders = saves?.folders.map((f) => f.path) ?? [];
   const exclusions = saves?.exclusions ?? [];
-  const setFolders = (next: string[], auto = saves?.auto || !folders.length) =>
+  const setFolders = (next: string[], auto = saves?.auto || !folders.length, focusTarget?: string) =>
     work("Conferindo a pasta…", async () => {
       setNotice(null);
       await api.setSaveFolders(id, next, auto);
+    }).then(() => {
+      if (!focusTarget) return;
+      window.requestAnimationFrame(() => {
+        if (!focusById(focusTarget, { silent: true })) {
+          focusById("gs:now", { silent: true });
+        }
+      });
     });
 
   const updateExclusions = (next: string[]) =>
@@ -235,6 +245,8 @@ export function GameSavesScreen({ entry }: ScreenProps) {
         : "0 arquivos de progresso encontrados.";
       const message = `${preview.warning ?? "Nenhum arquivo de progresso foi encontrado nas pastas escolhidas."} ${countsLine}`;
       setNotice(message);
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+      window.requestAnimationFrame(() => focusById("gs:now", { silent: true }));
       pushToast({
         kind: "error",
         title: preview.onlyCache ? "Pasta só contém cache" : "Nenhum save encontrado",
@@ -299,7 +311,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
   const fresh = (suggestions ?? []).filter((s) => !chosen.has(s.path.toLowerCase()));
   if (!game) return <Page title="Jogo não encontrado">{null}</Page>;
   return (
-    <Page class="cat-page" kicker="Backup dos saves" title={game.title} aside={busy ? <span role="status">{busy}</span> : undefined}>
+    <Page class="cat-page" bodyRef={bodyRef} kicker="Backup dos saves" title={game.title} aside={busy ? <span role="status">{busy}</span> : undefined}>
       <div class="hero-actions">
         <Button id="gs:now" icon={HardDriveDownload} variant="primary" autoFocus label="Guardar agora" disabled={!folders.length || busy !== ""} onConfirm={() => void backup()} />
       </div>
@@ -341,10 +353,10 @@ export function GameSavesScreen({ entry }: ScreenProps) {
           );
         })}
         {fresh.map((s) => (
-          <ActionRow key={s.path} id={`gs:s:${s.path}`} icon={FolderPlus} label={s.path} desc={suggestionDesc(s)} hint="Usar" disabled={busy !== ""} onConfirm={() => void setFolders([...folders, s.path])} />
+          <ActionRow key={s.path} id={`gs:s:${s.path}`} icon={FolderPlus} label={s.path} desc={suggestionDesc(s)} hint="Usar" disabled={busy !== ""} onConfirm={() => void setFolders([...folders, s.path], saves?.auto || !folders.length, `gs:f:${s.path}`)} />
         ))}
         {suggestions === null && <p class="t-body" role="status">Procurando onde este jogo guarda os saves…</p>}
-        <ActionRow id="gs:pick" icon={FolderPlus} label="Escolher outra pasta" hint="Escolher" disabled={busy !== ""} onConfirm={() => void api.pickFolder().then((path) => { if (path) void setFolders([...folders, path]); })} />
+        <ActionRow id="gs:pick" icon={FolderPlus} label="Escolher outra pasta" hint="Escolher" disabled={busy !== ""} onConfirm={() => void api.pickFolder().then((path) => { if (path) void setFolders([...folders, path], saves?.auto || !folders.length, `gs:f:${path}`); })} />
         <ToggleRow id="gs:auto" label="Guardar sozinho quando o jogo fechar" desc="Só faz um backup novo se algum save mudou." value={saves?.auto ?? false} disabled={!folders.length || busy !== ""} onChange={(on) => void setFolders(folders, on)} />
       </FormSection>
       <FormSection
@@ -389,9 +401,9 @@ export function GameSavesScreen({ entry }: ScreenProps) {
         ))}
       </FormSection>
       <FormSection title="No Google Drive" desc={connected ? "De todos os seus PCs. Ficam os 5 últimos de cada um." : undefined}>
-        {saves && !connected && <ActionRow id="gs:connect" icon={Link2} label="Conectar o Google Drive" desc="Para ter os saves em outro PC ou depois de formatar." onConfirm={() => pushScreen("settings", { section: "contas" })} />}
+        {saves && !connected && <ActionRow id="gs:connect" icon={Link2} label="Conectar o Google Drive" desc="Para ter os saves em outro PC ou depois de formatar." disabled={busy !== ""} onConfirm={() => pushScreen("settings", { section: "contas" })} />}
         {connected && cloud === null && <p class="t-body" role="status">Vendo o que está no Drive…</p>}
-        {connected && cloud === "error" && <ActionRow id="gs:retry" icon={Cloud} label="Não deu para ver o Drive" hint="Tentar de novo" onConfirm={loadCloud} />}
+        {connected && cloud === "error" && <ActionRow id="gs:retry" icon={Cloud} label="Não deu para ver o Drive" hint="Tentar de novo" disabled={busy !== ""} onConfirm={loadCloud} />}
         {connected && Array.isArray(cloud) && !cloud.length && <p class="t-body">Nenhum backup deste jogo no Drive.</p>}
         {connected && Array.isArray(cloud) && cloud.map((b) => (
           <ActionRow key={b.id} id={`gs:c:${b.id}`} icon={CloudUpload} label={when(b.createdAt)} desc={`Feito em ${b.pc || "outro PC"} · último save em ${when(b.newest)}`} value={formatBytes(b.size)} hint="Restaurar" disabled={busy !== ""} onConfirm={() => askRestore(b, true)} />

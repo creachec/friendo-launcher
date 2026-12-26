@@ -1867,7 +1867,7 @@ html[data-window="overlay"] #app {
   position: absolute;
   left: 2rem;
   top: 2rem;
-  bottom: calc(var(--hints-band) + 1.5rem);
+  bottom: calc(var(--hints-band) + 2.5rem);
   width: clamp(30rem, 31vw, 40rem);
   display: flex;
   flex-direction: column;
@@ -2145,6 +2145,20 @@ html[data-window="overlay"] #app {
 html[data-window="overlay"] .hints {
   left: 2rem;
   right: auto;
+  bottom: 1.25rem;
+  gap: 1.25rem;
+  padding: 0 1.25rem;
+  border-radius: var(--r-pill);
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  color: var(--text);
+}
+html[data-window="overlay"][data-surface="glass"] .hints {
+  backdrop-filter: blur(var(--blur)) saturate(1.4);
+}
+html[data-window="overlay"] .hint {
+  margin: 0;
 }
 
 /* Empty state with one action (news that failed, etc.) */

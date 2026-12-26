@@ -132,8 +132,10 @@ it("mostra prévia com arquivos, tamanho, cache ignorado e alerta antes de confi
   expect(root.textContent).toContain("3 por exclusão personalizada");
   expect(root.textContent).toContain("1 MB");
   expect(root.textContent).toContain("Nenhum arquivo típico de save/progresso");
-  expect(root.textContent).toContain("• a.png");
+  expect(root.textContent).toContain("•\u00A0a.png");
   expect(root.textContent).toContain("… e mais 2 arquivos");
+  const dialogBody = root.querySelector<HTMLElement>(".dialog-body");
+  expect(dialogBody).not.toBeNull();
   await click("confirm:ok");
   expect(doBackup).toHaveBeenCalledExactlyOnceWith("g1");
   expect(toasts.value.map((t) => t.title)).toEqual(["Saves guardados"]);
@@ -243,4 +245,36 @@ it("recarrega a conexão do Drive ao voltar dos Ajustes e após falha por sessã
   expect(states).toHaveBeenCalledTimes(3);
   expect(cloud).toHaveBeenCalledTimes(1);
   expect(button("gs:connect")).not.toBeNull();
+});
+
+it("desabilita Conectar Google Drive enquanto salva pasta e não rouba o foco para o rodapé", async () => {
+  let resolveSet!: () => void;
+  const pendingSet = new Promise<void>((resolve) => {
+    resolveSet = resolve;
+  });
+  vi.mocked(api.savesState)
+    .mockResolvedValueOnce(state({ folders: [], backups: [], driveConnected: false }))
+    .mockResolvedValueOnce(state({ folders: [{ path: "C:\\NovaPasta", stats, error: null }], backups: [], driveConnected: false }));
+  vi.spyOn(api, "pickFolder").mockResolvedValueOnce("C:\\NovaPasta");
+  vi.spyOn(api, "setSaveFolders").mockImplementationOnce(() => pendingSet);
+
+  await show();
+  expect(button("gs:connect")?.hasAttribute("data-disabled")).toBe(false);
+
+  await act(async () => {
+    button("gs:pick")!.click();
+  });
+  await settle();
+
+  // While busy, gs:connect must also be disabled so Outlet focus recovery cannot jump to the footer.
+  expect(button("gs:connect")?.hasAttribute("data-disabled")).toBe(true);
+  expect(button("gs:connect")?.hasAttribute("data-focused")).toBe(false);
+
+  await act(async () => {
+    resolveSet();
+    await pendingSet;
+  });
+  await settle();
+  expect(button("gs:f:C:\\NovaPasta")).not.toBeNull();
+  expect(button("gs:connect")?.hasAttribute("data-focused")).toBe(false);
 });

@@ -2,7 +2,7 @@ import { signal } from "@preact/signals";
 import type { GameRecord } from "../../types";
 import { pushScreen } from "../../nav/router";
 import { launchGameWithHandoff, notifications, runLibraryScan, isScanning } from "../../state/appStore";
-import { pushToast } from "../../ui/toast";
+import { dismissToast, pushToast } from "../../ui/toast";
 import { askConfirm } from "../system/ConfirmDialog";
 
 /** Game currently going through pre-flight / launch handoff (prevents double-click). */
@@ -31,7 +31,7 @@ export async function playGame(game: GameRecord): Promise<void> {
   if (launchingGameId.value) return;
   launchingGameId.value = game.id;
   const seenNotifIds = new Set(notifications.peek().map((n) => n.id));
-  pushToast({ kind: "info", title: `Abrindo ${game.title}`, body: "O launcher entra em standby enquanto você joga." });
+  pushToast({ id: "launch-opening", kind: "info", title: `Abrindo ${game.title}`, body: "O launcher entra em standby enquanto você joga." });
   try {
     let errorBody: string | null = null;
     let session = null;
@@ -50,6 +50,7 @@ export async function playGame(game: GameRecord): Promise<void> {
         }
       }
       if (errorBody) {
+        dismissToast("launch-opening");
         showPreFlightErrorDialog(game, errorBody);
       }
     }

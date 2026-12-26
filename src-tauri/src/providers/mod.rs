@@ -92,13 +92,18 @@ pub async fn scan_all_providers(
         .ok()
         .flatten()
         .unwrap_or_default();
-    match emulators::scan_emulator_roms(&user_roots, &detected_emulators) {
-        Ok((g, w)) => {
-            discovered.extend(g);
-            warnings.extend(w);
-        }
-        Err(e) => warnings.push(format!("Emulator ROM scan falhou: {e}")),
-    }
+    let (emu_scan_ok, incomplete_rom_roots) =
+        match emulators::scan_emulator_roms_detailed(&user_roots, &detected_emulators) {
+            Ok((g, w, incomplete)) => {
+                discovered.extend(g);
+                warnings.extend(w);
+                (true, incomplete)
+            }
+            Err(e) => {
+                warnings.push(format!("Emulator ROM scan falhou: {e}"));
+                (false, Vec::new())
+            }
+        };
 
     // 6. Extra Stores (Ubisoft, EA, GOG, Riot, Battle.net, itch.io, Windows Apps)
     match extra_stores::scan_extra_stores() {
@@ -143,14 +148,42 @@ pub async fn scan_all_providers(
         }
     });
 
+    // Reconcile moved emulator ROMs in-place before upsert so history, favorites and art
+    // follow a moved/converted ROM instead of creating duplicate entries, while keeping
+    // offline/disconnected roots and partially scanned roots strictly untouched.
+    let protected_rom_roots = if emu_scan_ok {
+        collect_protected_rom_roots(&user_roots, &incomplete_rom_roots)
+    } else {
+        Vec::new()
+    };
+    let existing_emu = if emu_scan_ok {
+        db.list_games()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|g| g.provider == GameProviderId::Emulator)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let migrated_old_ids = if emu_scan_ok {
+        rebind_moved_emulator_roms(&existing_emu, &protected_rom_roots, &mut discovered)
+    } else {
+        HashSet::new()
+    };
+
     // Upsert all discovered records into SQLite
     let mut by_provider: HashMap<String, usize> = HashMap::new();
-    let failed: HashMap<usize, anyhow::Error> = match db.upsert_games(&discovered) {
-        Ok(list) => list.into_iter().collect(),
+    let (upsert_tx_ok, failed): (bool, HashMap<usize, anyhow::Error>) = match db.upsert_games(&discovered) {
+        Ok(list) => (true, list.into_iter().collect()),
         Err(e) => {
             // The transaction itself failed: nothing was saved.
             warnings.push(format!("Falha ao salvar a biblioteca: {e}"));
-            (0..discovered.len()).map(|i| (i, anyhow::anyhow!("transação falhou"))).collect()
+            (
+                false,
+                (0..discovered.len())
+                    .map(|i| (i, anyhow::anyhow!("transação falhou")))
+                    .collect(),
+            )
         }
     };
     for (i, game) in discovered.iter().enumerate() {
@@ -163,6 +196,18 @@ pub async fn scan_all_providers(
             .or_insert(0) += 1;
     }
 
+    if emu_scan_ok && upsert_tx_ok {
+        prune_orphan_emulator_roms(
+            db,
+            &protected_rom_roots,
+            &existing_emu,
+            &discovered,
+            &failed,
+            &migrated_old_ids,
+            &mut warnings,
+        );
+    }
+
     let total_games = db.list_games().map(|v| v.len()).unwrap_or(discovered.len());
 
     Ok(LibraryScanResult {
@@ -171,6 +216,212 @@ pub async fn scan_all_providers(
         elapsed_ms: started.elapsed().as_millis() as u64,
         warnings,
     })
+}
+
+fn emulator_match_key(game: &GameRecord) -> (String, String) {
+    (
+        game.platform_id.to_ascii_lowercase(),
+        GameRecord::normalize_sort_key(&game.title),
+    )
+}
+
+fn path_is_inside_dir(child: &std::path::Path, parent: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| -> Vec<String> {
+        p.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .split('\\')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect()
+    };
+    let c = norm(child);
+    let p = norm(parent);
+    !p.is_empty() && c.len() >= p.len() && c[..p.len()] == p[..]
+}
+
+fn windows_drive_root(path: &std::path::Path) -> Option<String> {
+    let s = path.to_string_lossy();
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(format!("{}:\\", (bytes[0] as char).to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+/// Collects ROM root folders whose existing DB records must not be rebound, merged, or pruned:
+/// configured user ROM roots currently offline/missing AND roots that hit I/O errors during WalkDir.
+fn collect_protected_rom_roots(
+    user_roots: &[LibraryRoot],
+    incomplete_rom_roots: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = user_roots
+        .iter()
+        .filter(|r| r.kind.is_empty() || r.kind.eq_ignore_ascii_case("roms"))
+        .map(|r| std::path::PathBuf::from(&r.path))
+        .filter(|p| !p.is_dir())
+        .collect();
+    out.extend(incomplete_rom_roots.iter().cloned());
+    out
+}
+
+fn is_emulator_rom_protected(game: &GameRecord, protected_rom_roots: &[std::path::PathBuf]) -> bool {
+    let Some(exe) = game.executable_path.as_deref() else {
+        return false;
+    };
+    let path = std::path::Path::new(exe);
+    if protected_rom_roots
+        .iter()
+        .any(|root| path_is_inside_dir(path, root))
+    {
+        return true;
+    }
+    if let Some(root) = windows_drive_root(path) {
+        if !std::path::Path::new(&root).is_dir() {
+            return true;
+        }
+    }
+    false
+}
+
+/// When an emulator ROM moved to another folder (or changed extension like `.nsz` -> `.nsp`),
+/// rebinds the brand-new discovered record to the orphaned record's `id` so `upsert_games`
+/// updates it in-place and preserves sessions, playtime, favorites, artwork and settings.
+/// Records on offline/disconnected or incompletely scanned roots are never touched.
+fn rebind_moved_emulator_roms(
+    existing_emu: &[GameRecord],
+    protected_rom_roots: &[std::path::PathBuf],
+    discovered: &mut [GameRecord],
+) -> HashSet<String> {
+    let mut migrated = HashSet::new();
+    let mut existing_ids: HashSet<&str> = HashSet::new();
+    let mut existing_pids: HashSet<&str> = HashSet::new();
+    for g in existing_emu {
+        existing_ids.insert(g.id.as_str());
+        existing_pids.insert(g.provider_game_id.as_str());
+    }
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_pids: HashSet<String> = HashSet::new();
+    let mut new_by_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (idx, g) in discovered.iter().enumerate() {
+        if g.provider != GameProviderId::Emulator {
+            continue;
+        }
+        seen_ids.insert(g.id.clone());
+        seen_pids.insert(g.provider_game_id.clone());
+        if !existing_ids.contains(g.id.as_str())
+            && !existing_pids.contains(g.provider_game_id.as_str())
+        {
+            new_by_key.entry(emulator_match_key(g)).or_default().push(idx);
+        }
+    }
+
+    let mut orphan_by_key: HashMap<(String, String), Vec<&GameRecord>> = HashMap::new();
+    for old in existing_emu {
+        if seen_ids.contains(&old.id) || seen_pids.contains(&old.provider_game_id) {
+            continue;
+        }
+        if is_emulator_rom_protected(old, protected_rom_roots) {
+            continue;
+        }
+        orphan_by_key
+            .entry(emulator_match_key(old))
+            .or_default()
+            .push(old);
+    }
+
+    for (key, orphans) in orphan_by_key {
+        if orphans.len() != 1 {
+            continue;
+        }
+        if let Some(new_indices) = new_by_key.get(&key) {
+            if new_indices.len() == 1 {
+                let old = orphans[0];
+                let idx = new_indices[0];
+                discovered[idx].id = old.id.clone();
+                migrated.insert(old.id.clone());
+            }
+        }
+    }
+
+    migrated
+}
+
+/// After upserting a successful emulator scan, folds any remaining duplicate orphans into
+/// their surviving counterpart (healing already-duplicated libraries) and removes orphans
+/// whose ROM or ROM root is gone, while keeping entries on temporarily disconnected drives,
+/// offline/incomplete roots, or failed upserts strictly untouched.
+fn prune_orphan_emulator_roms(
+    db: &Database,
+    protected_rom_roots: &[std::path::PathBuf],
+    existing_emu: &[GameRecord],
+    discovered: &[GameRecord],
+    failed: &HashMap<usize, anyhow::Error>,
+    migrated_old_ids: &HashSet<String>,
+    warnings: &mut Vec<String>,
+) {
+    // Map each discovered emulator record to its real database id.
+    let existing_id_by_pid: HashMap<&str, &str> = existing_emu
+        .iter()
+        .map(|g| (g.provider_game_id.as_str(), g.id.as_str()))
+        .collect();
+    // Every discovered record (even if its upsert failed) marks its existing DB row as seen
+    // so a transient persistence failure never deletes an existing library record.
+    let mut seen_db_ids: HashSet<String> = HashSet::new();
+    let mut seen_pids: HashSet<&str> = HashSet::new();
+    // Only records that actually persisted successfully may act as merge targets.
+    let mut surviving_by_key: HashMap<(String, String), Vec<String>> = HashMap::new();
+    let mut merged_target_seen: HashSet<String> = HashSet::new();
+
+    for (i, g) in discovered.iter().enumerate() {
+        if g.provider != GameProviderId::Emulator {
+            continue;
+        }
+        let db_id = existing_id_by_pid
+            .get(g.provider_game_id.as_str())
+            .map(|id| (*id).to_string())
+            .unwrap_or_else(|| g.id.clone());
+        seen_pids.insert(g.provider_game_id.as_str());
+        seen_db_ids.insert(db_id.clone());
+
+        if !failed.contains_key(&i) && merged_target_seen.insert(db_id.clone()) {
+            surviving_by_key
+                .entry(emulator_match_key(g))
+                .or_default()
+                .push(db_id);
+        }
+    }
+
+    for old in existing_emu {
+        if migrated_old_ids.contains(&old.id)
+            || seen_db_ids.contains(&old.id)
+            || seen_pids.contains(old.provider_game_id.as_str())
+        {
+            continue;
+        }
+
+        // Offline drives, missing configured roots, and incompletely scanned roots are never
+        // merged or deleted — even if another copy of the same title exists elsewhere.
+        if is_emulator_rom_protected(old, protected_rom_roots) {
+            continue;
+        }
+
+        let key = emulator_match_key(old);
+        if let Some(targets) = surviving_by_key.get(&key) {
+            if targets.len() == 1 && targets[0] != old.id {
+                if let Err(e) = db.merge_and_delete_duplicate_game(&old.id, &targets[0]) {
+                    warnings.push(format!("Falha ao mesclar ROM duplicada {}: {e}", old.title));
+                }
+                continue;
+            }
+        }
+
+        if let Err(e) = db.delete_game(&old.id) {
+            warnings.push(format!("Falha ao remover ROM ausente {}: {e}", old.title));
+        }
+    }
 }
 
 /// Folders with installed games that no store manages: `C:\Games` and the ones the user added.
@@ -396,6 +647,235 @@ mod configured_tests {
         assert_eq!(saved.play_later, ["g"]);
         assert_eq!(saved.completed_games, ["g2"]);
         assert_eq!(saved.launch_options["g"], "-windowed");
+    }
+
+    fn make_emu_game(id: &str, pid: &str, title: &str, exe: &str) -> GameRecord {
+        let mut g = win_util::base_game_record(
+            id.into(),
+            GameProviderId::Emulator,
+            pid.into(),
+            "switch",
+            "Nintendo Switch",
+            title.into(),
+        );
+        g.executable_path = Some(exe.into());
+        g.install_dir = std::path::Path::new(exe)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned());
+        g
+    }
+
+    #[test]
+    fn moved_emulator_rom_rebinds_in_place_without_duplicating() {
+        let tmp = std::env::temp_dir().join(format!("friendo_emu_rebind_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        let new_dir = tmp.join("ROMs_Switch");
+        std::fs::create_dir_all(&new_dir).unwrap();
+        let new_rom = new_dir.join("Tricky Towers.nsp");
+        std::fs::write(&new_rom, b"NSP").unwrap();
+
+        let mut old = make_emu_game(
+            "emu:switch:old111",
+            "switch:old111",
+            "Tricky Towers",
+            &tmp.join("ROMS Switch").join("Tricky Towers.nsz").to_string_lossy(),
+        );
+        old.play_count = 3;
+        old.play_time_ms = 42_000;
+        old.favorite = true;
+        old.box_art_path = Some("https://cdn.example/cover.png".into());
+        db.save_game_exact(&old).unwrap();
+
+        let existing_emu = db.list_games().unwrap();
+        let mut discovered = vec![make_emu_game(
+            "emu:switch:new222",
+            "switch:new222",
+            "Tricky Towers",
+            &new_rom.to_string_lossy(),
+        )];
+
+        let migrated = rebind_moved_emulator_roms(&existing_emu, &[], &mut discovered);
+        assert!(migrated.contains("emu:switch:old111"));
+        assert_eq!(discovered[0].id, "emu:switch:old111");
+
+        let failed: HashMap<usize, anyhow::Error> = db.upsert_games(&discovered).unwrap().into_iter().collect();
+        assert!(failed.is_empty());
+
+        let mut warnings = Vec::new();
+        prune_orphan_emulator_roms(&db, &[], &existing_emu, &discovered, &failed, &migrated, &mut warnings);
+        assert!(warnings.is_empty());
+
+        let all = db.list_games().unwrap();
+        assert_eq!(all.len(), 1, "moved ROM must not duplicate");
+        assert_eq!(all[0].id, "emu:switch:old111");
+        assert_eq!(all[0].provider_game_id, "switch:new222");
+        assert_eq!(all[0].executable_path.as_deref(), Some(new_rom.to_string_lossy().as_ref()));
+        assert_eq!(all[0].play_count, 3);
+        assert_eq!(all[0].play_time_ms, 42_000);
+        assert!(all[0].favorite);
+        assert_eq!(all[0].box_art_path.as_deref(), Some("https://cdn.example/cover.png"));
+
+        // A subsequent rescan with the new path matches by (provider, provider_game_id) cleanly.
+        let rescan = vec![make_emu_game(
+            "emu:switch:new222",
+            "switch:new222",
+            "Tricky Towers",
+            &new_rom.to_string_lossy(),
+        )];
+        assert!(db.upsert_games(&rescan).unwrap().is_empty());
+        assert_eq!(db.list_games().unwrap().len(), 1);
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn orphan_emulator_roms_merge_existing_duplicates_prune_removed_and_preserve_offline_roots() {
+        let tmp = std::env::temp_dir().join(format!("friendo_emu_prune_{}", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).unwrap();
+        let active_dir = tmp.join("ROMs_Switch");
+        std::fs::create_dir_all(&active_dir).unwrap();
+        let survivor_rom = active_dir.join("Mario Party.nsp");
+        std::fs::write(&survivor_rom, b"NSP").unwrap();
+
+        // 1. Pre-existing duplicate pair (old broken + new valid).
+        let mut old_dup = make_emu_game(
+            "emu:switch:olddup",
+            "switch:olddup",
+            "Mario Party",
+            &tmp.join("Old_Switch").join("Mario Party.nsp").to_string_lossy(),
+        );
+        old_dup.play_count = 2;
+        old_dup.play_time_ms = 12_000;
+        old_dup.favorite = true;
+        db.save_game_exact(&old_dup).unwrap();
+        db.record_session(&crate::models::SessionRecap {
+            session_id: "sess-old".into(),
+            game_id: old_dup.id.clone(),
+            game_title: "Mario Party".into(),
+            platform_label: "Nintendo Switch".into(),
+            box_art_path: None,
+            hero_path: None,
+            started_at: 100,
+            ended_at: 200,
+            duration_ms: 12_000,
+            total_play_time_ms: 12_000,
+            trophies_earned: vec![],
+            new_screenshots: vec![],
+            missed_alerts_count: 0,
+            resume_music_timestamp_sec: None,
+        }).unwrap();
+
+        let mut survivor = make_emu_game(
+            "emu:switch:newdup",
+            "switch:newdup",
+            "Mario Party",
+            &survivor_rom.to_string_lossy(),
+        );
+        survivor.play_count = 1;
+        survivor.play_time_ms = 5_000;
+        db.save_game_exact(&survivor).unwrap();
+
+        // 2. Removed ROM from a removed folder (mounted drive, not in offline user roots) -> must be pruned.
+        let removed_only = make_emu_game(
+            "emu:switch:gone",
+            "switch:gone",
+            "Removed Game",
+            &tmp.join("Old_Switch").join("Removed Game.nsp").to_string_lossy(),
+        );
+        db.save_game_exact(&removed_only).unwrap();
+
+        // 3. ROM inside a configured user root that is currently offline/missing -> must be kept.
+        let offline_root_dir = tmp.join("Offline_USB_ROMs");
+        let offline_rom = make_emu_game(
+            "emu:switch:offline",
+            "switch:offline",
+            "USB Game",
+            &offline_root_dir.join("USB Game.nsp").to_string_lossy(),
+        );
+        db.save_game_exact(&offline_rom).unwrap();
+
+        let user_roots = vec![
+            LibraryRoot {
+                id: "user:active".into(),
+                path: active_dir.to_string_lossy().into_owned(),
+                kind: "roms".into(),
+                label: "Active".into(),
+                forced_platform_id: Some("switch".into()),
+                recursive: true,
+            },
+            LibraryRoot {
+                id: "user:offline".into(),
+                path: offline_root_dir.to_string_lossy().into_owned(),
+                kind: "roms".into(),
+                label: "USB".into(),
+                forced_platform_id: Some("switch".into()),
+                recursive: true,
+            },
+        ];
+
+        let existing_emu = db.list_games().unwrap();
+        let protected = collect_protected_rom_roots(&user_roots, &[]);
+        let mut discovered = vec![make_emu_game(
+            "emu:switch:newdup",
+            "switch:newdup",
+            "Mario Party",
+            &survivor_rom.to_string_lossy(),
+        )];
+        let migrated = rebind_moved_emulator_roms(&existing_emu, &protected, &mut discovered);
+        assert!(migrated.is_empty());
+        let failed: HashMap<usize, anyhow::Error> = db.upsert_games(&discovered).unwrap().into_iter().collect();
+        let mut warnings = Vec::new();
+        prune_orphan_emulator_roms(&db, &protected, &existing_emu, &discovered, &failed, &migrated, &mut warnings);
+        assert!(warnings.is_empty());
+
+        let after = db.list_games().unwrap();
+        let ids: HashSet<&str> = after.iter().map(|g| g.id.as_str()).collect();
+        assert_eq!(after.len(), 2, "expected survivor + offline USB game only, got: {:?}", ids);
+        assert!(ids.contains("emu:switch:newdup"));
+        assert!(ids.contains("emu:switch:offline"));
+        assert!(!ids.contains("emu:switch:olddup"));
+        assert!(!ids.contains("emu:switch:gone"));
+
+        let merged = db.get_game("emu:switch:newdup").unwrap().unwrap();
+        assert_eq!(merged.play_count, 3);
+        assert_eq!(merged.play_time_ms, 17_000);
+        assert!(merged.favorite);
+        let sessions = db.recent_sessions(10).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].game_id, "emu:switch:newdup");
+
+        // 4. Offline ROM with the same title as a newly discovered ROM must NEVER be rebound or merged.
+        let new_same_title = active_dir.join("USB Game.nsp");
+        std::fs::write(&new_same_title, b"NSP").unwrap();
+        let existing_after = db.list_games().unwrap();
+        let mut discovered2 = vec![
+            make_emu_game("emu:switch:newdup", "switch:newdup", "Mario Party", &survivor_rom.to_string_lossy()),
+            make_emu_game("emu:switch:localusb", "switch:localusb", "USB Game", &new_same_title.to_string_lossy()),
+        ];
+        let migrated2 = rebind_moved_emulator_roms(&existing_after, &protected, &mut discovered2);
+        assert!(migrated2.is_empty(), "offline USB game must not be rebound");
+        let failed2: HashMap<usize, anyhow::Error> = db.upsert_games(&discovered2).unwrap().into_iter().collect();
+        prune_orphan_emulator_roms(&db, &protected, &existing_after, &discovered2, &failed2, &migrated2, &mut warnings);
+        assert!(db.get_game("emu:switch:offline").unwrap().is_some(), "offline USB game must not be merged/deleted");
+
+        // 5. Failed upsert must NEVER cause the existing DB row to be treated as an orphan and deleted.
+        let existing_before_fail = db.list_games().unwrap();
+        let mut simulated_fail: HashMap<usize, anyhow::Error> = HashMap::new();
+        simulated_fail.insert(0, anyhow!("disk busy"));
+        prune_orphan_emulator_roms(
+            &db,
+            &protected,
+            &existing_before_fail,
+            &discovered2,
+            &simulated_fail,
+            &HashSet::new(),
+            &mut warnings,
+        );
+        assert!(db.get_game("emu:switch:newdup").unwrap().is_some(), "failed upsert must keep existing record");
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

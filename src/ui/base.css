@@ -628,6 +628,9 @@ html[data-mode="light"] .glyph {
   pointer-events: auto;
   cursor: pointer;
 }
+.hint:last-child {
+  margin-right: 0;
+}
 html[data-input="pointer"] .hint:hover {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 10%, transparent);
@@ -937,14 +940,14 @@ html[data-theme="palco"] .hero .t-hero {
 .sheet {
   position: absolute;
   top: var(--pad-y);
-  bottom: var(--pad-y);
+  /* Stop above the hint bar so actions and "Voltar" never collide at the right edge. */
+  bottom: calc(var(--pad-y) + var(--hints-band) + 0.75rem);
   right: var(--pad-x);
   width: 38rem;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
-  /* The hint bar sits over the bottom of the sheet. */
-  padding: 2rem 1.5rem calc(var(--hints-band) + 1rem);
+  padding: 2rem 1.5rem 1.5rem;
   overflow-y: auto;
   scrollbar-width: none;
   animation: sheet-in var(--dur) var(--ease-out) both;
@@ -965,12 +968,22 @@ html[data-theme="palco"] .hero .t-hero {
   top: 50%;
   width: 46rem;
   max-width: calc(100vw - 2 * var(--pad-x));
+  max-height: calc(100vh - 2 * var(--pad-y) - var(--hints-band));
+  overflow-y: auto;
+  scrollbar-width: none;
   transform: translate(-50%, -50%);
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
   padding: 2.5rem;
   animation: dialog-in var(--dur) var(--ease-out) both;
+}
+.dialog-body {
+  margin: 0;
+  color: var(--text-dim);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 @keyframes dialog-in {
   from {

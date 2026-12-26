@@ -246,6 +246,105 @@ describe("gameActions: launchingGameId e proteção de pré-voo em playGame", ()
       vi.resetModules();
     }
   });
+
+  it("não exibe toast duplicado de IPC ou notificação launch-err quando o diálogo Falha ao abrir aparece", async () => {
+    vi.resetModules();
+    let ipcListener: ((report: { command: string; message: string; at: number }) => void) | null = null;
+    const preflightError = 'Arquivo da ROM não encontrado em "E:\\ROMS Switch\\Tricky Towers.nsz".';
+
+    const game = makeGame();
+    let ipcDelivered = false;
+    const launchSpy = vi.fn(async () => {
+      expect(ipcListener).not.toBeNull();
+      ipcListener!({ command: "launch_game", message: preflightError, at: Date.now() });
+      ipcDelivered = true;
+      throw new Error(preflightError);
+    });
+
+    vi.doMock("../../api/tauri", async () => {
+      const actual = await vi.importActual<typeof import("../../api/tauri")>("../../api/tauri");
+      return {
+        ...actual,
+        getSettings: vi.fn(async () => ({ ...actual.createDefaultShellSettings(), onboardingComplete: true })),
+        listGames: vi.fn(async () => [game]),
+        listCustomThemes: vi.fn(async () => []),
+        listNotifications: vi.fn(async () => []),
+        getActiveSession: vi.fn(async () => null),
+        subscribeEvent: vi.fn(async () => () => {}),
+        onIpcError: vi.fn((cb: (report: { command: string; message: string; at: number }) => void) => {
+          ipcListener = cb;
+          return () => {
+            ipcListener = null;
+          };
+        }),
+        launchGame: launchSpy,
+      };
+    });
+
+    vi.doMock("../../audio/soundEngine", async () => {
+      const actual = await vi.importActual<typeof import("../../audio/soundEngine")>("../../audio/soundEngine");
+      return {
+        ...actual,
+        soundEngine: {
+          ...actual.soundEngine,
+          fadeOutAndRememberPosition: vi.fn(() => undefined),
+          resumeExactPosition: vi.fn(),
+          playLaunch: vi.fn(),
+          playError: vi.fn(),
+          setSoundPack: vi.fn(),
+          setVolumes: vi.fn(),
+          startAmbientBgm: vi.fn(),
+          stopAmbientBgm: vi.fn(),
+          playOpen: vi.fn(),
+          playClose: vi.fn(),
+          playBack: vi.fn(),
+          playConfirm: vi.fn(),
+          playTick: vi.fn(),
+        },
+      };
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    try {
+      const store = await import("../../state/appStore");
+      const router = await import("../../nav/router");
+      const toastMod = await import("../../ui/toast");
+      const actions = await import("./gameActions");
+      const { Shell } = await import("../../shell/Shell");
+
+      router.initRouter("home");
+      store.bootDone.value = true;
+      store.games.value = [game];
+      store.notifications.value = [];
+      toastMod.toasts.peek().forEach((t) => toastMod.dismissToast(t.id));
+
+      await act(async () => {
+        render(<Shell />, host);
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+      });
+
+      expect(ipcListener).not.toBeNull();
+
+      await act(async () => {
+        await actions.playGame(game);
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+      expect(ipcDelivered).toBe(true);
+      expect(router.topScreen.value.id).toBe("confirm");
+      expect(toastMod.toasts.value.some((t) => t.title === "Algo deu errado")).toBe(false);
+      expect(toastMod.toasts.value.some((t) => t.id.startsWith("launch-err-"))).toBe(false);
+      expect(toastMod.toasts.value.some((t) => t.id === "launch-opening")).toBe(false);
+    } finally {
+      act(() => render(null, host));
+      host.remove();
+      vi.doUnmock("../../api/tauri");
+      vi.doUnmock("../../audio/soundEngine");
+      vi.resetModules();
+    }
+  }, 30_000);
 });
 
 describe("Shell: tratamento do evento session-launch-failed", () => {

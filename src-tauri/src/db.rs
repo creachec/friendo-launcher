@@ -275,6 +275,7 @@ impl Database {
             "INSERT INTO games (id, provider, provider_game_id, platform_id, title, sort_key, play_time_ms, last_played_at, favorite, hidden, payload_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
+               provider_game_id = excluded.provider_game_id,
                platform_id = excluded.platform_id,
                title = excluded.title,
                sort_key = excluded.sort_key,
@@ -418,6 +419,7 @@ impl Database {
             "INSERT INTO games (id, provider, provider_game_id, platform_id, title, sort_key, play_time_ms, last_played_at, favorite, hidden, payload_json)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
+               provider_game_id = excluded.provider_game_id,
                platform_id = excluded.platform_id,
                title = excluded.title,
                sort_key = excluded.sort_key,
@@ -558,6 +560,247 @@ impl Database {
             Some(s) => Ok(Some(serde_json::from_str(&s)?)),
             None => Ok(None),
         }
+    }
+
+    /// Removes a game entry from the library table (leaving historical play sessions intact).
+    pub fn delete_game(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = conn.execute("DELETE FROM games WHERE id = ?1", params![id])?;
+        Ok(removed > 0)
+    }
+
+    /// Atomically folds an orphaned duplicate game (`orphan_id`) into `survivor_id`,
+    /// preserving playtime, favorites, artwork, metadata, sessions, achievements and settings,
+    /// then deletes the orphaned duplicate row.
+    pub fn merge_and_delete_duplicate_game(&self, orphan_id: &str, survivor_id: &str) -> Result<bool> {
+        if orphan_id == survivor_id {
+            return Ok(false);
+        }
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tx = conn.unchecked_transaction()?;
+
+        let orphan_raw: Option<String> = tx
+            .query_row("SELECT payload_json FROM games WHERE id = ?1", params![orphan_id], |r| r.get(0))
+            .optional()?;
+        let survivor_raw: Option<String> = tx
+            .query_row("SELECT payload_json FROM games WHERE id = ?1", params![survivor_id], |r| r.get(0))
+            .optional()?;
+        let (Some(orphan_raw), Some(survivor_raw)) = (orphan_raw, survivor_raw) else {
+            return Ok(false);
+        };
+
+        let orphan: GameRecord = serde_json::from_str(&orphan_raw)?;
+        let mut merged: GameRecord = serde_json::from_str(&survivor_raw)?;
+
+        merged.play_count = merged.play_count.saturating_add(orphan.play_count);
+        merged.play_time_ms = merged.play_time_ms.saturating_add(orphan.play_time_ms);
+        merged.last_played_at = match (merged.last_played_at, orphan.last_played_at) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        merged.favorite = merged.favorite || orphan.favorite;
+        merged.hidden = merged.hidden && orphan.hidden;
+        merged.added_at = merged.added_at.min(orphan.added_at);
+        if merged.dedup_group_id.is_none() {
+            merged.dedup_group_id = orphan.dedup_group_id;
+        }
+        for linked in orphan.linked_game_ids {
+            if linked != orphan_id && linked != survivor_id && !merged.linked_game_ids.contains(&linked) {
+                merged.linked_game_ids.push(linked);
+            }
+        }
+        merged.linked_game_ids.retain(|id| id != orphan_id && id != survivor_id);
+
+        if merged.platform_synced_at.is_none() && orphan.platform_synced_at.is_some() {
+            merged.platform_provider = orphan.platform_provider;
+            merged.platform_play_time_ms = orphan.platform_play_time_ms;
+            merged.platform_last_played_at = orphan.platform_last_played_at;
+            merged.platform_achievements_earned = orphan.platform_achievements_earned;
+            merged.platform_achievements_total = orphan.platform_achievements_total;
+            merged.platform_synced_at = orphan.platform_synced_at;
+        }
+        if merged.box_art_path.is_none() {
+            merged.box_art_path = orphan.box_art_path;
+        }
+        if merged.hero_path.is_none() {
+            merged.hero_path = orphan.hero_path;
+        }
+        if merged.logo_path.is_none() {
+            merged.logo_path = orphan.logo_path;
+        }
+        if merged.icon_path.is_none() {
+            merged.icon_path = orphan.icon_path;
+        }
+        if merged.bubble_path.is_none() {
+            merged.bubble_path = orphan.bubble_path;
+        }
+        if merged.banner_path.is_none() {
+            merged.banner_path = orphan.banner_path;
+        }
+        if merged.soundbite_path.is_none() {
+            merged.soundbite_path = orphan.soundbite_path;
+        }
+        if merged.trailer_url.is_none() {
+            merged.trailer_url = orphan.trailer_url;
+        }
+        if merged.manual_pdf_path.is_none() {
+            merged.manual_pdf_path = orphan.manual_pdf_path;
+        }
+        if merged.description.is_none() {
+            merged.description = orphan.description;
+        }
+        if merged.developer.is_none() {
+            merged.developer = orphan.developer;
+        }
+        if merged.release_year.is_none() {
+            merged.release_year = orphan.release_year;
+        }
+        if merged.igdb_rating.is_none() {
+            merged.igdb_rating = orphan.igdb_rating;
+        }
+        if merged.genres.is_empty() && !orphan.genres.is_empty() {
+            merged.genres = orphan.genres;
+        }
+        if merged.screenshots.is_empty() && !orphan.screenshots.is_empty() {
+            merged.screenshots = orphan.screenshots;
+        }
+        if orphan.scrape_state == "scraped" && merged.scrape_state != "scraped" {
+            merged.scrape_state = orphan.scrape_state;
+        }
+        if merged.ra_game_id.is_none() {
+            merged.ra_game_id = orphan.ra_game_id;
+        }
+        if merged.rom_hash_ra.is_none() {
+            merged.rom_hash_ra = orphan.rom_hash_ra;
+        }
+        if (merged.art_align_x - 0.5).abs() < f32::EPSILON
+            && (merged.art_align_y - 0.5).abs() < f32::EPSILON
+            && (merged.art_zoom - 1.0).abs() < f32::EPSILON
+        {
+            merged.art_align_x = orphan.art_align_x;
+            merged.art_align_y = orphan.art_align_y;
+            merged.art_zoom = orphan.art_zoom;
+        }
+        merged.achievements_unlocked = merged.achievements_unlocked.max(orphan.achievements_unlocked);
+        merged.achievements_total = merged.achievements_total.max(orphan.achievements_total);
+        merged.mastered_hardcore = merged.mastered_hardcore || orphan.mastered_hardcore;
+        if merged.play_modes.is_empty() && !orphan.play_modes.is_empty() {
+            merged.play_modes = orphan.play_modes;
+        }
+        if merged.max_local_players.is_none() {
+            merged.max_local_players = orphan.max_local_players;
+        }
+        if merged.play_modes_checked_at.is_none() {
+            merged.play_modes_checked_at = orphan.play_modes_checked_at;
+        }
+
+        let payload = serde_json::to_string(&merged)?;
+        tx.execute(
+            "UPDATE games
+             SET platform_id = ?2, title = ?3, sort_key = ?4, play_time_ms = ?5,
+                 last_played_at = ?6, favorite = ?7, hidden = ?8, payload_json = ?9
+             WHERE id = ?1",
+            params![
+                merged.id,
+                merged.platform_id,
+                merged.title,
+                merged.sort_key,
+                merged.play_time_ms as i64,
+                merged.last_played_at,
+                merged.favorite as i32,
+                merged.hidden as i32,
+                payload,
+            ],
+        )?;
+        // Repoint play_sessions (column + serialized recap_json) from orphan to survivor.
+        let orphan_sessions: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, recap_json FROM play_sessions WHERE game_id = ?1")?;
+            let mapped = stmt.query_map(params![orphan_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.flatten().collect()
+        };
+        for (sid, raw_recap) in orphan_sessions {
+            let next_recap = serde_json::from_str::<SessionRecap>(&raw_recap)
+                .ok()
+                .map(|mut r| {
+                    r.game_id = survivor_id.to_string();
+                    serde_json::to_string(&r).unwrap_or(raw_recap.clone())
+                })
+                .unwrap_or(raw_recap);
+            tx.execute(
+                "UPDATE play_sessions SET game_id = ?1, recap_json = ?2 WHERE id = ?3",
+                params![survivor_id, next_recap, sid],
+            )?;
+        }
+
+        // Repoint achievements (column + serialized payload_json) without PK collision.
+        let orphan_achs: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, payload_json FROM achievements WHERE game_id = ?1")?;
+            let mapped = stmt.query_map(params![orphan_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            mapped.flatten().collect()
+        };
+        for (aid, raw_ach) in orphan_achs {
+            let next_ach = serde_json::from_str::<AchievementRecord>(&raw_ach)
+                .ok()
+                .map(|mut a| {
+                    a.game_id = survivor_id.to_string();
+                    serde_json::to_string(&a).unwrap_or(raw_ach.clone())
+                })
+                .unwrap_or(raw_ach);
+            tx.execute(
+                "UPDATE OR IGNORE achievements SET game_id = ?1, payload_json = ?2 WHERE id = ?3",
+                params![survivor_id, next_ach, aid],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM achievements WHERE game_id = ?1",
+            params![orphan_id],
+        )?;
+        tx.execute("DELETE FROM games WHERE id = ?1", params![orphan_id])?;
+
+        // Repoint user lists/ratings/launch options in shell_settings if they referenced the orphan id.
+        if let Some(settings_raw) = tx
+            .query_row("SELECT value_json FROM kv_store WHERE key = 'shell_settings'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+        {
+            if let Ok(mut settings) = serde_json::from_str::<ShellSettings>(&settings_raw) {
+                let mut changed = false;
+                let replace_in_vec = |vec: &mut Vec<String>, changed: &mut bool| {
+                    if let Some(pos) = vec.iter().position(|id| id == orphan_id) {
+                        *changed = true;
+                        if vec.iter().any(|id| id == survivor_id) {
+                            vec.remove(pos);
+                        } else {
+                            vec[pos] = survivor_id.to_string();
+                        }
+                    }
+                };
+                replace_in_vec(&mut settings.play_later, &mut changed);
+                replace_in_vec(&mut settings.completed_games, &mut changed);
+                if let Some(rating) = settings.game_ratings.remove(orphan_id) {
+                    changed = true;
+                    settings.game_ratings.entry(survivor_id.to_string()).or_insert(rating);
+                }
+                if let Some(opts) = settings.launch_options.remove(orphan_id) {
+                    changed = true;
+                    settings.launch_options.entry(survivor_id.to_string()).or_insert(opts);
+                }
+                if changed {
+                    if let Ok(updated_json) = serde_json::to_string(&settings) {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO kv_store (key, value_json) VALUES ('shell_settings', ?1)",
+                            params![updated_json],
+                        )?;
+                    }
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn record_session(&self, recap: &SessionRecap) -> Result<()> {

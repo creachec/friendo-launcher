@@ -203,6 +203,8 @@ export function Shell() {
     };
     document.addEventListener("click", click, true);
     const offIpc = api.onIpcError((report) => {
+      // Pre-flight launch failures already open the dedicated "Falha ao abrir" dialog in playGame.
+      if (report.command === "launch_game") return;
       pushToast({ id: `ipc-${report.command}`, kind: "error", title: "Algo deu errado", body: report.message });
     });
     return () => {
@@ -422,6 +424,8 @@ export function Shell() {
       for (const n of list) {
         if (seen.has(n.id)) continue;
         seen.add(n.id);
+        // Launch failures are already surfaced by playGame's modal; avoid a duplicate toast.
+        if (n.id.startsWith("launch-err-")) continue;
         pushToast({ id: n.id, kind: NOTIF_TOAST[n.kind] ?? "info", title: n.title, body: n.body });
       }
     });
