@@ -725,12 +725,18 @@ fn copy_file_preserving_mtime(src: &Path, dst: &Path) -> Result<()> {
 
 fn copy_dir_tree_preserving(src_dir: &Path, dst_dir: &Path) -> Result<()> {
     fs::create_dir_all(dst_dir)?;
-    for entry in WalkDir::new(src_dir).follow_links(false).into_iter().flatten() {
+    for next in WalkDir::new(src_dir).follow_links(false) {
+        let entry = next.with_context(|| {
+            format!("não deu para copiar pasta excluída {}", src_dir.display())
+        })?;
         if entry.depth() == 0 {
             continue;
         }
         if entry.file_type().is_symlink() {
-            continue;
+            bail!(
+                "a pasta excluída {} contém um link simbólico que não pode ser preservado com segurança na restauração",
+                src_dir.display()
+            );
         }
         let Ok(rel) = entry.path().strip_prefix(src_dir) else {
             continue;
@@ -755,9 +761,10 @@ fn preserve_excluded_paths(target: &Path, new: &Path, exclusions: &[String]) -> 
     let mut it = WalkDir::new(target).follow_links(false).sort_by_file_name().into_iter();
     while let Some(next) = it.next() {
         let entry = next.with_context(|| format!("não deu para preservar itens excluídos em {}", target.display()))?;
-        if entry.depth() == 0 || entry.file_type().is_symlink() {
+        if entry.depth() == 0 {
             continue;
         }
+        let is_symlink = entry.file_type().is_symlink();
         let is_dir = entry.file_type().is_dir();
         let rel_path = entry.path().strip_prefix(target)?;
         let Some(rel_str) = rel_path
@@ -768,6 +775,17 @@ fn preserve_excluded_paths(target: &Path, new: &Path, exclusions: &[String]) -> 
         else {
             continue;
         };
+        if is_symlink {
+            if matches_custom_exclusion(&rel_str, false, exclusions)
+                || matches_custom_exclusion(&rel_str, true, exclusions)
+            {
+                bail!(
+                    "item excluído {} é um link simbólico e não pode ser preservado com segurança na restauração",
+                    rel_str
+                );
+            }
+            continue;
+        }
         if matches_custom_exclusion(&rel_str, is_dir, exclusions) {
             let dst = new.join(rel_path);
             if is_dir {

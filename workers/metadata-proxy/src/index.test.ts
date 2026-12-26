@@ -53,6 +53,8 @@ test("cleanTitle removes ROM tags and preserves edition names", () => {
   assert.equal(cleanTitle("Final Fantasy VII (USA) (Disc 1).chd"), "Final Fantasy VII");
   assert.equal(cleanTitle("MONOPOLY v1.0"), "MONOPOLY");
   assert.equal(cleanTitle("Grand Theft Auto V"), "Grand Theft Auto V");
+  assert.equal(cleanTitle("Danganronpa V3"), "Danganronpa V3");
+  assert.equal(cleanTitle("Custom Robo V2"), "Custom Robo V2");
 });
 
 test("normalizeTitle preserves non-Latin Unicode characters and prevents cache collisions", () => {

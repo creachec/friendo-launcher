@@ -727,8 +727,17 @@ export function StreamScreen({ entry }: ScreenProps) {
             group="stream-bar"
             autoFocus
             icon={audioOff ? VolumeX : Volume2}
-            label={audioOff ? "Ativar som" : "Silenciar"}
-            onConfirm={() => toggleStreamMute()}
+            label={vc.deafened ? "Áudio ensurdecido" : audioOff ? "Ativar som" : "Silenciar"}
+            disabled={vc.deafened}
+            onConfirm={() => {
+              if (vc.deafened) return;
+              if (!streamMuted.peek() && volPct === 0) {
+                setStreamVolume(0.5);
+              } else {
+                toggleStreamMute();
+                if (volPct === 0 && !streamMuted.peek()) setStreamVolume(0.5);
+              }
+            }}
           />
           <Button
             id="st:vol-down"

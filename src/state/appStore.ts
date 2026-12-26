@@ -417,6 +417,16 @@ export async function runLibraryScan(opts?: { queueIfBusy?: boolean }): Promise<
     const res = await api.scanLibrary();
     const list = await api.listGames();
     games.value = list;
+    // Sync any game-ID migrations persisted in `shell_settings` during emulator reconciliation
+    // (playLater, completedGames, gameRatings, launchOptions) without clobbering concurrent edits.
+    if (!pendingSave) {
+      const before = settings.peek();
+      const fresh = await api.getSettings().catch(() => null);
+      if (fresh && !pendingSave) {
+        savedSettings = fresh;
+        settings.value = { ...fresh, ...diffFrom(before, settings.peek()) };
+      }
+    }
     if (!selectedGameId.value && list.length > 0) {
       selectedGameId.value = list[0].id;
     }

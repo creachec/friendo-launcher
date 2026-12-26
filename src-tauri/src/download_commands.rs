@@ -316,7 +316,15 @@ fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String
     if clean_title.is_empty() {
         return Err("escolha um nome para o jogo".into());
     }
-    Ok((resolved_exe, launch_args, clean_title))
+    let record_input = if ext == "lnk" {
+        // Keep the `.lnk` path as the manual-game identity so distinct shortcuts targeting the
+        // same executable with different arguments (e.g. different WADs/mods) keep distinct IDs,
+        // while `build_manual_game_record` still resolves the target `.exe` and arguments.
+        trimmed.to_string()
+    } else {
+        resolved_exe
+    };
+    Ok((record_input, launch_args, clean_title))
 }
 
 fn link_download_executable_inner(
@@ -326,9 +334,9 @@ fn link_download_executable_inner(
     path: &str,
     title: &str,
 ) -> Result<GameRecord, String> {
-    manager.folder(download_id).map_err(err_str)?;
-    let (exe_path, launch_args, clean_title) = validate_linked_executable(path, title)?;
-    let game = providers::add_manual_game(db, clean_title, exe_path, launch_args, None).map_err(err_str)?;
+    manager.require_completed(download_id).map_err(err_str)?;
+    let (record_path, launch_args, clean_title) = validate_linked_executable(path, title)?;
+    let game = providers::add_manual_game(db, clean_title, record_path, launch_args, None).map_err(err_str)?;
     manager.set_library_game(download_id, &game.id);
     Ok(game)
 }

@@ -85,7 +85,9 @@ async function linkInstalledExecutable(
 
   try {
     const [gamesRes, downloadsRes] = await Promise.allSettled([api.listGames(), api.listDownloads()]);
-    if (gamesRes.status === "fulfilled") {
+    // In Tauri, read-only IPC commands degrade to empty fallback arrays on transient failure
+    // instead of rejecting. Accept the refreshed list only when it includes the linked record.
+    if (gamesRes.status === "fulfilled" && gamesRes.value.some((g) => g.id === game.id)) {
       games.value = gamesRes.value;
     } else {
       const current = games.peek();
@@ -93,7 +95,10 @@ async function linkInstalledExecutable(
         ? current.map((g) => (g.id === game.id ? game : g))
         : [game, ...current];
     }
-    if (downloadsRes.status === "fulfilled") {
+    if (
+      downloadsRes.status === "fulfilled" &&
+      downloadsRes.value.items.some((d) => d.id === item.id && d.libraryGameId === game.id)
+    ) {
       downloads.value = {
         ...downloadsRes.value,
         freeBytes: downloadsRes.value.freeBytes ?? downloads.peek().freeBytes,

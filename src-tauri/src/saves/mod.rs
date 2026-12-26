@@ -176,7 +176,9 @@ fn has_non_cache_files_outside(root: &Path, excluded_subdirs: &[PathBuf]) -> boo
         }
         let is_dir = entry.file_type().is_dir();
         if is_dir {
-            if excluded_subdirs.iter().any(|sub| overlap(sub, entry.path()))
+            // Skip only the excluded subfolder itself and its descendants, never its ancestors
+            // (so sibling saves like `Saved/profile.sav` beside `Saved/SaveGames` are still found).
+            if excluded_subdirs.iter().any(|sub| inside(entry.path(), sub).is_some())
                 || backup::is_default_cache_dir(&entry.file_name().to_string_lossy())
             {
                 it.skip_current_dir();

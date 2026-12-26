@@ -811,7 +811,12 @@ function Sistema() {
     };
   };
 
-  const loadModoGamerPreview = async (): Promise<ModoGamerPreview | null> => {
+  type ModoGamerPreviewResult =
+    | { status: "ok"; preview: ModoGamerPreview }
+    | { status: "stale" }
+    | { status: "error" };
+
+  const loadModoGamerPreview = async (): Promise<ModoGamerPreviewResult> => {
     const reqId = ++previewSeqRef.current;
     if (aliveRef.current) {
       setMgPreviewLoading(true);
@@ -819,20 +824,22 @@ function Sistema() {
     }
     try {
       const raw = await api.previewModoGamer();
+      if (!aliveRef.current || reqId !== previewSeqRef.current) {
+        return { status: "stale" };
+      }
       const next = reconcilePreviewWithLocalSelections(raw);
-      if (aliveRef.current && reqId === previewSeqRef.current) {
-        setMgPreview(next);
-        setMgPreviewLoading(false);
-        setMgPreviewError(null);
-      }
-      return next;
+      setMgPreview(next);
+      setMgPreviewLoading(false);
+      setMgPreviewError(null);
+      return { status: "ok", preview: next };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err ?? "Não foi possível consultar os processos.");
-      if (aliveRef.current && reqId === previewSeqRef.current) {
-        setMgPreviewLoading(false);
-        setMgPreviewError(msg);
+      if (!aliveRef.current || reqId !== previewSeqRef.current) {
+        return { status: "stale" };
       }
-      return null;
+      const msg = err instanceof Error ? err.message : String(err ?? "Não foi possível consultar os processos.");
+      setMgPreviewLoading(false);
+      setMgPreviewError(msg);
+      return { status: "error" };
     }
   };
 
@@ -852,6 +859,8 @@ function Sistema() {
 
   const updateModoGamerFlag = (patch: Partial<Pick<ShellSettings, "modoGamerAutoBoost" | "modoGamerWslShutdown">>) => {
     set(patch);
+    // Invalidate any in-flight preview captured before the WSL/auto-boost toggle changed.
+    previewSeqRef.current += 1;
     const nextAuto = patch.modoGamerAutoBoost ?? settings.peek().modoGamerAutoBoost;
     const nextWsl = patch.modoGamerWslShutdown ?? settings.peek().modoGamerWslShutdown;
     const excluded = settings.peek().modoGamerExcludedProcesses ?? [];
@@ -898,16 +907,21 @@ function Sistema() {
 
   const confirmActivateModoGamer = async () => {
     setMgBusy(true);
-    let currentPreview: ModoGamerPreview | null = null;
+    let result: ModoGamerPreviewResult;
     try {
-      currentPreview = await loadModoGamerPreview();
+      result = await loadModoGamerPreview();
     } finally {
       if (aliveRef.current) setMgBusy(false);
     }
-    if (!currentPreview) {
+    if (result.status === "stale") {
+      // Superseded by a newer setting change or screen unmount — abort silently.
+      return;
+    }
+    if (result.status === "error") {
       fail("Modo Gamer falhou")("Não foi possível verificar os processos em execução agora.");
       return;
     }
+    const currentPreview = result.preview;
     const candidates = currentPreview.candidates;
     const selectedCandidates = candidates.filter((c) => c.selected && !c.protected);
     const runningSelected = selectedCandidates.filter((c) => c.running);

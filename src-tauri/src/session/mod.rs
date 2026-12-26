@@ -1263,17 +1263,29 @@ async fn monitor_session_loop(
         None
     };
 
-    if let Some(failure) = classify_session_exit(
-        &game.provider,
-        duration_ms,
-        captured_exit_code,
-        seen_running,
-        rom_path,
-        emulator_name.as_deref(),
-        &game.id,
-        &game.title,
-        emulator_id.as_deref(),
-    ) {
+    // A manual `.url` game launched via URI (e.g. `steam://rungameid/...`) has no trackable
+    // executable or PID; do not misclassify its lack of a spawned PID as a launch failure.
+    let untracked_manual_uri = game.provider == GameProviderId::Manual
+        && game.launch_uri.is_some()
+        && game.executable_path.is_none()
+        && captured_exit_code.is_none();
+
+    if let Some(failure) = (!untracked_manual_uri)
+        .then(|| {
+            classify_session_exit(
+                &game.provider,
+                duration_ms,
+                captured_exit_code,
+                seen_running,
+                rom_path,
+                emulator_name.as_deref(),
+                &game.id,
+                &game.title,
+                emulator_id.as_deref(),
+            )
+        })
+        .flatten()
+    {
         let maybe_state = {
             let mut guard = active_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.as_ref().is_some_and(|st| st.session.session_id == session_id) {

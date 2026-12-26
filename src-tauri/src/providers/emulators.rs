@@ -658,9 +658,19 @@ pub fn infer_platform_from_path(
     path: &Path,
     forced: Option<&str>,
 ) -> Option<(&'static str, &'static str)> {
+    infer_platform_from_path_checked(path, forced).ok().flatten()
+}
+
+/// Like [`infer_platform_from_path`], returning `Err` when sniffing a generic `.iso` fails due
+/// to a filesystem read/open error (e.g. file temporarily locked by another app) so scanners
+/// know the root was scanned incompletely and must not prune missing entries.
+fn infer_platform_from_path_checked(
+    path: &Path,
+    forced: Option<&str>,
+) -> std::io::Result<Option<(&'static str, &'static str)>> {
     if let Some(f) = forced {
         if let Some(mapped) = map_platform_token(f) {
-            return Some(mapped);
+            return Ok(Some(mapped));
         }
     }
 
@@ -672,79 +682,86 @@ pub fn infer_platform_from_path(
         };
         if let Some(name) = dir.file_name().and_then(|s| s.to_str()) {
             if let Some(mapped) = map_platform_token(name) {
-                return Some(mapped);
+                return Ok(Some(mapped));
             }
         }
         cur = dir.parent();
     }
 
     // Infer unambiguously from extension
-    let ext = path
+    let Some(ext) = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_lowercase())?;
+        .map(|s| s.to_lowercase())
+    else {
+        return Ok(None);
+    };
     match ext.as_str() {
-        "nsp" | "nsz" | "xci" => Some(("switch", "Nintendo Switch")),
-        "nes" | "unf" => Some(("nes", "NES")),
-        "sfc" | "smc" => Some(("snes", "Super Nintendo")),
-        "z64" | "n64" | "v64" => Some(("n64", "Nintendo 64")),
-        "gb" => Some(("gb", "Game Boy")),
-        "gbc" => Some(("gbc", "Game Boy Color")),
-        "gba" => Some(("gba", "Game Boy Advance")),
-        "nds" | "dsi" => Some(("nds", "Nintendo DS")),
-        "3ds" | "cci" | "cia" => Some(("3ds", "Nintendo 3DS")),
-        "rvz" | "gcz" | "gcm" => Some(("gc", "GameCube")),
-        "wbfs" | "wad" => Some(("wii", "Nintendo Wii")),
-        "wua" | "wux" | "wud" | "rpx" => Some(("wiiu", "Wii U")),
-        "cso" | "pbp" => Some(("psp", "PlayStation Portable")),
-        "md" | "gen" | "smd" => Some(("genesis", "Mega Drive / Genesis")),
-        "sms" => Some(("mastersystem", "Master System")),
-        "gg" => Some(("gamegear", "Game Gear")),
-        "gdi" | "cdi" => Some(("dreamcast", "Dreamcast")),
-        "pce" => Some(("pce", "PC Engine")),
-        "a26" => Some(("atari2600", "Atari 2600")),
-        "vpk" => Some(("vita", "PS Vita")),
-        "xiso" => Some(("xbox_orig", "Xbox")),
-        "xex" => Some(("xbox360", "Xbox 360")),
-        "iso" => sniff_iso_platform(path),
-        _ => None,
+        "nsp" | "nsz" | "xci" => Ok(Some(("switch", "Nintendo Switch"))),
+        "nes" | "unf" => Ok(Some(("nes", "NES"))),
+        "sfc" | "smc" => Ok(Some(("snes", "Super Nintendo"))),
+        "z64" | "n64" | "v64" => Ok(Some(("n64", "Nintendo 64"))),
+        "gb" => Ok(Some(("gb", "Game Boy"))),
+        "gbc" => Ok(Some(("gbc", "Game Boy Color"))),
+        "gba" => Ok(Some(("gba", "Game Boy Advance"))),
+        "nds" | "dsi" => Ok(Some(("nds", "Nintendo DS"))),
+        "3ds" | "cci" | "cia" => Ok(Some(("3ds", "Nintendo 3DS"))),
+        "rvz" | "gcz" | "gcm" => Ok(Some(("gc", "GameCube"))),
+        "wbfs" | "wad" => Ok(Some(("wii", "Nintendo Wii"))),
+        "wua" | "wux" | "wud" | "rpx" => Ok(Some(("wiiu", "Wii U"))),
+        "cso" | "pbp" => Ok(Some(("psp", "PlayStation Portable"))),
+        "md" | "gen" | "smd" => Ok(Some(("genesis", "Mega Drive / Genesis"))),
+        "sms" => Ok(Some(("mastersystem", "Master System"))),
+        "gg" => Ok(Some(("gamegear", "Game Gear"))),
+        "gdi" | "cdi" => Ok(Some(("dreamcast", "Dreamcast"))),
+        "pce" => Ok(Some(("pce", "PC Engine"))),
+        "a26" => Ok(Some(("atari2600", "Atari 2600"))),
+        "vpk" => Ok(Some(("vita", "PS Vita"))),
+        "xiso" => Ok(Some(("xbox_orig", "Xbox"))),
+        "xex" => Ok(Some(("xbox360", "Xbox 360"))),
+        "iso" => sniff_iso_platform_checked(path),
+        _ => Ok(None),
     }
 }
 
 /// Probes small disc magic bytes of an `.iso` file when placed in a generic folder without a system name.
-fn sniff_iso_platform(path: &Path) -> Option<(&'static str, &'static str)> {
+fn sniff_iso_platform_checked(path: &Path) -> std::io::Result<Option<(&'static str, &'static str)>> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut f = fs::File::open(path).ok()?;
+    let mut f = fs::File::open(path)?;
     let mut hdr = [0u8; 32];
-    if f.read_exact(&mut hdr).is_ok() {
-        // Wii magic at 0x18..0x1C
-        if hdr[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
-            return Some(("wii", "Nintendo Wii"));
+    match f.read_exact(&mut hdr) {
+        Ok(()) => {
+            // Wii magic at 0x18..0x1C
+            if hdr[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3] {
+                return Ok(Some(("wii", "Nintendo Wii")));
+            }
+            // GameCube magic at 0x1C..0x20
+            if hdr[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
+                return Ok(Some(("gc", "GameCube")));
+            }
         }
-        // GameCube magic at 0x1C..0x20
-        if hdr[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D] {
-            return Some(("gc", "GameCube"));
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
     }
     // ISO9660 Primary Volume Descriptor at sector 16 (offset 0x8000)
-    if f.seek(SeekFrom::Start(0x8000)).is_ok() {
-        let mut pvd = [0u8; 1024];
-        if f.read(&mut pvd).unwrap_or(0) >= 64 {
-            let text = String::from_utf8_lossy(&pvd);
-            if text.contains("PSP GAME") {
-                return Some(("psp", "PlayStation Portable"));
+    f.seek(SeekFrom::Start(0x8000))?;
+    let mut pvd = [0u8; 1024];
+    let n = f.read(&mut pvd)?;
+    if n >= 64 {
+        let text = String::from_utf8_lossy(&pvd[..n]);
+        if text.contains("PSP GAME") {
+            return Ok(Some(("psp", "PlayStation Portable")));
+        }
+        if text.contains("PLAYSTATION") {
+            // PS2 ISOs are DVD-sized (> 700 MB) or contain CD001 DVD markers; default to PS2 when > 720 MB
+            let size = f.metadata()?.len();
+            if size > 720 * 1024 * 1024 {
+                return Ok(Some(("ps2", "PlayStation 2")));
             }
-            if text.contains("PLAYSTATION") {
-                // PS2 ISOs are DVD-sized (> 700 MB) or contain CD001 DVD markers; default to PS2 when > 720 MB
-                let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-                if size > 720 * 1024 * 1024 {
-                    return Some(("ps2", "PlayStation 2"));
-                }
-                return Some(("ps1", "PlayStation"));
-            }
+            return Ok(Some(("ps1", "PlayStation")));
         }
     }
-    None
+    Ok(None)
 }
 
 fn map_platform_token(raw: &str) -> Option<(&'static str, &'static str)> {
@@ -1010,16 +1027,15 @@ pub fn scan_emulator_roms_detailed(
             raw_files.push(p.to_path_buf());
         }
 
-        if root_had_io_error {
-            incomplete_roots.push(root_path.clone());
-        }
-
-        let (root_games, root_warnings) = group_and_build_rom_records(
+        let (root_games, root_warnings, read_failed) = group_and_build_rom_records_checked(
             &raw_files,
             &m3u_referenced,
             root.forced_platform_id.as_deref(),
             emulators,
         );
+        if root_had_io_error || read_failed {
+            incomplete_roots.push(root_path.clone());
+        }
         games.extend(root_games);
         warnings.extend(root_warnings);
     }
@@ -1034,8 +1050,20 @@ pub fn group_and_build_rom_records(
     forced_platform: Option<&str>,
     emulators: &[EmulatorProfile],
 ) -> (Vec<GameRecord>, Vec<String>) {
+    let (games, warnings, _) =
+        group_and_build_rom_records_checked(files, m3u_referenced, forced_platform, emulators);
+    (games, warnings)
+}
+
+fn group_and_build_rom_records_checked(
+    files: &[PathBuf],
+    m3u_referenced: &HashSet<PathBuf>,
+    forced_platform: Option<&str>,
+    emulators: &[EmulatorProfile],
+) -> (Vec<GameRecord>, Vec<String>, bool) {
     let mut warnings = Vec::new();
     let mut games = Vec::new();
+    let mut had_read_error = false;
     type MultiDiscKey = (String, String, String);
     type MultiDiscGroup = (String, String, Vec<(u32, PathBuf)>);
     // Group key: (parent_dir_lower, platform_id, clean_base_lower) -> Vec<(disc_num, PathBuf)>
@@ -1051,9 +1079,19 @@ pub fn group_and_build_rom_records(
         if m3u_referenced.contains(&normalize_path_key(path)) {
             continue;
         }
-        let Some((platform_id, platform_label)) = infer_platform_from_path(path, forced_platform)
-        else {
-            continue;
+        let (platform_id, platform_label) = match infer_platform_from_path_checked(path, forced_platform) {
+            Ok(Some(pair)) => pair,
+            Ok(None) => continue,
+            Err(err) => {
+                if !had_read_error {
+                    had_read_error = true;
+                    warnings.push(format!(
+                        "Não foi possível ler a ROM \"{}\": {err}",
+                        path.display()
+                    ));
+                }
+                continue;
+            }
         };
         let ext = path
             .extension()
@@ -1180,7 +1218,7 @@ pub fn group_and_build_rom_records(
         );
     }
 
-    (games, warnings)
+    (games, warnings, had_read_error)
 }
 
 fn build_rom_game_record(

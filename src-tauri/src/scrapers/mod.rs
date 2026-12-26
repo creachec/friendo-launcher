@@ -1132,12 +1132,16 @@ pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -
     use futures_util::StreamExt;
 
     let settings = db.get_settings();
-    let mut games: Vec<GameRecord> = db
+    let mut games: Vec<(GameRecord, u64)> = db
         .list_games()?
         .into_iter()
         .filter(|g| g.play_modes_checked_at.is_none() && g.provider != GameProviderId::WindowsApp)
+        .map(|g| {
+            let rev = db.play_modes_revision(&g.id);
+            (g, rev)
+        })
         .collect();
-    games.sort_by(|a, b| {
+    games.sort_by(|(a, _), (b, _)| {
         b.favorite
             .cmp(&a.favorite)
             .then_with(|| b.last_played_at.cmp(&a.last_played_at))
@@ -1161,19 +1165,22 @@ pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -
     };
     let proxy = metadata_proxy::resolve_proxy_base_url(&settings);
 
-    let lookups = futures_util::stream::iter(games.into_iter().map(|game| {
-        let start_rev = db.play_modes_revision(&game.id);
+    let lookups = futures_util::stream::iter(games.into_iter().map(|(game, start_rev)| {
         let client = &client;
         let (igdb_id, igdb_token, proxy) = (&igdb_id, &igdb_token, &proxy);
         async move {
             // Stage 0: local Skraper gamelist.xml `<players>` for ROMs/emulators.
             let mut local_game = game.clone();
+            let before_local_tags = local_game.play_modes.len();
+            let before_local_max = local_game.max_local_players;
             if local_game.provider == GameProviderId::Emulator {
                 apply_skraper_gamelist(&mut local_game);
             }
             let mut merged_tags = local_game.play_modes.clone();
             let mut merged_max = local_game.max_local_players;
             let had_local = !merged_tags.is_empty() || merged_max.is_some();
+            let mut detected_this_run =
+                local_game.play_modes.len() > before_local_tags || local_game.max_local_players != before_local_max;
 
             let steam_appid = (game.provider == GameProviderId::Steam)
                 .then(|| game.provider_game_id.parse::<u32>().ok())
@@ -1204,6 +1211,9 @@ pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -
             };
 
             if let Some((tags, max_local)) = remote {
+                if !tags.is_empty() || max_local.is_some_and(|n| n > 1) {
+                    detected_this_run = true;
+                }
                 merged_tags.extend(tags);
                 if let Some(n) = max_local.filter(|n| *n > 1) {
                     merged_max = Some(merged_max.map_or(n, |cur| cur.max(n)));
@@ -1211,9 +1221,10 @@ pub async fn fill_play_modes(db: &Database, vault: &SecretVault, limit: usize) -
             }
 
             // Stage 2: keyless Steam Store fallback for multiplatform emulator / non-Steam games
-            // when IGDB/proxy had no modes (or an older proxy omitted the field).
+            // when IGDB/proxy had no modes (or an older proxy omitted the field), even if
+            // residual tags like `multiplayer` remain from an earlier manual edit reset.
             let mut stage2_ok = true;
-            if steam_appid.is_none() && merged_tags.is_empty() {
+            if steam_appid.is_none() && !detected_this_run {
                 match steam_search_play_modes(client, &game.title).await {
                     Some((tags, max_local)) => {
                         merged_tags.extend(tags);

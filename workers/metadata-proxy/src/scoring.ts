@@ -149,11 +149,12 @@ export function cleanTitle(raw: string): string {
     .replace(/[_]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  // Strip bare trailing ROM version tags like "v1.0" or "v1.2.3" while preserving Roman numerals ("GTA V").
+  // Strip dotted trailing ROM version tags like "v1.0" or "v1.2.3" while preserving
+  // Roman numerals ("GTA V") and numeric V-sequels ("Danganronpa V3", "Custom Robo V2").
   const words = base.split(" ");
   while (words.length > 1) {
     const last = words[words.length - 1];
-    if (/^v\d+(?:\.\d+)*[a-z]?$/i.test(last)) {
+    if (/^v\d+\.\d+(?:\.\d+)*[a-z]?$/i.test(last)) {
       words.pop();
       continue;
     }

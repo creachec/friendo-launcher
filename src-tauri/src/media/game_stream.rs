@@ -381,8 +381,11 @@ pub fn check_startup_timeout(state: &mut GameStreamState, elapsed_since_start: D
     if elapsed_since_start < timeout {
         return false;
     }
-    let awaiting_first_frame =
-        state.starting || matches!(state.status, GameStreamPhase::Connecting | GameStreamPhase::Live);
+    let awaiting_first_frame = state.starting
+        || matches!(
+            state.status,
+            GameStreamPhase::Connecting | GameStreamPhase::Live | GameStreamPhase::Reconnecting
+        );
     if awaiting_first_frame && !state.first_frame_sent {
         let has_ice_warning = state.packet_loss_warnings > 0
             || state.warnings.iter().any(|w| {
@@ -630,6 +633,8 @@ impl GameStreamManager {
                     }
                 }
                 // The program ended: validate generation inside the same lock before updating.
+                // Also emit the current terminal state if `refresh_exit()` already marked `Error`
+                // without publishing; `emit_change_ordered` deduplicates via `change_seq`.
                 let update = {
                     let mut sync = sync_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if sync.session_id != session_id {
@@ -645,6 +650,8 @@ impl GameStreamManager {
                     }
                     if before != sync.state {
                         sync.change_seq = sync.change_seq.saturating_add(1);
+                        Some((sync.change_seq, sync.state.clone()))
+                    } else if !is_active_stream(&sync.state) && sync.change_seq > 0 {
                         Some((sync.change_seq, sync.state.clone()))
                     } else {
                         None
@@ -742,7 +749,14 @@ impl GameStreamManager {
             });
         }
 
-        Ok(initial)
+        let current = self
+            .sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .state
+            .clone();
+        let _ = initial;
+        Ok(current)
     }
 
     /// Asks the program to leave the room cleanly, then kills it after 4 s.

@@ -371,8 +371,10 @@ fn prune_orphan_emulator_roms(
     // so a transient persistence failure never deletes an existing library record.
     let mut seen_db_ids: HashSet<String> = HashSet::new();
     let mut seen_pids: HashSet<&str> = HashSet::new();
-    // Only records that actually persisted successfully may act as merge targets.
+    // Only records that actually persisted successfully may act as merge targets; keys
+    // that experienced an upsert failure protect their orphans from being deleted without merge.
     let mut surviving_by_key: HashMap<(String, String), Vec<String>> = HashMap::new();
+    let mut failed_keys: HashSet<(String, String)> = HashSet::new();
     let mut merged_target_seen: HashSet<String> = HashSet::new();
 
     for (i, g) in discovered.iter().enumerate() {
@@ -386,7 +388,9 @@ fn prune_orphan_emulator_roms(
         seen_pids.insert(g.provider_game_id.as_str());
         seen_db_ids.insert(db_id.clone());
 
-        if !failed.contains_key(&i) && merged_target_seen.insert(db_id.clone()) {
+        if failed.contains_key(&i) {
+            failed_keys.insert(emulator_match_key(g));
+        } else if merged_target_seen.insert(db_id.clone()) {
             surviving_by_key
                 .entry(emulator_match_key(g))
                 .or_default()
@@ -394,6 +398,10 @@ fn prune_orphan_emulator_roms(
         }
     }
 
+    // Count unprotected orphans per key so ambiguous regional duplicates are never merged
+    // arbitrarily into a single surviving record.
+    let mut orphan_count_by_key: HashMap<(String, String), usize> = HashMap::new();
+    let mut unprotected_orphans: Vec<&GameRecord> = Vec::new();
     for old in existing_emu {
         if migrated_old_ids.contains(&old.id)
             || seen_db_ids.contains(&old.id)
@@ -401,21 +409,33 @@ fn prune_orphan_emulator_roms(
         {
             continue;
         }
-
-        // Offline drives, missing configured roots, and incompletely scanned roots are never
-        // merged or deleted — even if another copy of the same title exists elsewhere.
         if is_emulator_rom_protected(old, protected_rom_roots) {
             continue;
         }
-
         let key = emulator_match_key(old);
-        if let Some(targets) = surviving_by_key.get(&key) {
-            if targets.len() == 1 && targets[0] != old.id {
-                if let Err(e) = db.merge_and_delete_duplicate_game(&old.id, &targets[0]) {
-                    warnings.push(format!("Falha ao mesclar ROM duplicada {}: {e}", old.title));
+        *orphan_count_by_key.entry(key).or_insert(0) += 1;
+        unprotected_orphans.push(old);
+    }
+
+    for old in unprotected_orphans {
+        let key = emulator_match_key(old);
+        if failed_keys.contains(&key) {
+            continue;
+        }
+        let orphan_count = orphan_count_by_key.get(&key).copied().unwrap_or(0);
+        if orphan_count == 1 {
+            if let Some(targets) = surviving_by_key.get(&key) {
+                if targets.len() == 1 && targets[0] != old.id {
+                    if let Err(e) = db.merge_and_delete_duplicate_game(&old.id, &targets[0]) {
+                        warnings.push(format!("Falha ao mesclar ROM duplicada {}: {e}", old.title));
+                    }
+                    continue;
                 }
-                continue;
             }
+        } else if surviving_by_key.contains_key(&key) {
+            // Multiple orphans share the same normalized title with a surviving record:
+            // keep them separate instead of risking a destructive wrong merge.
+            continue;
         }
 
         if let Err(e) = db.delete_game(&old.id) {

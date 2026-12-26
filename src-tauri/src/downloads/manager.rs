@@ -695,6 +695,16 @@ impl Manager {
         self.finished_folder(id)
     }
 
+    /// Confirms that a download exists and reached `Completed`, even if the user later
+    /// deleted the original installer/download folder after installing the game elsewhere.
+    pub fn require_completed(&self, id: &str) -> Result<()> {
+        let item = self.item(id)?;
+        if item.status != Status::Completed {
+            bail!("este download ainda não terminou");
+        }
+        Ok(())
+    }
+
     pub fn files(&self, id: &str, suggest: impl FnOnce(&Path) -> Option<PathBuf>) -> Result<FoundFiles> {
         let folder = self.finished_folder(id)?;
         let unfinished = self.item(id)?.unfinished;

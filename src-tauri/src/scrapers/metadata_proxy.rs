@@ -178,14 +178,16 @@ pub fn clean_search_title(raw: &str) -> String {
         i += 1;
     }
     let mut words: Vec<&str> = out.split_whitespace().collect();
-    // Strip trailing bare version tokens like "MONOPOLY v1.0" or "Game v1.2.3",
-    // without touching Roman numerals ("GTA V", "Civilization V").
+    // Strip trailing dotted version tokens like "MONOPOLY v1.0" or "Game v1.2.3",
+    // while preserving sequels/subtitles ("Danganronpa V3", "Custom Robo V2", "GTA V").
     while let Some(last) = words.last() {
         let low = last.to_ascii_lowercase();
         if let Some(rest) = low.strip_prefix('v') {
             if !rest.is_empty()
                 && rest.len() <= 10
+                && rest.contains('.')
                 && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                && rest.bytes().last().is_some_and(|b| b.is_ascii_digit())
                 && rest.chars().all(|c| c.is_ascii_digit() || c == '.')
                 && words.len() > 1
             {
@@ -648,6 +650,8 @@ mod tests {
         assert_eq!(clean_search_title("Super Game v1.2.3"), "Super Game");
         assert_eq!(clean_search_title("Grand Theft Auto V"), "Grand Theft Auto V");
         assert_eq!(clean_search_title("Civilization V"), "Civilization V");
+        assert_eq!(clean_search_title("Danganronpa V3"), "Danganronpa V3");
+        assert_eq!(clean_search_title("Custom Robo V2"), "Custom Robo V2");
     }
 
 }
