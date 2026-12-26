@@ -157,6 +157,32 @@ fn name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
+fn find_child_dir_ci(parent: &Path, wanted: &str) -> Option<PathBuf> {
+    let direct = parent.join(wanted);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    folders_in(parent)
+        .into_iter()
+        .find(|p| name(p).eq_ignore_ascii_case(wanted))
+}
+
+/// Prioritizes known real-progress subfolders inside a candidate folder before falling back
+/// to the folder itself.
+fn expand_candidate(dir: PathBuf) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(save_games) = find_child_dir_ci(&dir, "Saved").and_then(|s| find_child_dir_ci(&s, "SaveGames")) {
+        out.push(save_games);
+    }
+    for sub in ["SaveGames", "Saves", "Save", "SaveData", "UserData", "Profiles", "remote"] {
+        if let Some(child) = find_child_dir_ci(&dir, sub).filter(|c| !out.iter().any(|existing| overlap(existing, c))) {
+            out.push(child);
+        }
+    }
+    out.push(dir);
+    out
+}
+
 /// Folders that look like the saves of the game, the surest first.
 pub fn suggest(places: &Places, game: &GameHints, app_data: &Path) -> Vec<Suggestion> {
     let mut found: Vec<PathBuf> = vec![];
@@ -175,7 +201,7 @@ pub fn suggest(places: &Places, game: &GameHints, app_data: &Path) -> Vec<Sugges
                 let mut lines = text.lines().map(str::trim);
                 if let (Some(company), Some(product)) = (lines.next(), lines.next()) {
                     if let Some(rest) = crate::downloads::files::safe_relative([company, product]) {
-                        found.push(places.local_low.join(rest));
+                        found.extend(expand_candidate(places.local_low.join(rest)));
                     }
                 }
             } else if entry.file_type().is_dir() && file == "binaries" {
@@ -184,7 +210,7 @@ pub fn suggest(places: &Places, game: &GameHints, app_data: &Path) -> Vec<Sugges
                     names.insert(plain(&name(project)));
                 }
             } else if entry.file_type().is_dir() && matches!(plain(&file).as_str(), "save" | "saves" | "saved" | "savegame" | "savegames" | "savedata" | "savedgames") {
-                found.push(entry.into_path());
+                found.extend(expand_candidate(entry.into_path()));
             }
         }
     }
@@ -194,13 +220,14 @@ pub fn suggest(places: &Places, game: &GameHints, app_data: &Path) -> Vec<Sugges
         for dir in folders_in(base) {
             let this = plain(&name(&dir));
             if names.contains(&this) {
-                let unreal = dir.join("Saved").join("SaveGames");
-                found.push(if unreal.is_dir() { unreal } else { dir });
+                found.extend(expand_candidate(dir));
             } else if this != "microsoft" && this != "packages" && this != "temp" {
                 // "<studio>\<game>".
                 let children = folders_in(&dir);
                 let known_studio = studio.as_ref() == Some(&this);
-                found.extend(children.into_iter().filter(|c| names.contains(&plain(&name(c))) && (known_studio || base != &places.documents)));
+                for child in children.into_iter().filter(|c| names.contains(&plain(&name(c))) && (known_studio || base != &places.documents)) {
+                    found.extend(expand_candidate(child));
+                }
             }
         }
     }
@@ -212,15 +239,15 @@ pub fn suggest(places: &Places, game: &GameHints, app_data: &Path) -> Vec<Sugges
         if out.iter().any(|s| overlap(Path::new(&s.path), &dir)) || places.check(&dir, game.install.as_deref(), app_data).is_err() {
             continue;
         }
-        if let Ok(stats) = backup::stats(std::slice::from_ref(&dir)) {
-            if stats.files > 0 {
-                out.push(Suggestion { path: dir.to_string_lossy().into_owned(), stats });
-            }
+        if let Some(stats) = backup::stats_with_exclusions(std::slice::from_ref(&dir), &[]).ok().filter(|s| s.files > 0) {
+            out.push(Suggestion { path: dir.to_string_lossy().into_owned(), stats });
         }
-        if out.len() == 6 {
+        if out.len() == 24 {
             break;
         }
     }
+    out.sort_by_key(|s| s.stats.likely_progress_files == 0);
+    out.truncate(6);
     out
 }
 
@@ -315,5 +342,41 @@ mod tests {
         }
         assert!(overlap(Path::new("/a/B"), Path::new("/a/b/c")));
         assert!(!overlap(Path::new("/a/b"), Path::new("/a/bc")));
+    }
+
+    #[test]
+    fn skips_pushfps_cache_only_folder_and_prefers_real_savegames() {
+        let root = std::env::temp_dir().join(format!("friendo-saves-cache-{}", uuid::Uuid::new_v4()));
+        let p = places(&root);
+
+        // PushFPS-style folder containing only QML cache must never be suggested.
+        write(p.local.join("PushFPS/PushFPS/cache/qmlcache-abc/foo.qmlc"), "bytecode");
+        let push_hints = GameHints { title: "PushFPS".into(), ..Default::default() };
+        assert!(suggest(&p, &push_hints, &root.join("app")).is_empty());
+
+        // Folder with real SaveGames + Logs must suggest only SaveGames with the real save,
+        // and rank it ahead of a generic folder containing only an image.
+        write(p.documents.join("Arena/capa.png"), "png");
+        write(p.local.join("Arena/SaveGames/slot1.sav"), "progresso");
+        write(p.local.join("Arena/Logs/game.log"), "log");
+        let arena_hints = GameHints { title: "Arena".into(), ..Default::default() };
+        let found = suggest(&p, &arena_hints, &root.join("app"));
+        assert!(!found.is_empty());
+        assert!(found[0].path.replace('\\', "/").ends_with("Local/Arena/SaveGames"), "{found:?}");
+        assert_eq!(found[0].stats.files, 1);
+        assert_eq!(found[0].stats.likely_progress_files, 1);
+        assert_eq!(found[0].stats.ignored_cache_files, 0);
+
+        // Folder without a dedicated SaveGames subdir still excludes Logs when suggesting.
+        write(p.local.join("Simples/slot1.sav"), "progresso");
+        write(p.local.join("Simples/Logs/game.log"), "log");
+        let simples_hints = GameHints { title: "Simples".into(), ..Default::default() };
+        let simples = suggest(&p, &simples_hints, &root.join("app"));
+        assert_eq!(simples.len(), 1);
+        assert_eq!(simples[0].stats.files, 1);
+        assert_eq!(simples[0].stats.ignored_cache_files, 1);
+        assert_eq!(simples[0].stats.likely_progress_files, 1);
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

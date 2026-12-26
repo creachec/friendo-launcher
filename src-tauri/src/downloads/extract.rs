@@ -401,4 +401,59 @@ mod tests {
 
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn simple_and_hatch_avoid_folder_collisions_and_preserve_existing_files() {
+        let entries = [
+            ("Game/bin/game.exe", b"MZ-GAME".to_vec()),
+            ("Game/data/level1.bin", (0..120_000u32).map(|n| (n % 239) as u8).collect()),
+        ];
+        let (dir, archive) = bench(&entries);
+        // Existing folder with user files must never be overwritten.
+        let existing = dir.join("Nave Livre");
+        std::fs::create_dir_all(&existing).unwrap();
+        std::fs::write(existing.join("keep.txt"), b"intacto").unwrap();
+
+        let simple_pct = Percent::default();
+        let out_simple = files::extract_zip(&archive, None, &|done, all| {
+            simple_pct.store(done.saturating_mul(100) / all.max(1), Relaxed);
+        })
+        .unwrap();
+        assert_eq!(out_simple, dir.join("Nave Livre (2)"));
+        assert_eq!(std::fs::read(out_simple.join("Game/data/level1.bin")).unwrap(), entries[1].1);
+        assert_eq!(std::fs::read(existing.join("keep.txt")).unwrap(), b"intacto");
+        assert!(archive.is_file(), "simple extraction keeps the archive");
+
+        let hatch_pct = Percent::default();
+        let out_hatch = hatch(&archive, None, None, &hatch_pct, &|_| {}).unwrap();
+        assert_eq!(out_hatch, dir.join("Nave Livre (3)"));
+        assert_eq!(std::fs::read(out_hatch.join("Game/bin/game.exe")).unwrap(), b"MZ-GAME");
+        assert_eq!(std::fs::read(out_hatch.join("Game/data/level1.bin")).unwrap(), entries[1].1);
+        assert_eq!(std::fs::read(existing.join("keep.txt")).unwrap(), b"intacto");
+        assert!(!archive.exists(), "HatchZip consumes the archive after completion");
+        assert_eq!(hatch_pct.load(Relaxed), 100);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hatch_corrupt_archive_and_missing_seven_zip_leave_disk_clean() {
+        let dir = std::env::temp_dir().join(format!("friendo-ex-err-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let corrupt = dir.join("Quebrado.zip");
+        let raw = b"PK\x03\x04corrupt-zip-payload";
+        std::fs::write(&corrupt, raw).unwrap();
+
+        let percent = Percent::default();
+        assert!(hatch(&corrupt, None, None, &percent, &|_| panic!("started must not fire on corrupt archive")).is_err());
+        assert_eq!(percent.load(Relaxed), 0);
+        assert!(!can_continue(&corrupt));
+        assert_eq!(std::fs::read(&corrupt).unwrap(), raw);
+
+        let missing_7z = dir.join("no-such-7z.exe");
+        assert!(seven_zip(&missing_7z, &corrupt, None, &percent).is_err());
+        assert_eq!(std::fs::read(&corrupt).unwrap(), raw);
+        assert_eq!(friendly(&anyhow!("Wrong password for entry")), "A senha não abre este arquivo.");
+        assert_eq!(friendly(&anyhow!("disk read error")), "disk read error");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

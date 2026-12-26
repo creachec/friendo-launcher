@@ -328,3 +328,118 @@ it("diferencia falha de consulta nas fontes de ausência de resultados no catál
   expect(opts).toHaveBeenCalledTimes(2);
   expect(button("dlo:s1:3")).not.toBeNull();
 });
+
+it("item concluído sem vínculo oferece Adicionar à biblioteca, Escolher executável instalado e Abrir pasta", async () => {
+  const openttd = {
+    id: "manual:openttd",
+    title: "OpenTTD",
+    provider: "manual",
+    platformLabel: "PC / Manual",
+    executablePath: "C:\\Program Files\\OpenTTD\\openttd.exe",
+    genres: [],
+    screenshots: [],
+    scrapeState: "local",
+    addedAt: 2,
+  } as unknown as GameRecord;
+  const completedItem = item({
+    id: "d-ottd",
+    title: "OpenTTD v15.3",
+    status: "completed",
+    folder: "D:\\Jogos\\OpenTTD v15.3",
+    libraryGameId: null,
+  });
+  downloads.value = snapshot([completedItem]);
+  const pick = vi.spyOn(api, "pickFile").mockResolvedValue("C:\\Program Files\\OpenTTD\\openttd.exe");
+  const link = vi.spyOn(api, "linkDownloadExecutable").mockResolvedValue(openttd);
+  vi.spyOn(api, "listGames").mockResolvedValue([game, openttd]);
+  vi.spyOn(api, "listDownloads").mockResolvedValue(snapshot([{ ...completedItem, libraryGameId: openttd.id }]));
+
+  await show("downloads");
+  await click("dl:i:d-ottd");
+  expect(button("menu:files")?.textContent).toContain("Adicionar à biblioteca");
+  expect(button("menu:link-exe")?.textContent).toContain("Escolher executável instalado (.exe)");
+  expect(button("menu:folder")?.textContent).toContain("Abrir pasta");
+  expect(button("menu:play")).toBeNull();
+
+  await click("menu:link-exe");
+  expect(pick).toHaveBeenCalledWith([{ name: "Executável", extensions: ["exe", "lnk"] }]);
+  await type("OpenTTD");
+
+  expect(link).toHaveBeenCalledExactlyOnceWith("d-ottd", "C:\\Program Files\\OpenTTD\\openttd.exe", "OpenTTD");
+  expect(games.value.some((g) => g.id === "manual:openttd")).toBe(true);
+  expect(downloads.value.items[0].libraryGameId).toBe("manual:openttd");
+  expect(toasts.value.some((t) => t.title === "Jogo vinculado à biblioteca")).toBe(true);
+  expect(button("menu:play")?.textContent).toContain("Jogar agora");
+  expect(button("menu:game")?.textContent).toContain("Abrir ficha do jogo");
+});
+
+it("item concluído já vinculado exibe Jogar agora e permite vincular executável instalado mesmo só com instalador", async () => {
+  const linked = item({
+    id: "d-linked",
+    title: "Nave Livre",
+    status: "completed",
+    folder: "D:\\Jogos\\Nave Livre",
+    libraryGameId: "g1",
+  });
+  downloads.value = snapshot([linked]);
+  vi.spyOn(api, "downloadFiles").mockResolvedValue({
+    suggested: null,
+    programs: [{ path: "setup.exe", size: 12 * 1024 ** 2, installer: true }],
+    archives: [],
+    unfinished: null,
+  });
+
+  await show("downloads");
+  await click("dl:i:d-linked");
+  expect(button("menu:play")?.textContent).toContain("Jogar agora");
+  expect(button("menu:game")?.textContent).toContain("Abrir ficha do jogo");
+  expect(button("menu:folder")?.textContent).toContain("Abrir pasta");
+  expect(button("menu:files")?.textContent).toContain("Arquivos do download");
+  expect(button("menu:link-exe")).toBeNull();
+
+  await click("menu:files");
+  expect(topScreen.value.id).toBe("download-files");
+  expect(button("dlf:play")?.textContent).toContain("Jogar agora");
+  expect(button("dlf:game")?.textContent).toContain("Abrir ficha do jogo");
+  expect(button("dlf:link-exe")?.textContent).toContain("Escolher executável já instalado no PC (.exe)");
+
+  // Also verify installer-only unlinked download links in-place and reveals Jogar agora.
+  const openttd = {
+    id: "manual:openttd2",
+    title: "OpenTTD",
+    provider: "manual",
+    platformLabel: "PC / Manual",
+    genres: [],
+    screenshots: [],
+    scrapeState: "local",
+    addedAt: 3,
+  } as unknown as GameRecord;
+  const unlinked = item({
+    id: "d-inst",
+    title: "OpenTTD v15.3",
+    status: "completed",
+    folder: "D:\\Jogos\\OpenTTD v15.3",
+    libraryGameId: null,
+  });
+  downloads.value = snapshot([unlinked]);
+  const run = vi.spyOn(api, "runDownloadInstaller").mockResolvedValue();
+  vi.spyOn(api, "pickFile").mockResolvedValue("C:\\Program Files\\OpenTTD\\openttd.exe");
+  const link = vi.spyOn(api, "linkDownloadExecutable").mockResolvedValue(openttd);
+  vi.spyOn(api, "listGames").mockResolvedValue([game, openttd]);
+  vi.spyOn(api, "listDownloads").mockResolvedValue(snapshot([{ ...unlinked, libraryGameId: openttd.id }]));
+
+  await show("download-files", { downloadId: "d-inst" });
+  expect(button("dlf:play")).toBeNull();
+  expect(button("dlf:link-exe")?.textContent).toContain("Escolher executável já instalado no PC (.exe)");
+  expect(root.textContent).toContain("Escolher executável já instalado no PC (.exe)");
+
+  await click("dlf:i:setup.exe");
+  await click("confirm:ok");
+  expect(run).toHaveBeenCalledExactlyOnceWith("d-inst", "setup.exe");
+  expect(toasts.value.some((t) => t.title === "Instalador iniciado")).toBe(true);
+
+  await click("dlf:link-exe");
+  await type("OpenTTD");
+  expect(link).toHaveBeenCalledExactlyOnceWith("d-inst", "C:\\Program Files\\OpenTTD\\openttd.exe", "OpenTTD");
+  expect(button("dlf:play")?.textContent).toContain("Jogar agora");
+});

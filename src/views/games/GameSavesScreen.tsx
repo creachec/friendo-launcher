@@ -1,20 +1,75 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Cloud, CloudUpload, FolderCheck, FolderPlus, HardDriveDownload, History, Link2 } from "lucide-preact";
+import { Cloud, CloudUpload, FolderCheck, FolderPlus, HardDriveDownload, History, Link2, Plus, Trash2, TriangleAlert } from "lucide-preact";
 import * as api from "../../api/tauri";
 import { pushScreen, topScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
 import { formatBytes } from "../../state/downloads";
-import type { CloudResult, CloudSave, SaveBackup, SaveBackupEvent, SavesState, SaveSuggestion } from "../../types";
-import { Button } from "../../ui/controls";
+import type { CloudResult, CloudSave, SaveBackup, SaveBackupEvent, SavePreview, SavesState, SaveStats, SaveSuggestion } from "../../types";
+import { Button, iconStroke } from "../../ui/controls";
 import { ActionRow, FormSection, ToggleRow } from "../../ui/form";
 import { useHints } from "../../ui/hints";
+import { askText } from "../../ui/keyboard";
 import { Page } from "../../ui/Page";
 import { pushToast } from "../../ui/toast";
 import { askConfirm } from "../system/ConfirmDialog";
 
 const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "data desconhecida");
 const REASON: Record<SaveBackup["reason"], string> = { manual: "Feito por você", auto: "Depois de jogar", beforeRestore: "Antes de restaurar" };
+const MAX_PREVIEW_SAMPLES = 6;
+
+const countWord = (n: number, singular: string, plural: string) => `${n} ${n === 1 ? singular : plural}`;
+
+function isCacheOnlyStats(stats: SaveStats | null): boolean {
+  if (!stats) return false;
+  return stats.files === 0 && (stats.ignoredCacheFiles ?? 0) + (stats.ignoredCustomFiles ?? 0) > 0;
+}
+
+function folderDesc(f: SavesState["folders"][number]): string {
+  if (f.error) return f.error;
+  const s = f.stats;
+  if (!s) return "Ainda sem nenhum save";
+  const ignoredCache = s.ignoredCacheFiles ?? 0;
+  const ignoredCustom = s.ignoredCustomFiles ?? 0;
+  const ignoredTotal = ignoredCache + ignoredCustom;
+  if (s.files === 0 && ignoredTotal > 0) {
+    const parts = [ignoredCache > 0 ? "Só contém cache — nenhum progresso encontrado" : "Só contém arquivos ignorados — nenhum progresso encontrado"];
+    if (ignoredCache > 0) parts.push(`${ignoredCache} de cache ignorados`);
+    if (ignoredCustom > 0) parts.push(`${ignoredCustom} por exclusão ignorados`);
+    return parts.join(" · ");
+  }
+  if (!s.files) return "Ainda sem nenhum save";
+  const parts = [countWord(s.files, "arquivo", "arquivos"), formatBytes(s.bytes), `último save em ${when(s.newest)}`];
+  if (ignoredCache > 0) parts.push(`${ignoredCache} de cache ignorados`);
+  if (ignoredCustom > 0) parts.push(`${ignoredCustom} por exclusão ignorados`);
+  if (s.likelyProgressFiles === 0) parts.push("nenhum arquivo típico de save identificado");
+  return parts.join(" · ");
+}
+
+function suggestionDesc(s: SaveSuggestion): string {
+  const parts = ["Parece ser deste jogo", countWord(s.stats.files, "arquivo", "arquivos"), `último em ${when(s.stats.newest)}`];
+  if ((s.stats.ignoredCacheFiles ?? 0) > 0) parts.push(`${s.stats.ignoredCacheFiles} de cache ignorados`);
+  return parts.join(" · ");
+}
+
+function formatPreviewBody(p: SavePreview): string {
+  const lines = [`Serão guardados ${countWord(p.files, "arquivo", "arquivos")} (${formatBytes(p.bytes)}).`];
+  const ignored: string[] = [];
+  if (p.ignoredCacheFiles > 0) ignored.push(`${p.ignoredCacheFiles} de cache`);
+  if (p.ignoredCustomFiles > 0) ignored.push(`${p.ignoredCustomFiles} por exclusão personalizada`);
+  if (ignored.length > 0) {
+    const sizeText = p.ignoredBytes > 0 ? ` (${formatBytes(p.ignoredBytes)})` : "";
+    lines.push(`Ignorados: ${ignored.join(" e ")}${sizeText}.`);
+  }
+  if (p.warning) lines.push(`Atenção: ${p.warning}`);
+  if (p.sampleFiles.length > 0) {
+    const shown = p.sampleFiles.slice(0, MAX_PREVIEW_SAMPLES);
+    const extra = Math.max(0, p.files - shown.length);
+    lines.push("", "Arquivos incluídos:", ...shown.map((file) => `• ${file}`));
+    if (extra > 0) lines.push(`… e mais ${countWord(extra, "arquivo", "arquivos")}`);
+  }
+  return lines.join("\n");
+}
 
 function tellCloud(title: string, cloud: CloudResult) {
   if (cloud.state === "failed") pushToast({ kind: "error", title: "O save não foi para o Google Drive", body: `${title} · ${cloud.error} O backup deste PC está guardado.` });
@@ -49,6 +104,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
   const [saves, setSaves] = useState<SavesState | null>(null);
   const [suggestions, setSuggestions] = useState<SaveSuggestion[] | null>(null);
   const [cloud, setCloud] = useState<CloudSave[] | "error" | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const busyRef = useRef(false);
   const active = topScreen.value.key === entry.key;
@@ -64,7 +120,7 @@ export function GameSavesScreen({ entry }: ScreenProps) {
     });
   };
   useEffect(() => {
-    if (active) void load().catch(() => {});
+    if (active && !busyRef.current) void load().catch(() => {});
   }, [active, id]);
   useEffect(() => {
     let alive = true;
@@ -93,9 +149,49 @@ export function GameSavesScreen({ entry }: ScreenProps) {
     }
   };
   const folders = saves?.folders.map((f) => f.path) ?? [];
-  const setFolders = (next: string[], auto = saves?.auto || !folders.length) => work("Conferindo a pasta…", () => api.setSaveFolders(id, next, auto));
+  const exclusions = saves?.exclusions ?? [];
+  const setFolders = (next: string[], auto = saves?.auto || !folders.length) =>
+    work("Conferindo a pasta…", async () => {
+      setNotice(null);
+      await api.setSaveFolders(id, next, auto);
+    });
 
-  const backup = () =>
+  const updateExclusions = (next: string[]) =>
+    work("Atualizando exclusões…", async () => {
+      setNotice(null);
+      await api.setSaveExclusions(id, next);
+    });
+
+  const addExclusion = async () => {
+    if (busyRef.current) return;
+    const raw = await askText({
+      title: "Adicionar exclusão",
+      placeholder: "*.bak, screenshots, pasta/temp",
+      maxLength: 240,
+      submitLabel: "Adicionar",
+    });
+    if (raw === null) return;
+    const additions = raw
+      .split(/[,\n;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (!additions.length) return;
+    const seen = new Set(exclusions.map((item) => item.toLowerCase()));
+    const merged = [...exclusions];
+    for (const item of additions) {
+      if (!seen.has(item.toLowerCase())) {
+        seen.add(item.toLowerCase());
+        merged.push(item);
+      }
+    }
+    if (merged.length === exclusions.length) {
+      pushToast({ kind: "info", title: "Exclusão já cadastrada" });
+      return;
+    }
+    await updateExclusions(merged);
+  };
+
+  const runBackup = () =>
     work("Guardando os saves…", async () => {
       const r = await api.backupSaves(id);
       if (r.cloud.state === "sent") loadCloud();
@@ -104,6 +200,49 @@ export function GameSavesScreen({ entry }: ScreenProps) {
       }
       tellCloud(game?.title ?? "", r.cloud);
     });
+
+  const backup = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy("Analisando arquivos…");
+    let preview: SavePreview | null = null;
+    try {
+      preview = await api.previewSaves(id);
+    } catch {
+      // The reason is already on screen.
+    } finally {
+      busyRef.current = false;
+      setBusy("");
+    }
+    if (!preview) return;
+    if (preview.files === 0) {
+      const ignoredParts: string[] = [];
+      if (preview.ignoredCacheFiles > 0) {
+        ignoredParts.push(`${countWord(preview.ignoredCacheFiles, "arquivo", "arquivos")} de cache ignorados`);
+      }
+      if (preview.ignoredCustomFiles > 0) {
+        ignoredParts.push(`${countWord(preview.ignoredCustomFiles, "arquivo", "arquivos")} por exclusão personalizada ignorados`);
+      }
+      const countsLine = ignoredParts.length
+        ? `${ignoredParts.join(" · ")} · 0 arquivos de progresso.`
+        : "0 arquivos de progresso encontrados.";
+      const message = `${preview.warning ?? "Nenhum arquivo de progresso foi encontrado nas pastas escolhidas."} ${countsLine}`;
+      setNotice(message);
+      pushToast({
+        kind: "error",
+        title: preview.onlyCache ? "Pasta só contém cache" : "Nenhum save encontrado",
+        body: message,
+      });
+      return;
+    }
+    setNotice(null);
+    askConfirm({
+      title: "Confirmar backup dos saves?",
+      body: formatPreviewBody(preview),
+      confirmLabel: "Confirmar backup",
+      onConfirm: () => void runBackup(),
+    });
+  };
 
   const restore = (backupId: string, fromCloud: boolean, overwriteNewer = false): Promise<void> =>
     work(fromCloud ? "Baixando e restaurando…" : "Restaurando…", async () => {
@@ -157,32 +296,84 @@ export function GameSavesScreen({ entry }: ScreenProps) {
       <div class="hero-actions">
         <Button id="gs:now" icon={HardDriveDownload} variant="primary" autoFocus label="Guardar agora" disabled={!folders.length || busy !== ""} onConfirm={() => void backup()} />
       </div>
+      {notice && (
+        <div
+          role="alert"
+          class="form-row danger"
+          style={{ cursor: "default", borderColor: "var(--danger, var(--fv2-danger, #ff5a63))", marginBottom: "1.25rem" }}
+        >
+          <TriangleAlert strokeWidth={iconStroke()} />
+          <span class="form-text">
+            <span class="form-label">Backup não criado</span>
+            <span class="form-desc">{notice}</span>
+          </span>
+        </div>
+      )}
       <FormSection title="Pasta dos saves" desc={game.provider === "emulator" ? "Os saves são do emulador. Escolha a pasta em que ele guarda os deste jogo." : "Só entram no backup as pastas que você escolher."}>
-        {saves?.folders.map((f) => (
-          <ActionRow
-            key={f.path}
-            id={`gs:f:${f.path}`}
-            icon={FolderCheck}
-            label={f.path}
-            desc={f.error ?? (f.stats?.files ? `${f.stats.files} arquivos · ${formatBytes(f.stats.bytes)} · último save em ${when(f.stats.newest)}` : "Ainda sem nenhum save")}
-            hint="Tirar"
-            disabled={busy !== ""}
-            onConfirm={() =>
-              askConfirm({
-                title: "Tirar esta pasta do backup?",
-                body: `${f.path}\nNada é apagado. Os backups já feitos continuam.`,
-                confirmLabel: "Tirar",
-                onConfirm: () => void setFolders(folders.filter((p) => p !== f.path), saves.auto),
-              })
-            }
-          />
-        ))}
+        {saves?.folders.map((f) => {
+          const cacheOnly = isCacheOnlyStats(f.stats);
+          return (
+            <ActionRow
+              key={f.path}
+              id={`gs:f:${f.path}`}
+              icon={cacheOnly ? TriangleAlert : FolderCheck}
+              label={f.path}
+              desc={folderDesc(f)}
+              hint="Tirar"
+              danger={cacheOnly}
+              disabled={busy !== ""}
+              onConfirm={() =>
+                askConfirm({
+                  title: "Tirar esta pasta do backup?",
+                  body: `${f.path}\nNada é apagado. Os backups já feitos continuam.`,
+                  confirmLabel: "Tirar",
+                  onConfirm: () => void setFolders(folders.filter((p) => p !== f.path), saves.auto),
+                })
+              }
+            />
+          );
+        })}
         {fresh.map((s) => (
-          <ActionRow key={s.path} id={`gs:s:${s.path}`} icon={FolderPlus} label={s.path} desc={`Parece ser deste jogo · ${s.stats.files} arquivos · último em ${when(s.stats.newest)}`} hint="Usar" disabled={busy !== ""} onConfirm={() => void setFolders([...folders, s.path])} />
+          <ActionRow key={s.path} id={`gs:s:${s.path}`} icon={FolderPlus} label={s.path} desc={suggestionDesc(s)} hint="Usar" disabled={busy !== ""} onConfirm={() => void setFolders([...folders, s.path])} />
         ))}
         {suggestions === null && <p class="t-body" role="status">Procurando onde este jogo guarda os saves…</p>}
         <ActionRow id="gs:pick" icon={FolderPlus} label="Escolher outra pasta" hint="Escolher" disabled={busy !== ""} onConfirm={() => void api.pickFolder().then((path) => { if (path) void setFolders([...folders, path]); })} />
         <ToggleRow id="gs:auto" label="Guardar sozinho quando o jogo fechar" desc="Só faz um backup novo se algum save mudou." value={saves?.auto ?? false} disabled={!folders.length || busy !== ""} onChange={(on) => void setFolders(folders, on)} />
+      </FormSection>
+      <FormSection
+        title="Exclusões personalizadas"
+        desc="Pastas e arquivos de cache, logs e temporários já são ignorados automaticamente. Adicione aqui outros padrões para ignorar neste jogo."
+      >
+        {saves && !exclusions.length && <p class="t-body">Nenhuma exclusão personalizada.</p>}
+        {exclusions.map((pattern) => (
+          <ActionRow
+            key={pattern}
+            id={`gs:ex:${pattern}`}
+            icon={Trash2}
+            label={pattern}
+            desc="Ignorado automaticamente nos backups deste jogo"
+            hint="Remover"
+            danger
+            disabled={busy !== ""}
+            onConfirm={() =>
+              askConfirm({
+                title: "Remover esta exclusão?",
+                body: `${pattern}\nArquivos que combinarem com este padrão voltarão a entrar no backup.`,
+                confirmLabel: "Remover",
+                onConfirm: () => void updateExclusions(exclusions.filter((item) => item !== pattern)),
+              })
+            }
+          />
+        ))}
+        <ActionRow
+          id="gs:ex:add"
+          icon={Plus}
+          label="Adicionar exclusão"
+          desc="Ex.: *.bak, screenshots, pasta/temp"
+          hint="Adicionar"
+          disabled={busy !== ""}
+          onConfirm={() => void addExclusion()}
+        />
       </FormSection>
       <FormSection title="Neste PC" desc="Ficam os 5 últimos, e mais 2 feitos antes de restaurar.">
         {saves && !saves.backups.length && <p class="t-body">Nenhum backup ainda.</p>}

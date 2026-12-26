@@ -260,6 +260,84 @@ pub async fn add_download_to_library(state: State<'_, AppState>, download_id: St
     Ok(game)
 }
 
+fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String, String), String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("escolha o executável (.exe ou .lnk) do jogo".into());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("caminho de executável inválido".into());
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Err("escolha o caminho completo de um executável neste PC".into());
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "exe" && ext != "lnk" {
+        return Err("escolha um executável (.exe) ou atalho (.lnk) do jogo".into());
+    }
+    if !path.is_file() {
+        return Err("o executável escolhido não foi encontrado neste PC".into());
+    }
+    if ext == "lnk" {
+        let Some((target, _)) = providers::win_util::parse_lnk_file(path) else {
+            return Err("atalho (.lnk) inválido ou sem destino executável".into());
+        };
+        let expanded = providers::win_util::expand_env_vars(target.trim());
+        let target_path = Path::new(&expanded);
+        let resolved_target = if target_path.is_absolute() {
+            target_path.to_path_buf()
+        } else if let Some(parent) = path.parent() {
+            parent.join(target_path)
+        } else {
+            target_path.to_path_buf()
+        };
+        let target_ext = resolved_target
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !resolved_target.is_absolute() || target_ext != "exe" || !resolved_target.is_file() {
+            return Err("o atalho (.lnk) precisa apontar para um executável (.exe) existente".into());
+        }
+    }
+    let clean_title: String = raw_title.trim().chars().take(200).collect();
+    if clean_title.is_empty() {
+        return Err("escolha um nome para o jogo".into());
+    }
+    Ok((trimmed.to_string(), clean_title))
+}
+
+fn link_download_executable_inner(
+    db: &crate::db::Database,
+    manager: &Manager,
+    download_id: &str,
+    path: &str,
+    title: &str,
+) -> Result<GameRecord, String> {
+    manager.folder(download_id).map_err(err_str)?;
+    let (exe_path, clean_title) = validate_linked_executable(path, title)?;
+    let game = providers::add_manual_game(db, clean_title, exe_path, None, None).map_err(err_str)?;
+    manager.set_library_game(download_id, &game.id);
+    Ok(game)
+}
+
+/// Links an executable already installed anywhere on this PC (for example after running an
+/// installer downloaded via the queue) to a completed download and adds it to the library.
+#[tauri::command]
+pub async fn link_download_executable(
+    state: State<'_, AppState>,
+    download_id: String,
+    path: String,
+    title: String,
+) -> Result<GameRecord, String> {
+    link_download_executable_inner(&state.db, &state.downloads.manager, &download_id, &path, &title)
+}
+
 /// Opens an installer the user picked and confirmed. Windows asks its own questions
 /// (SmartScreen, administrator) as for any downloaded program.
 #[tauri::command]
@@ -272,4 +350,123 @@ pub async fn run_download_installer(state: State<'_, AppState>, download_id: Str
 pub async fn open_download_folder(state: State<'_, AppState>, download_id: String) -> Result<(), String> {
     let folder = state.downloads.manager.folder(&download_id).map_err(err_str)?;
     system::open::open_target(&folder.to_string_lossy()).map_err(err_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::downloads::manager::{Item, Settings, Status};
+    use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn link_download_executable_validates_and_persists_library_link() {
+        let dir = std::env::temp_dir().join(format!("friendo-link-dl-{}", uuid::Uuid::new_v4()));
+        let dl_folder = dir.join("downloads").join("OpenTTD");
+        let install_folder = dir.join("ProgramFiles").join("OpenTTD");
+        std::fs::create_dir_all(&dl_folder).unwrap();
+        std::fs::create_dir_all(&install_folder).unwrap();
+
+        let exe = install_folder.join("openttd.exe");
+        let script = install_folder.join("launch.bat");
+        let bad_lnk = install_folder.join("broken.lnk");
+        std::fs::write(&exe, b"MZ").unwrap();
+        std::fs::write(&script, b"@echo off").unwrap();
+        std::fs::write(&bad_lnk, b"not a valid lnk").unwrap();
+
+        let db = Database::open(&dir.join("db")).unwrap();
+        let saved = Saved {
+            settings: Settings {
+                folder: dir.join("downloads"),
+                max_active: 1,
+                limit_kbps: 0,
+            },
+            items: vec![Item {
+                id: "dl-openttd".into(),
+                title: "OpenTTD v15.3".into(),
+                status: Status::Completed,
+                folder: Some(dl_folder),
+                complete: true,
+                ..Default::default()
+            }],
+        };
+        let persisted = Arc::new(Mutex::new(saved.clone()));
+        let p_save = persisted.clone();
+        let hooks = Hooks {
+            save: Box::new(move |s| *p_save.lock().unwrap() = s.clone()),
+            changed: Box::new(|_| {}),
+        };
+        let manager = Manager::new(
+            saved,
+            &dir,
+            Net::for_tests(),
+            hooks,
+            tokio::runtime::Handle::current(),
+        );
+
+        assert!(link_download_executable_inner(
+            &db,
+            &manager,
+            "missing-id",
+            exe.to_str().unwrap(),
+            "OpenTTD",
+        )
+        .is_err());
+        assert!(link_download_executable_inner(&db, &manager, "dl-openttd", "", "OpenTTD").is_err());
+        assert!(link_download_executable_inner(&db, &manager, "dl-openttd", "openttd.exe", "OpenTTD").is_err());
+        assert!(link_download_executable_inner(
+            &db,
+            &manager,
+            "dl-openttd",
+            install_folder.join("missing.exe").to_str().unwrap(),
+            "OpenTTD",
+        )
+        .is_err());
+        assert!(link_download_executable_inner(
+            &db,
+            &manager,
+            "dl-openttd",
+            script.to_str().unwrap(),
+            "OpenTTD",
+        )
+        .is_err());
+        assert!(link_download_executable_inner(
+            &db,
+            &manager,
+            "dl-openttd",
+            bad_lnk.to_str().unwrap(),
+            "OpenTTD",
+        )
+        .is_err());
+        assert!(link_download_executable_inner(
+            &db,
+            &manager,
+            "dl-openttd",
+            exe.to_str().unwrap(),
+            "   ",
+        )
+        .is_err());
+
+        let linked = link_download_executable_inner(
+            &db,
+            &manager,
+            "dl-openttd",
+            exe.to_str().unwrap(),
+            "OpenTTD",
+        )
+        .unwrap();
+        assert_eq!(linked.title, "OpenTTD");
+        assert_eq!(linked.executable_path.as_deref(), exe.to_str());
+        assert!(db.get_game(&linked.id).unwrap().is_some());
+
+        let snap = manager.snapshot();
+        assert_eq!(snap.items[0].library_game_id.as_deref(), Some(linked.id.as_str()));
+        assert_eq!(
+            persisted.lock().unwrap().items[0].library_game_id.as_deref(),
+            Some(linked.id.as_str())
+        );
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -44,19 +44,63 @@ export function StandbyScreen(_: ScreenProps) {
   useHints([{ action: "guide", label: "Menu no jogo" }]);
 
   if (!session) return null;
-  const elapsed = Math.max(session.elapsedMs, now - session.startedAt);
+  const elapsed = Math.max(0, session.elapsedMs, now - session.startedAt);
+  const stage = session.loadingStage ?? "running";
+  const isLaunching = stage === "launching";
+  const isLoading = stage === "loading";
+  const isStarting = isLaunching || isLoading;
+  const stageLabel = isLaunching ? "Abrindo o jogo…" : isLoading ? "Carregando…" : "Jogando agora";
+  const loadingNote = session.loadingNote || "Jogos grandes no HD podem levar alguns instantes para abrir.";
+  const slowLoading = isStarting && elapsed >= 12_000;
+
   return (
     <div class="standby">
       <div class="standby-card glass">
-        <Gamepad2 class="big" strokeWidth={iconStroke()} style={{ width: "4.5rem", height: "4.5rem", color: "var(--accent)" }} />
-        <span class="t-label">Jogando agora</span>
+        <Gamepad2
+          class="big"
+          aria-hidden="true"
+          strokeWidth={iconStroke()}
+          style={{ width: "4.5rem", height: "4.5rem", color: "var(--accent)" }}
+        />
+        <span class="t-label">{stageLabel}</span>
         <h1 class="t-hero">{session.gameTitle}</h1>
         <span class="t-title t-num">{formatSessionHms(elapsed)}</span>
-        {(stream.live || stream.starting) && (
-          <span class="t-caption">{stream.live ? "Transmitindo" : "Conectando"} em {stream.channelName}</span>
+        {isStarting && (
+          <>
+            <progress
+              class="standby-progress"
+              aria-label={isLaunching ? `Abrindo ${session.gameTitle}` : `Carregando ${session.gameTitle}`}
+              style={{ inlineSize: "min(24rem, 100%)", accentColor: "var(--accent)" }}
+            />
+            <p class="t-body" style={{ margin: 0, color: "var(--text-dim)", maxWidth: "42rem" }}>
+              {loadingNote}
+            </p>
+            {slowLoading && (
+              <span class="t-caption">
+                Ainda carregando… Jogos maiores ou em HD podem demorar um pouco mais para abrir.
+              </span>
+            )}
+          </>
+        )}
+        {(stream.live || stream.starting || stream.status === "reconnecting" || stream.status === "connecting") && (
+          <span class="t-caption">
+            {stream.status === "reconnecting"
+              ? "Reconectando transmissão"
+              : stream.live
+                ? stream.firstFrameSent
+                  ? "Ao vivo"
+                  : "Conectado · aguardando 1º quadro"
+                : "Conectando"}{" "}
+            em {stream.channelName}
+            {stream.fps ? ` · ${stream.fps} FPS` : ""}
+            {stream.bitrateKbps ? ` · ${(stream.bitrateKbps / 1000).toFixed(1)} Mbps` : ""}
+          </span>
+        )}
+        {stream.status === "error" && stream.error && (
+          <span class="t-caption" role="alert">Transmissão: {stream.error}</span>
         )}
         <div class="hero-actions">
-          {stream.live || stream.starting ? (
+          {stream.live || stream.starting || stream.status === "reconnecting" || stream.status === "connecting" ? (
             <Button id="sb:stream" label="Parar transmissão" icon={CircleStop} onConfirm={async () => setStream(await api.stopGameStream())} />
           ) : (
             vc.connected &&

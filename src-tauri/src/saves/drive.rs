@@ -744,4 +744,264 @@ mod tests {
         server.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn broker_config_handles_enabled_disabled_and_transient_server_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", srv.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_srv = calls.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = srv.accept().await else { return };
+                let idx = calls_srv.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 2048];
+                    while !raw.windows(4).any(|w| w == b"\r\n\r\n") && raw.len() < 16 * 1024 {
+                        match stream.read(&mut buf).await {
+                            Ok(n @ 1..) => raw.extend_from_slice(&buf[..n]),
+                            _ => break,
+                        }
+                    }
+                    let (status, body) = match idx {
+                        0 => ("200 OK", r#"{"enabled":true,"clientId":"broker-cid-1"}"#),
+                        1 => ("200 OK", r#"{"enabled":false,"clientId":"broker-cid-1"}"#),
+                        2 => ("500 Internal Server Error", r#"{"error":"temporary_outage"}"#),
+                        3 => ("200 OK", r#"{"enabled":true,"clientId":"broker-cid-recovered"}"#),
+                        _ => ("404 Not Found", r#"{}"#),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let drive = Drive::new(Endpoints::default()).unwrap();
+        assert_eq!(drive.broker_config(&base).await.unwrap().as_deref(), Some("broker-cid-1"));
+        assert_eq!(drive.broker_config(&base).await.unwrap(), None);
+        let err = drive.broker_config(&base).await.unwrap_err();
+        assert!(err.to_string().contains("500"), "{err}");
+        // Transient 5xx must not be cached: subsequent healthy response succeeds.
+        assert_eq!(drive.broker_config(&base).await.unwrap().as_deref(), Some("broker-cid-recovered"));
+        assert_eq!(drive.broker_config(&base).await.unwrap(), None);
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn broker_one_click_full_flow_connect_account_upload_list_download_and_refresh() {
+        #[derive(Default)]
+        struct BrokerState {
+            config_hits: usize,
+            exchange_hits: usize,
+            refresh_hits: usize,
+            active_token: String,
+            stored: Vec<u8>,
+            meta: Value,
+        }
+
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", srv.local_addr().unwrap());
+        let session_url = format!("{base}/up/session");
+        let st = Arc::new(Mutex::new(BrokerState::default()));
+        let st_srv = st.clone();
+
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = srv.accept().await else { return };
+                let (st_srv, session_url) = (st_srv.clone(), session_url.clone());
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut buf = vec![0u8; 65536];
+                    let head_end = loop {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+                    let header = |name: &str| {
+                        let needle = format!("{name}:");
+                        head.lines().find_map(|l| {
+                            let lower = l.to_ascii_lowercase();
+                            lower.strip_prefix(&needle).map(|_| l[needle.len()..].trim().to_string())
+                        })
+                    };
+                    let content_len: usize = header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    while raw.len() < head_end + content_len {
+                        let n = socket.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let body = raw[head_end..head_end + content_len].to_vec();
+                    let line = head.lines().next().unwrap_or("").to_string();
+                    let auth = header("authorization").unwrap_or_default();
+
+                    let (status, extra, out): (&str, String, Vec<u8>) = {
+                        let mut s = st_srv.lock().unwrap();
+                        if line.starts_with("GET /v1/oauth/google-drive/config") {
+                            s.config_hits += 1;
+                            ("200 OK", String::new(), br#"{"enabled":true,"clientId":"broker-1click-cid"}"#.to_vec())
+                        } else if line.starts_with("POST /v1/oauth/google-drive/exchange") {
+                            s.exchange_hits += 1;
+                            let v: Value = serde_json::from_slice(&body).unwrap();
+                            assert_eq!(v["code"], "pkce-code-ok");
+                            assert!(!v["codeVerifier"].as_str().unwrap_or("").is_empty());
+                            assert!(v["redirectUri"].as_str().unwrap_or("").starts_with("http://127.0.0.1:"));
+                            s.active_token = "tok-initial".into();
+                            (
+                                "200 OK",
+                                String::new(),
+                                format!(
+                                    r#"{{"access_token":"tok-initial","refresh_token":"broker-ref-1","expires_in":3600,"scope":"{SCOPE}"}}"#
+                                )
+                                .into_bytes(),
+                            )
+                        } else if line.starts_with("POST /v1/oauth/google-drive/refresh") {
+                            s.refresh_hits += 1;
+                            let v: Value = serde_json::from_slice(&body).unwrap();
+                            assert_eq!(v["refreshToken"], "broker-ref-1");
+                            s.active_token = "tok-refreshed".into();
+                            (
+                                "200 OK",
+                                String::new(),
+                                br#"{"access_token":"tok-refreshed","expires_in":3600}"#.to_vec(),
+                            )
+                        } else if line.starts_with("GET /api/about") {
+                            assert_eq!(auth, format!("Bearer {}", s.active_token));
+                            ("200 OK", String::new(), br#"{"user":{"emailAddress":"player@example.com"}}"#.to_vec())
+                        } else if line.starts_with("GET /api/files?") && line.contains("friendo") {
+                            assert_eq!(auth, format!("Bearer {}", s.active_token));
+                            ("200 OK", String::new(), br#"{"files":[]}"#.to_vec())
+                        } else if line.starts_with("POST /api/files") {
+                            assert_eq!(auth, format!("Bearer {}", s.active_token));
+                            ("200 OK", String::new(), br#"{"id":"folder-saves"}"#.to_vec())
+                        } else if line.starts_with("POST /up/files") {
+                            assert_eq!(auth, format!("Bearer {}", s.active_token));
+                            s.meta = serde_json::from_slice(&body).unwrap();
+                            ("200 OK", format!("location: {session_url}\r\n"), Vec::new())
+                        } else if line.starts_with("PUT /up/session") {
+                            s.stored.extend_from_slice(&body);
+                            ("200 OK", String::new(), br#"{"id":"cloud-save-1"}"#.to_vec())
+                        } else if line.starts_with("GET /api/files/cloud-save-1") {
+                            assert_eq!(auth, format!("Bearer {}", s.active_token));
+                            ("200 OK", String::new(), s.stored.clone())
+                        } else if line.starts_with("GET /api/files") {
+                            assert_eq!(auth, format!("Bearer {}", s.active_token));
+                            let list_json = json!({
+                                "files": [{
+                                    "id": "cloud-save-1",
+                                    "size": s.stored.len().to_string(),
+                                    "appProperties": s.meta["appProperties"],
+                                }]
+                            });
+                            ("200 OK", String::new(), serde_json::to_vec(&list_json).unwrap())
+                        } else {
+                            ("404 Not Found", String::new(), Vec::new())
+                        }
+                    };
+                    let header_bytes = format!(
+                        "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        out.len()
+                    );
+                    let _ = socket.write_all(header_bytes.as_bytes()).await;
+                    let _ = socket.write_all(&out).await;
+                });
+            }
+        });
+
+        let drive = Drive::new(Endpoints {
+            login: format!("{base}/login"),
+            token: format!("{base}/token"),
+            revoke: format!("{base}/revoke"),
+            api: format!("{base}/api"),
+            upload: format!("{base}/up"),
+        })
+        .unwrap();
+
+        let mut who = Credentials {
+            broker_url: Some(base.clone()),
+            ..Default::default()
+        };
+
+        // 1. 1-click connect via PKCE broker + loopback callback (zero real browser).
+        let refresh = drive
+            .connect(&who, |auth_url| {
+                let parsed = Url::parse(auth_url)?;
+                let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+                assert_eq!(params["client_id"], "broker-1click-cid");
+                assert_eq!(params["code_challenge_method"], "S256");
+                assert_eq!(params["scope"], SCOPE);
+                assert!(!auth_url.contains("client_secret"));
+                let redirect = params["redirect_uri"].clone();
+                let state = params["state"].clone();
+                tokio::spawn(async move {
+                    let _ = reqwest::get(format!("{redirect}/?state={state}&code=pkce-code-ok")).await;
+                });
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(refresh, "broker-ref-1");
+        who.refresh_token = refresh;
+
+        // 2. Account identity using the initial broker access token.
+        assert_eq!(drive.account(&who).await.unwrap(), "player@example.com");
+
+        // 3. Resumable upload -> list -> download with byte-for-byte integrity check.
+        let dir = std::env::temp_dir().join(format!("friendo-drive-1click-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_file = dir.join("save-up.zip");
+        let dst_file = dir.join("save-down.zip");
+        let payload: Vec<u8> = (0..131_072u32).map(|n| ((n * 17 + 3) % 251) as u8).collect();
+        std::fs::write(&src_file, &payload).unwrap();
+
+        let label = Label {
+            name: "OpenTTD-save.zip".into(),
+            game: "game-1click",
+            pc: "Sala",
+            pc_id: "pc-sala-1",
+            created_at: 1_700_000_000_000,
+            newest: Some(1_699_999_999_000),
+            hash: "sha256-abc",
+        };
+        drive.upload(&who, &src_file, &label).await.unwrap();
+
+        let list = drive.list(&who, "game-1click").await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "cloud-save-1");
+        assert_eq!(list[0].pc, "Sala");
+        assert_eq!(list[0].hash, "sha256-abc");
+        assert_eq!(list[0].size, payload.len() as u64);
+
+        drive.download(&who, "cloud-save-1", &dst_file).await.unwrap();
+        assert_eq!(std::fs::read(&dst_file).unwrap(), payload);
+
+        // 4. Refresh flow via /v1/oauth/google-drive/refresh after cache expiry.
+        drive.clear_cache();
+        assert_eq!(drive.account(&who).await.unwrap(), "player@example.com");
+
+        {
+            let s = st.lock().unwrap();
+            assert_eq!(s.config_hits, 1);
+            assert_eq!(s.exchange_hits, 1);
+            assert_eq!(s.refresh_hits, 1);
+            assert_eq!(s.active_token, "tok-refreshed");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+        server.abort();
+    }
+
 }

@@ -1968,6 +1968,12 @@ html[data-window="overlay"] #app {
   border-radius: 50%;
   background: #e5484d;
 }
+.guide-tab[data-live="connecting"]::before {
+  background: var(--accent);
+}
+.guide-tab[data-live="reconnecting"]::before {
+  background: #f5a524;
+}
 .guide-title {
   margin-top: 0.25rem;
   color: var(--accent);
@@ -2011,6 +2017,15 @@ html[data-window="overlay"] #app {
   color: var(--text-dim);
 }
 .guide-live {
+  color: #e5484d;
+}
+.guide-live[data-stream-phase="connecting"] {
+  color: var(--accent);
+}
+.guide-live[data-stream-phase="reconnecting"] {
+  color: #f5a524;
+}
+.guide-live[data-stream-phase="error"] {
   color: #e5484d;
 }
 .guide-room {

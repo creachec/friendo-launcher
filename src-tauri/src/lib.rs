@@ -417,7 +417,7 @@ async fn fill_missing_art(
             if gained {
                 filled += 1;
                 allow_game_assets(&app, std::slice::from_ref(&updated));
-                if filled % 3 == 0 {
+                if filled.is_multiple_of(3) {
                     let _ = app.emit("library-art-updated", filled);
                 }
             }
@@ -1940,6 +1940,7 @@ async fn save_instant_replay(
         .map_err(err_str)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn edit_photo_copy(
     state: State<'_, AppState>,
@@ -2229,7 +2230,11 @@ fn apply_runtime_settings(app: &AppHandle, settings: &ShellSettings) {
     state
         .sessions
         .modo_gamer
-        .configure(settings.modo_gamer_auto_boost, settings.modo_gamer_wsl_shutdown, None);
+        .configure_with_exclusions(
+            settings.modo_gamer_auto_boost,
+            settings.modo_gamer_wsl_shutdown,
+            settings.modo_gamer_excluded_processes.clone(),
+        );
     if let Ok(guard) = state.gamepad_service.lock() {
         if let Some(svc) = guard.as_ref() {
             svc.set_chord_map(input::guide_chord::ChordMap::from_settings(
@@ -2395,6 +2400,44 @@ fn import_theme_zip(state: State<'_, AppState>, zip_path: String) -> Result<Them
 #[tauri::command]
 fn get_modo_gamer_status(state: State<'_, AppState>) -> ModoGamerStatus {
     state.sessions.modo_gamer.status()
+}
+
+#[tauri::command]
+async fn preview_modo_gamer(state: State<'_, AppState>) -> Result<ModoGamerPreview, String> {
+    let mg = state.sessions.modo_gamer.clone();
+    tokio::task::spawn_blocking(move || mg.preview())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn configure_modo_gamer(
+    state: State<'_, AppState>,
+    enabled: bool,
+    wsl_shutdown_enabled: bool,
+    excluded_processes: Vec<String>,
+) -> ModoGamerStatus {
+    let mut settings = state.db.get_settings();
+    settings.modo_gamer_auto_boost = enabled;
+    settings.modo_gamer_wsl_shutdown = wsl_shutdown_enabled;
+    settings.modo_gamer_excluded_processes = excluded_processes.clone();
+    let _ = state.db.save_settings(&settings);
+    state.sessions.modo_gamer.configure_with_exclusions(
+        enabled,
+        wsl_shutdown_enabled,
+        excluded_processes,
+    )
+}
+
+#[tauri::command]
+async fn activate_modo_gamer_with_selection(
+    state: State<'_, AppState>,
+    selected_processes: Vec<String>,
+) -> Result<ModoGamerStatus, String> {
+    let mg = state.sessions.modo_gamer.clone();
+    tokio::task::spawn_blocking(move || mg.activate_selected(&selected_processes))
+        .await
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -2806,6 +2849,14 @@ pub fn run() {
                     Some(false) => {
                         system::hud_focus::release();
                         flag_on_end.store(false, Ordering::Relaxed);
+                        let st_app = memory_handle.state::<AppState>();
+                        let s = st_app.db.get_settings();
+                        st_app
+                            .friendo_voice
+                            .update_presence(&s.presence_mode, Some("No Friendo Launcher"), 0);
+                        if s.discord_rpc_enabled {
+                            st_app.discord_rpc.set_browsing(&s.profile_custom_status);
+                        }
                         if let Some(w) = memory_handle.get_webview_window("main") {
                             system::webview_permissions::save_memory(&w, false, || true);
                         }
@@ -2899,8 +2950,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             save_commands::saves_state,
+            save_commands::preview_saves,
             save_commands::save_suggestions,
             save_commands::set_save_folders,
+            save_commands::set_save_exclusions,
             save_commands::backup_saves,
             save_commands::cloud_saves,
             save_commands::restore_saves,
@@ -2928,6 +2981,7 @@ pub fn run() {
             download_commands::download_files,
             download_commands::extract_download,
             download_commands::add_download_to_library,
+            download_commands::link_download_executable,
             download_commands::run_download_installer,
             download_commands::open_download_folder,
             get_controller_battery,
@@ -3025,6 +3079,9 @@ pub fn run() {
             list_custom_themes,
             import_theme_zip,
             get_modo_gamer_status,
+            preview_modo_gamer,
+            configure_modo_gamer,
+            activate_modo_gamer_with_selection,
             toggle_modo_gamer_boost,
             check_game_bar_conflicts,
             set_game_bar_hijack_disabled,

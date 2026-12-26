@@ -128,6 +128,22 @@ export interface ActiveGameSession {
   screenshotsCount: number;
   missedAlertsCount: number;
   modoGamerActive: boolean;
+  loadingStage?: "launching" | "loading" | "running" | string;
+  loadingNote?: string | null;
+}
+
+export interface SessionLaunchFailure {
+  gameId: string;
+  gameTitle: string;
+  provider: GameProviderId;
+  emulatorId?: string | null;
+  emulatorName?: string | null;
+  exitCode?: number | null;
+  durationMs: number;
+  reason: string;
+  hint?: string | null;
+  isNsz: boolean;
+  missingRom: boolean;
 }
 
 export interface SessionRecap {
@@ -501,6 +517,23 @@ export interface HintChapter {
   pages: { heading: string; body: string; tip: string }[];
 }
 
+export interface ModoGamerCandidate {
+  name: string;
+  running: boolean;
+  instanceCount: number;
+  ramMb: number;
+  selected: boolean;
+  protected: boolean;
+}
+
+export interface ModoGamerPreview {
+  candidates: ModoGamerCandidate[];
+  runningSelectedCount: number;
+  estimatedRamMb: number;
+  protectedExamples: string[];
+  wslShutdownEnabled: boolean;
+}
+
 export interface ModoGamerStatus {
   enabled: boolean;
   active: boolean;
@@ -508,6 +541,7 @@ export interface ModoGamerStatus {
   freedRamMb: number;
   wslShutdownEnabled: boolean;
   targetProcesses: string[];
+  excludedProcesses?: string[];
 }
 
 export interface GameBarConflictStatus {
@@ -570,6 +604,7 @@ export interface ShellSettings {
   screenshotsFolder: string;
   modoGamerAutoBoost: boolean;
   modoGamerWslShutdown: boolean;
+  modoGamerExcludedProcesses?: string[];
   instantReplayEnabled: boolean;
   instantReplaySeconds: number;
   netplayPreferredTransport: "tailscale" | "wireguard_nt" | "emulator_native";
@@ -742,6 +777,23 @@ export interface SaveStats {
   files: number;
   bytes: number;
   newest: number | null;
+  ignoredCacheFiles?: number;
+  ignoredCustomFiles?: number;
+  ignoredBytes?: number;
+  likelyProgressFiles?: number;
+}
+
+export interface SavePreview {
+  files: number;
+  bytes: number;
+  newest: number | null;
+  sampleFiles: string[];
+  ignoredCacheFiles: number;
+  ignoredCustomFiles: number;
+  ignoredBytes: number;
+  likelyProgressFiles: number;
+  onlyCache: boolean;
+  warning: string | null;
 }
 
 export interface SaveBackup {
@@ -765,6 +817,7 @@ export interface CloudSave {
 export interface SavesState {
   folders: Array<{ path: string; stats: SaveStats | null; error: string | null }>;
   auto: boolean;
+  exclusions?: string[];
   backups: SaveBackup[];
   driveConnected: boolean;
 }

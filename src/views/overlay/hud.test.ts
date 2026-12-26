@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
+import type { GameStreamState } from "../../api/tauri";
 import type { DirectMessage, FriendEntry, GuildChannel, VoiceMember } from "../../types";
-import { dmConversations, guildPeople, HUD_TABS, nextHudTab, replayProviderBadge, replayTabNote, roomPeople, socialMessageToastBody } from "./OverlayApp";
+import {
+  dmConversations,
+  guildPeople,
+  HUD_TABS,
+  nextHudTab,
+  replayProviderBadge,
+  replayTabNote,
+  roomPeople,
+  socialMessageToastBody,
+  streamPhase,
+  streamStatusLabel,
+  streamTelemetrySummary,
+} from "./OverlayApp";
 
 describe("HUD guide tabs", () => {
   it("has the Xbox-guide tabs in order, with Mensagens after Friendo Voice", () => {
@@ -73,5 +86,91 @@ describe("HUD universal capture provider labels", () => {
     expect(replayTabNote({ ...base, provider: "gamebar", instantReplayOn: false })).toContain("Gravar o que aconteceu");
     expect(replayTabNote({ ...base, provider: "gamebar", instantReplayOn: true })).toContain("Win+Alt+G");
     expect(replayTabNote({ ...base, provider: "none", running: false })).toContain("AMD Adrenalin");
+  });
+});
+
+describe("HUD game stream status and telemetry", () => {
+  it("distinguishes idle, connecting, live awaiting first frame, confirmed live, reconnecting, and error", () => {
+    const idle: GameStreamState = { live: false, status: "idle", audio: false };
+    expect(streamPhase(idle)).toBe("idle");
+    expect(streamStatusLabel(idle)).toBe("Aguardando");
+    expect(streamTelemetrySummary(idle)).toBe("");
+
+    const connecting: GameStreamState = {
+      live: false,
+      status: "connecting",
+      starting: true,
+      audio: true,
+      sourceResolution: "2560x1440",
+      width: 1920,
+      height: 1080,
+      configuredFps: 60,
+      configuredBitrateKbps: 8000,
+      encoder: "h264_nvenc",
+      firstFrameSent: false,
+    };
+    expect(streamPhase(connecting)).toBe("connecting");
+    expect(streamStatusLabel(connecting)).toBe("Conectando…");
+    expect(streamTelemetrySummary(connecting)).toBe("1920×1080 · 60 FPS config. · 8 Mbps config. · NVENC · aguardando 1º quadro");
+
+    const liveAwaitingFirstFrame: GameStreamState = {
+      ...connecting,
+      live: true,
+      status: "live",
+      starting: false,
+      firstFrameSent: false,
+      connectionNote: "Conectado à sala · aguardando primeiro quadro…",
+    };
+    expect(streamPhase(liveAwaitingFirstFrame)).toBe("live");
+    expect(streamStatusLabel(liveAwaitingFirstFrame)).toBe("Conectando · aguardando 1º quadro");
+    expect(streamTelemetrySummary(liveAwaitingFirstFrame)).toContain("8 Mbps config.");
+    expect(streamTelemetrySummary(liveAwaitingFirstFrame)).toContain("aguardando 1º quadro");
+
+    const liveConfirmed: GameStreamState = {
+      ...liveAwaitingFirstFrame,
+      firstFrameSent: true,
+      firstFrameAt: 1766767252000,
+      fps: 60,
+      bitrateKbps: 7850,
+    };
+    expect(streamStatusLabel(liveConfirmed)).toBe("Ao vivo");
+    expect(streamTelemetrySummary(liveConfirmed)).toBe("1920×1080 · 60 FPS · 7.8 Mbps · NVENC · 1º quadro enviado");
+
+    const reconnecting: GameStreamState = {
+      ...liveConfirmed,
+      status: "reconnecting",
+      reconnectCount: 1,
+      packetLossWarnings: 2,
+      lastWarning: "Timeout/instabilidade UDP na conexão ICE",
+      connectionNote: "Instabilidade ICE/UDP detectada — tentando reconectar…",
+    };
+    expect(streamPhase(reconnecting)).toBe("reconnecting");
+    expect(streamStatusLabel(reconnecting)).toBe("Reconectando…");
+    expect(streamTelemetrySummary(reconnecting)).toBe("1920×1080 · 60 FPS · 7.8 Mbps · NVENC · 1º quadro enviado");
+
+    const errored: GameStreamState = {
+      live: false,
+      status: "error",
+      starting: false,
+      audio: true,
+      width: 1920,
+      height: 1080,
+      configuredFps: 60,
+      configuredBitrateKbps: 8000,
+      encoder: "h264_nvenc",
+      firstFrameSent: false,
+      error: "Tempo esgotado ao conectar na sala (timeout ICE/UDP). Confira firewall/rede e tente novamente.",
+    };
+    expect(streamPhase(errored)).toBe("error");
+    expect(streamStatusLabel(errored)).toBe("Erro na transmissão");
+    expect(streamTelemetrySummary(errored)).toBe("1920×1080 · 60 FPS config. · 8 Mbps config. · NVENC");
+  });
+
+  it("infers phase cleanly for legacy states without explicit status", () => {
+    expect(streamPhase({ live: false, starting: true, audio: false })).toBe("connecting");
+    expect(streamPhase({ live: true, audio: true })).toBe("live");
+    expect(streamPhase({ live: false, audio: false, error: "falhou" })).toBe("error");
+    expect(streamTelemetrySummary({ live: true, status: "live", audio: false, sourceResolution: "2560x1440", bitrateKbps: 850, firstFrameSent: true }))
+      .toBe("2560×1440 · 850 kbps · 1º quadro enviado");
   });
 });

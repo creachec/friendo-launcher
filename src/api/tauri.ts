@@ -26,6 +26,7 @@ import type {
   CloudSave,
   DriveStatus,
   RestoreResult,
+  SavePreview,
   SavesState,
   SaveSuggestion,
   EmulatorProfile,
@@ -45,6 +46,7 @@ import type {
   LocalSessionSummary,
   LyricsLine,
   MediaGalleryItem,
+  ModoGamerPreview,
   ModoGamerStatus,
   MusicTrack,
   NetplayRoom,
@@ -292,6 +294,7 @@ export function createDefaultShellSettings(): ShellSettings {
     screenshotsFolder: "",
     modoGamerAutoBoost: false,
     modoGamerWslShutdown: false,
+    modoGamerExcludedProcesses: [],
     instantReplayEnabled: false,
     instantReplaySeconds: 30,
     netplayPreferredTransport: "tailscale",
@@ -465,16 +468,22 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "download_files",
   "extract_download",
   "add_download_to_library",
+  "link_download_executable",
   "run_download_installer",
   "open_download_folder",
   "torrent_file_choice",
   "saves_state",
+  "preview_saves",
   "set_save_folders",
+  "set_save_exclusions",
   "backup_saves",
   "cloud_saves",
   "restore_saves",
   "connect_drive",
   "disconnect_drive",
+  "preview_modo_gamer",
+  "configure_modo_gamer",
+  "activate_modo_gamer_with_selection",
   "choose_torrent_files",
   "catalog_shelves",
   "catalog_search",
@@ -554,7 +563,8 @@ let memModoGamer: ModoGamerStatus = {
   suspendedProcesses: [],
   freedRamMb: 0,
   wslShutdownEnabled: false,
-  targetProcesses: ["OneDrive.exe", "SearchIndexer.exe", "Widgets.exe", "PhoneExperienceHost.exe"],
+  targetProcesses: ["OneDrive.exe", "Teams.exe", "ms-teams.exe", "PhoneExperienceHost.exe", "Wallpaper64.exe"],
+  excludedProcesses: [],
 };
 let memGameBar: GameBarConflictStatus = {
   gameBarGuideHijackEnabled: true,
@@ -1340,8 +1350,12 @@ export function getControllerBattery(): Promise<ControllerBattery[]> {
   return safeInvoke("get_controller_battery", undefined, () => []);
 }
 
+export type GameStreamPhase = "idle" | "connecting" | "live" | "reconnecting" | "error";
+
 export interface GameStreamState {
   live: boolean;
+  /** Lifecycle stage: idle, connecting, live, reconnecting, or error. */
+  status?: GameStreamPhase;
   channelId?: string | null;
   channelName?: string | null;
   audio: boolean;
@@ -1355,6 +1369,21 @@ export interface GameStreamState {
   starting?: boolean;
   /** Hardware encoder in use (h264_nvenc...). */
   encoder?: string | null;
+  /** True once at least one encoded video frame/stats tick has been confirmed. */
+  firstFrameSent?: boolean;
+  firstFrameAt?: number | null;
+  sourceResolution?: string | null;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
+  bitrateKbps?: number | null;
+  configuredBitrateKbps?: number | null;
+  configuredFps?: number | null;
+  warnings?: string[];
+  lastWarning?: string | null;
+  reconnectCount?: number;
+  packetLossWarnings?: number;
+  connectionNote?: string | null;
 }
 
 export function getGameStream(): Promise<GameStreamState> {
@@ -1651,13 +1680,69 @@ export function getModoGamerStatus(): Promise<ModoGamerStatus> {
   return safeInvoke("get_modo_gamer_status", undefined, () => ({ ...memModoGamer }));
 }
 
+export function previewModoGamer(): Promise<ModoGamerPreview> {
+  return safeInvoke("preview_modo_gamer", undefined, () => {
+    const excluded = new Set((memModoGamer.excludedProcesses ?? []).map((p) => p.toLowerCase()));
+    const candidates = memModoGamer.targetProcesses.map((name, i) => ({
+      name,
+      running: i < 2,
+      instanceCount: i < 2 ? 1 : 0,
+      ramMb: i < 2 ? 180 + i * 60 : 0,
+      selected: !excluded.has(name.toLowerCase()),
+      protected: false,
+    }));
+    const runningSelected = candidates.filter((c) => c.running && c.selected);
+    return {
+      candidates,
+      runningSelectedCount: runningSelected.length,
+      estimatedRamMb: runningSelected.reduce((sum, c) => sum + c.ramMb, 0),
+      protectedExamples: ["explorer.exe", "dwm.exe", "audiodg.exe", "friendo-launcher.exe", "Friendo Voice.exe"],
+      wslShutdownEnabled: memModoGamer.wslShutdownEnabled,
+    };
+  });
+}
+
+export function configureModoGamer(
+  enabled: boolean,
+  wslShutdownEnabled: boolean,
+  excludedProcesses: string[],
+): Promise<ModoGamerStatus> {
+  return safeInvoke(
+    "configure_modo_gamer",
+    { enabled, wslShutdownEnabled, excludedProcesses },
+    () => {
+      memModoGamer = {
+        ...memModoGamer,
+        enabled,
+        wslShutdownEnabled,
+        excludedProcesses: [...excludedProcesses],
+      };
+      return { ...memModoGamer };
+    },
+  );
+}
+
+export function activateModoGamerWithSelection(selectedProcesses: string[]): Promise<ModoGamerStatus> {
+  return safeInvoke("activate_modo_gamer_with_selection", { selectedProcesses }, () => {
+    memModoGamer = {
+      ...memModoGamer,
+      active: true,
+      suspendedProcesses: [...selectedProcesses],
+      freedRamMb: selectedProcesses.length * 180,
+    };
+    return { ...memModoGamer };
+  });
+}
+
 export function toggleModoGamerBoost(activate: boolean): Promise<ModoGamerStatus> {
   return safeInvoke("toggle_modo_gamer_boost", { activate }, () => {
+    const excluded = new Set((memModoGamer.excludedProcesses ?? []).map((p) => p.toLowerCase()));
+    const activeTargets = memModoGamer.targetProcesses.filter((p) => !excluded.has(p.toLowerCase()));
     memModoGamer = {
       ...memModoGamer,
       active: activate,
-      suspendedProcesses: activate ? ["OneDrive.exe", "Widgets.exe"] : [],
-      freedRamMb: activate ? 420 : 0,
+      suspendedProcesses: activate ? activeTargets.slice(0, 2) : [],
+      freedRamMb: activate ? activeTargets.slice(0, 2).length * 210 : 0,
     };
     return { ...memModoGamer };
   });
@@ -1872,7 +1957,22 @@ export function chooseTorrentFiles(downloadId: string, picked: number[]): Promis
 const driveOff = (): DriveStatus => ({ hasClient: false, hasPersonalClient: false, brokerAvailable: false, usingSharedBroker: false, connected: false, account: null });
 
 export function savesState(gameId: string): Promise<SavesState> {
-  return safeInvoke("saves_state", { gameId }, () => ({ folders: [], auto: false, backups: [], driveConnected: false }));
+  return safeInvoke("saves_state", { gameId }, () => ({ folders: [], auto: false, exclusions: [], backups: [], driveConnected: false }));
+}
+
+export function previewSaves(gameId: string): Promise<SavePreview> {
+  return safeInvoke("preview_saves", { gameId }, () => ({
+    files: 0,
+    bytes: 0,
+    newest: null,
+    sampleFiles: [],
+    ignoredCacheFiles: 0,
+    ignoredCustomFiles: 0,
+    ignoredBytes: 0,
+    likelyProgressFiles: 0,
+    onlyCache: false,
+    warning: null,
+  }));
 }
 
 export function saveSuggestions(gameId: string): Promise<SaveSuggestion[]> {
@@ -1881,6 +1981,10 @@ export function saveSuggestions(gameId: string): Promise<SaveSuggestion[]> {
 
 export function setSaveFolders(gameId: string, folders: string[], auto: boolean): Promise<void> {
   return safeInvoke("set_save_folders", { gameId, folders, auto }, () => undefined);
+}
+
+export function setSaveExclusions(gameId: string, exclusions: string[]): Promise<string[]> {
+  return safeInvoke("set_save_exclusions", { gameId, exclusions }, () => [...exclusions]);
 }
 
 export function backupSaves(gameId: string): Promise<{ changed: boolean; cloud: CloudResult }> {
@@ -1929,6 +2033,10 @@ export function catalogDownloadOptions(appId: number, title: string): Promise<Do
 
 export function addDownloadToLibrary(downloadId: string, path: string, title: string): Promise<GameRecord> {
   return safeInvoke("add_download_to_library", { downloadId, path, title }, onlyInApp);
+}
+
+export function linkDownloadExecutable(downloadId: string, path: string, title: string): Promise<GameRecord> {
+  return safeInvoke("link_download_executable", { downloadId, path, title }, onlyInApp);
 }
 
 export function runDownloadInstaller(downloadId: string, path: string): Promise<void> {

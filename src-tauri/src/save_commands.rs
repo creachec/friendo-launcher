@@ -23,12 +23,16 @@ const CLIENT_ID: &str = "google_drive_client_id";
 const CLIENT_SECRET: &str = "google_drive_client_secret";
 const REFRESH_TOKEN: &str = "google_drive_refresh_token";
 const MAX_FOLDERS: usize = 5;
+const MAX_EXCLUSIONS: usize = 32;
+const MAX_EXCLUSION_CHARS: usize = 120;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct GameSaves {
     folders: Vec<String>,
     auto: bool,
+    #[serde(default)]
+    exclusions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -75,6 +79,7 @@ pub struct FolderView {
 pub struct SavesView {
     folders: Vec<FolderView>,
     auto: bool,
+    exclusions: Vec<String>,
     backups: Vec<Backup>,
     drive_connected: bool,
 }
@@ -130,6 +135,32 @@ fn broker_origin(url: &str) -> String {
 
 fn err_str(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
+}
+
+fn sanitize_exclusions(exclusions: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in exclusions {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(MAX_EXCLUSION_CHARS)
+            .collect();
+        let cleaned = cleaned.trim().to_string();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if seen.insert(cleaned.to_lowercase()) {
+            out.push(cleaned);
+            if out.len() >= MAX_EXCLUSIONS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn game_key(game: &GameRecord) -> String {
@@ -204,10 +235,6 @@ impl Saves {
         Ok(self.config()?.games.remove(&game_key(game)).unwrap_or_default())
     }
 
-    fn folders_of(&self, game: &GameRecord) -> Result<Vec<PathBuf>> {
-        Ok(self.saves_of(game)?.folders.into_iter().map(PathBuf::from).collect())
-    }
-
     fn store_of(&self, game: &GameRecord) -> PathBuf {
         self.store.join(game_key(game))
     }
@@ -223,15 +250,63 @@ impl Saves {
         Ok(())
     }
 
+    fn preview_for(&self, game: &GameRecord) -> Result<backup::Preview> {
+        let saves = self.saves_of(game)?;
+        let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
+        if folders.is_empty() {
+            bail!("Escolha primeiro a pasta dos saves.");
+        }
+        self.check(game, &folders)?;
+        backup::preview_with_exclusions(&folders, &saves.exclusions)
+    }
+
+    fn set_folders_for(&self, game: &GameRecord, folders: Vec<String>, auto: bool) -> Result<()> {
+        if folders.len() > MAX_FOLDERS {
+            bail!("São no máximo {MAX_FOLDERS} pastas por jogo.");
+        }
+        let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+        self.check(game, &paths)?;
+        let exclusions = self.saves_of(game)?.exclusions;
+        backup::stats_with_exclusions(&paths, &exclusions)?;
+        self.change(|c| {
+            let key = game_key(game);
+            let existing_exclusions = c.games.get(&key).map(|g| g.exclusions.clone()).unwrap_or_default();
+            if folders.is_empty() && existing_exclusions.is_empty() {
+                c.games.remove(&key);
+            } else {
+                let effective_auto = !folders.is_empty() && auto;
+                c.games.insert(
+                    key,
+                    GameSaves { folders, auto: effective_auto, exclusions: existing_exclusions },
+                );
+            }
+        })
+    }
+
+    fn set_exclusions_for(&self, game: &GameRecord, exclusions: Vec<String>) -> Result<Vec<String>> {
+        let clean = sanitize_exclusions(exclusions);
+        let saved = clean.clone();
+        self.change(|c| {
+            let key = game_key(game);
+            let entry = c.games.entry(key.clone()).or_default();
+            entry.exclusions = clean;
+            if entry.folders.is_empty() && entry.exclusions.is_empty() {
+                c.games.remove(&key);
+            }
+        })?;
+        Ok(saved)
+    }
+
     /// Backs up what changed. `Ok(false)` when the last backup already has it.
     fn back_up(&self, game: &GameRecord, reason: Reason) -> Result<bool> {
         let _busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let _save_guard = self.sessions.begin_save_op(game, &self.db, "guardar")?;
-        let folders = self.folders_of(game)?;
-        self.back_up_folders(game, &folders, reason)
+        let saves = self.saves_of(game)?;
+        let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
+        self.back_up_folders(game, &folders, &saves.exclusions, reason)
     }
 
-    fn back_up_folders(&self, game: &GameRecord, folders: &[PathBuf], reason: Reason) -> Result<bool> {
+    fn back_up_folders(&self, game: &GameRecord, folders: &[PathBuf], exclusions: &[String], reason: Reason) -> Result<bool> {
         if folders.is_empty() {
             bail!("Escolha primeiro a pasta dos saves.");
         }
@@ -241,7 +316,7 @@ impl Saves {
         let store = self.store_of(game);
         let last = backup::list(&store).into_iter().find(|b| reason == Reason::BeforeRestore || b.reason != Reason::BeforeRestore);
         let header = Header { title: &game.title, pc: &pc_name(), reason };
-        Ok(backup::create(&store, &header, folders, portable, last.as_ref().map(|b| b.hash.as_str()))?.is_some())
+        Ok(backup::create_with_exclusions(&store, &header, folders, portable, last.as_ref().map(|b| b.hash.as_str()), exclusions)?.is_some())
     }
 
     /// Restores the backup in `file`, a copy that this function may use up.
@@ -250,7 +325,9 @@ impl Saves {
         let _save_guard = self.sessions.begin_save_op(game, &self.db, "restaurar")?;
         let chosen = backup::read(file)?;
         let (places, install) = (places()?, install_dir(game));
-        let folders = self.folders_of(game)?;
+        let saves = self.saves_of(game)?;
+        let exclusions = saves.exclusions;
+        let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
         if folders.is_empty() {
             let there: Option<Vec<PathBuf>> = chosen.folders.iter().map(|p| places.on_this_pc(p, install.as_deref())).collect();
             let there = there.filter(|f| !f.is_empty() && self.check(game, f).is_ok()).ok_or_else(|| anyhow!("Escolha primeiro a pasta dos saves deste jogo neste PC."))?;
@@ -263,16 +340,16 @@ impl Saves {
             chosen.folders.iter().map(|p| folders.iter().find(|f| places.portable(f, install.as_deref()).eq_ignore_ascii_case(p)).cloned()).collect()
         };
         let targets = targets.ok_or_else(|| anyhow!("As pastas escolhidas neste PC não são as do backup: {}.", chosen.folders.join(", ")))?;
-        let now = backup::stats(&targets)?;
+        let now = backup::stats_with_exclusions(&targets, &exclusions)?;
         if now.files > 0 {
-            if backup::current_hash(&targets)? == chosen.hash {
+            if backup::current_hash_with_exclusions(&targets, &exclusions)? == chosen.hash {
                 return Ok(Restored::Same);
             }
             if now.newest > chosen.stats.newest && !overwrite_newer {
                 return Ok(Restored::Newer { current: now.newest, backup: chosen.stats.newest });
             }
             // Without a copy of the exact target folders about to be swapped, nothing is replaced.
-            self.back_up_folders(game, &targets, Reason::BeforeRestore)?;
+            self.back_up_folders(game, &targets, &exclusions, Reason::BeforeRestore)?;
         }
         backup::restore(file, &targets)?;
         Ok(Restored::Done)
@@ -454,15 +531,31 @@ pub async fn saves_state(state: State<'_, AppState>, game_id: String) -> Result<
     blocking(&state, move |s| {
         let game = s.game(&game_id)?;
         let saves = s.saves_of(&game)?;
+        let exclusions = saves.exclusions;
         let folders = saves
             .folders
             .into_iter()
-            .map(|path| match backup::stats(&[PathBuf::from(&path)]) {
+            .map(|path| match backup::stats_with_exclusions(&[PathBuf::from(&path)], &exclusions) {
                 Ok(stats) => FolderView { path, stats: Some(stats), error: None },
                 Err(e) => FolderView { path, stats: None, error: Some(err_str(e)) },
             })
             .collect();
-        Ok(SavesView { folders, auto: saves.auto, backups: backup::list(&s.store_of(&game)), drive_connected: s.connected() })
+        Ok(SavesView {
+            folders,
+            auto: saves.auto,
+            exclusions,
+            backups: backup::list(&s.store_of(&game)),
+            drive_connected: s.connected(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_saves(state: State<'_, AppState>, game_id: String) -> Result<backup::Preview, String> {
+    blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        s.preview_for(&game)
     })
     .await
 }
@@ -491,20 +584,16 @@ pub async fn save_suggestions(state: State<'_, AppState>, game_id: String) -> Re
 pub async fn set_save_folders(state: State<'_, AppState>, game_id: String, folders: Vec<String>, auto: bool) -> Result<(), String> {
     blocking(&state, move |s| {
         let game = s.game(&game_id)?;
-        if folders.len() > MAX_FOLDERS {
-            bail!("São no máximo {MAX_FOLDERS} pastas por jogo.");
-        }
-        let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
-        s.check(&game, &paths)?;
-        backup::stats(&paths)?;
-        s.change(|c| {
-            let key = game_key(&game);
-            if folders.is_empty() {
-                c.games.remove(&key);
-            } else {
-                c.games.insert(key, GameSaves { folders, auto });
-            }
-        })
+        s.set_folders_for(&game, folders, auto)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_save_exclusions(state: State<'_, AppState>, game_id: String, exclusions: Vec<String>) -> Result<Vec<String>, String> {
+    blocking(&state, move |s| {
+        let game = s.game(&game_id)?;
+        s.set_exclusions_for(&game, exclusions)
     })
     .await
 }
@@ -720,6 +809,72 @@ mod tests {
         db.save_settings(&settings).unwrap();
         assert!(!saves.connected());
         assert!(saves.credentials().unwrap().is_none());
+
+        drop(saves);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exclusions_are_sanitized_persisted_and_preserved_when_changing_folders() {
+        let dir = std::env::temp_dir().join(format!("friendo-saves-excl-{}", uuid::Uuid::new_v4()));
+        let app_dir = dir.join("app");
+        let folder_a = dir.join("saves_a");
+        let folder_b = dir.join("saves_b");
+        std::fs::create_dir_all(folder_a.join("screenshots")).unwrap();
+        std::fs::create_dir_all(&folder_b).unwrap();
+        std::fs::write(folder_a.join("slot1.sav"), "progresso").unwrap();
+        std::fs::write(folder_a.join("part1.replay"), "replay").unwrap();
+        std::fs::write(folder_a.join("screenshots/shot.png"), "img").unwrap();
+        std::fs::write(folder_b.join("slot2.sav"), "progresso-b").unwrap();
+
+        let db = Arc::new(Database::open(&app_dir).unwrap());
+        let vault = Arc::new(SecretVault::new(app_dir.clone()));
+        let sessions = Arc::new(SessionManager::new());
+        let saves = Saves::new(db, vault, sessions, &app_dir).unwrap();
+        let game = GameRecord { provider: GameProviderId::Manual, platform_id: "pc".into(), title: "Excl Teste".into(), ..Default::default() };
+
+        // Sanitization: trim, drop empty, deduplicate case-insensitively, cap length & count.
+        let mut noisy = vec![
+            "   ".into(),
+            " *.replay ".into(),
+            "*.REPLAY".into(),
+            "a".repeat(160),
+        ];
+        for i in 0..40 {
+            noisy.push(format!("pat-{i}"));
+        }
+        let clean = saves.set_exclusions_for(&game, noisy).unwrap();
+        assert_eq!(clean.len(), MAX_EXCLUSIONS);
+        assert_eq!(clean[0], "*.replay");
+        assert_eq!(clean[1].chars().count(), MAX_EXCLUSION_CHARS);
+
+        // Save simple custom exclusions and ensure set_folders_for preserves them.
+        let saved = saves
+            .set_exclusions_for(&game, vec![" *.replay ".into(), "screenshots".into(), "SCREENSHOTS".into(), "".into()])
+            .unwrap();
+        assert_eq!(saved, vec!["*.replay", "screenshots"]);
+
+        saves.set_folders_for(&game, vec![folder_a.to_string_lossy().into_owned()], true).unwrap();
+        let loaded = saves.saves_of(&game).unwrap();
+        assert_eq!(loaded.exclusions, vec!["*.replay", "screenshots"]);
+        assert!(loaded.auto);
+
+        let preview = saves.preview_for(&game).unwrap();
+        assert_eq!(preview.files, 1);
+        assert_eq!(preview.ignored_custom_files, 2);
+        assert_eq!(preview.sample_files, vec!["slot1.sav"]);
+
+        // Switching folders must keep exclusions intact.
+        saves.set_folders_for(&game, vec![folder_b.to_string_lossy().into_owned()], false).unwrap();
+        let after_swap = saves.saves_of(&game).unwrap();
+        assert_eq!(after_swap.exclusions, vec!["*.replay", "screenshots"]);
+        assert!(!after_swap.auto);
+
+        // Clearing folders preserves exclusions until exclusions themselves are cleared.
+        saves.set_folders_for(&game, vec![], false).unwrap();
+        assert_eq!(saves.saves_of(&game).unwrap().exclusions, vec!["*.replay", "screenshots"]);
+        assert!(saves.set_exclusions_for(&game, vec![]).unwrap().is_empty());
+        assert!(!saves.config().unwrap().games.contains_key(&game_key(&game)));
 
         drop(saves);
         let _ = std::fs::remove_dir_all(dir);

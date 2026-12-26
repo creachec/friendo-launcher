@@ -10,7 +10,7 @@ import { stageGameId } from "../../shell/stage";
 import { formatPlayTime, games, settings, providerDisplayName, resolveGameArtwork, toggleFavoriteGame } from "../../state/appStore";
 import { downloadSources } from "../../state/downloads";
 import { useHints } from "../../ui/hints";
-import { openEditMedia, openGameOptions, playGame } from "./gameActions";
+import { launchingGameId, openEditMedia, openGameOptions, playGame } from "./gameActions";
 import { achievements, lastPlayed as statLastPlayed, playTime } from "../../state/gameStats";
 
 const PLATFORM_NAME: Record<string, string> = { steam: "Steam", xbox: "Xbox", nintendo: "Nintendo" };
@@ -110,6 +110,8 @@ export function GamePage({ entry }: ScreenProps) {
   const facts = [game.developer, game.releaseYear, ...game.genres.slice(0, 3)].filter(Boolean);
   const modes = playModeBadges(game, 4);
   const canNetplay = game.provider === "emulator";
+  const isLaunchingThis = launchingGameId.value === game.id;
+  const anyLaunching = launchingGameId.value !== null;
   const description = game.description || insights?.wikipediaSummary;
   const common = { onOptions: () => openGameOptions(game), onSelect: () => openEditMedia(game) };
 
@@ -158,7 +160,18 @@ export function GamePage({ entry }: ScreenProps) {
             )}
           </div>
           <div class="hero-actions" role="toolbar" aria-label="Ações">
-            <GameButton id="gp:play" label="Jogar" icon={Play} primary autoFocus onConfirm={() => void playGame(game)} {...common} />
+            <GameButton
+              id="gp:play"
+              label={isLaunchingThis ? "Abrindo…" : "Jogar"}
+              icon={isLaunchingThis ? Clock3 : Play}
+              primary
+              autoFocus
+              disabled={anyLaunching}
+              onConfirm={() => {
+                if (!anyLaunching) void playGame(game);
+              }}
+              {...common}
+            />
             {pct !== null && (
               <GameButton id="gp:ach" label="Conquistas" icon={Trophy} onConfirm={() => pushScreen("achievements", { gameId: game.id }, { single: false })} {...common} />
             )}
@@ -252,6 +265,7 @@ function GameButton(p: {
   icon: typeof Play;
   primary?: boolean;
   autoFocus?: boolean;
+  disabled?: boolean;
   onConfirm: () => void;
   onOptions: () => void;
   onSelect: () => void;
@@ -260,6 +274,7 @@ function GameButton(p: {
     id: p.id,
     group: "game-actions",
     autoFocus: p.autoFocus,
+    disabled: p.disabled,
     onConfirm: p.onConfirm,
     onOptions: p.onOptions,
     onSelect: p.onSelect,
@@ -267,7 +282,7 @@ function GameButton(p: {
   const I = p.icon;
   return (
     <button ref={ref} {...props} type="button" class={`btn ${p.primary ? "btn-primary" : ""}`} data-hint-confirm={p.label}>
-      <I />
+      <I aria-hidden="true" />
       {p.label}
     </button>
   );

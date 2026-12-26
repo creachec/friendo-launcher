@@ -21,6 +21,7 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Upload,
   UserRound,
@@ -28,7 +29,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-preact";
-import type { DriveStatus, EmulatorProfile, GameBarConflictStatus, LibraryRoot, ShellSettings } from "../../types";
+import type { DriveStatus, EmulatorProfile, GameBarConflictStatus, LibraryRoot, ModoGamerPreview, ShellSettings } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { appUpdateState, checkForAppUpdate, installAppUpdate } from "../../system/autoUpdater";
@@ -785,6 +786,136 @@ function Notificacoes() {
 function Sistema() {
   const s = settings.value;
   const upd = appUpdateState.value;
+  const [mgPreview, setMgPreview] = useState<ModoGamerPreview | null>(null);
+  const [mgBusy, setMgBusy] = useState(false);
+
+  const refreshModoGamerPreview = () => {
+    api.previewModoGamer().then(setMgPreview).catch(() => {});
+  };
+
+  useEffect(() => {
+    let alive = true;
+    api.previewModoGamer().then((p) => alive && setMgPreview(p)).catch(() => {});
+    api.getModoGamerStatus().then((st) => alive && (modoGamer.value = st)).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const updateModoGamerFlag = (patch: Partial<Pick<ShellSettings, "modoGamerAutoBoost" | "modoGamerWslShutdown">>) => {
+    set(patch);
+    const nextAuto = patch.modoGamerAutoBoost ?? settings.peek().modoGamerAutoBoost;
+    const nextWsl = patch.modoGamerWslShutdown ?? settings.peek().modoGamerWslShutdown;
+    const excluded = settings.peek().modoGamerExcludedProcesses ?? [];
+    void api
+      .configureModoGamer(nextAuto, nextWsl, excluded)
+      .then((st) => {
+        modoGamer.value = st;
+        refreshModoGamerPreview();
+      })
+      .catch(fail("Modo Gamer falhou"));
+  };
+
+  const toggleCandidate = (name: string, include: boolean) => {
+    const current = settings.peek().modoGamerExcludedProcesses ?? [];
+    const lower = name.toLowerCase();
+    const nextExcluded = include
+      ? current.filter((p) => p.toLowerCase() !== lower)
+      : [...current.filter((p) => p.toLowerCase() !== lower), name];
+    set({ modoGamerExcludedProcesses: nextExcluded });
+    setMgPreview((prev) => {
+      if (!prev) return prev;
+      const candidates = prev.candidates.map((c) =>
+        c.name.toLowerCase() === lower && !c.protected ? { ...c, selected: include } : c,
+      );
+      const runningSelected = candidates.filter((c) => c.running && c.selected && !c.protected);
+      return {
+        ...prev,
+        candidates,
+        runningSelectedCount: runningSelected.length,
+        estimatedRamMb: runningSelected.reduce((sum, c) => sum + c.ramMb, 0),
+      };
+    });
+    void api
+      .configureModoGamer(settings.peek().modoGamerAutoBoost, settings.peek().modoGamerWslShutdown, nextExcluded)
+      .then((st) => {
+        modoGamer.value = st;
+        refreshModoGamerPreview();
+      })
+      .catch(fail("Modo Gamer falhou"));
+  };
+
+  const confirmActivateModoGamer = async () => {
+    const currentPreview = mgPreview ?? (await api.previewModoGamer().catch(() => null));
+    const candidates = currentPreview?.candidates ?? [];
+    const selectedCandidates = candidates.filter((c) => c.selected && !c.protected);
+    const runningSelected = selectedCandidates.filter((c) => c.running);
+    const wslOn = currentPreview?.wslShutdownEnabled ?? s.modoGamerWslShutdown;
+    const lines: string[] = [];
+    if (runningSelected.length > 0) {
+      lines.push(
+        `Processos em execução que serão pausados (${runningSelected.length}, ~${currentPreview?.estimatedRamMb ?? 0} MB):`,
+        ...runningSelected.map((c) => `• ${c.name} (${c.ramMb} MB)`),
+      );
+    } else {
+      lines.push("Nenhum dos processos selecionados está em execução neste momento.");
+    }
+    if (wslOn) {
+      lines.push("• WSL: máquinas Linux ativas serão desligadas (wsl --shutdown).");
+    }
+    lines.push(
+      "Os processos são apenas pausados de forma reversível (nada é encerrado à força) e restaurados automaticamente ao fechar o jogo ou desligar o Modo Gamer.",
+    );
+    const selectedNames = selectedCandidates.map((c) => c.name);
+    askConfirm({
+      title: "Ligar Modo Gamer agora?",
+      body: lines.join("\n"),
+      confirmLabel: "Pausar e ligar",
+      onConfirm: async () => {
+        setMgBusy(true);
+        try {
+          const st = await api.activateModoGamerWithSelection(selectedNames);
+          modoGamer.value = st;
+          refreshModoGamerPreview();
+          pushToast({
+            kind: "success",
+            title: "Modo Gamer ativo",
+            body: st.suspendedProcesses.length
+              ? `${st.suspendedProcesses.length} pausados · ${st.freedRamMb} MB liberados`
+              : "Ativado sem processos pendentes.",
+          });
+        } catch (e) {
+          fail("Modo Gamer falhou")(e);
+        } finally {
+          setMgBusy(false);
+        }
+      },
+    });
+  };
+
+  const deactivateModoGamer = () => {
+    setMgBusy(true);
+    void api
+      .toggleModoGamerBoost(false)
+      .then((m) => {
+        modoGamer.value = m;
+        refreshModoGamerPreview();
+        pushToast({ kind: "success", title: "Modo Gamer desligado", body: "Todos os processos pausados foram restaurados." });
+      })
+      .catch(fail("Modo Gamer falhou"))
+      .finally(() => setMgBusy(false));
+  };
+
+  const mg = modoGamer.value;
+  const activePausedDesc = mg.suspendedProcesses.length > 0
+    ? `${mg.suspendedProcesses.length} ${mg.suspendedProcesses.length === 1 ? "processo pausado" : "processos pausados"}: ${mg.suspendedProcesses.join(", ")}`
+    : "Modo Gamer ativo (nenhum processo da lista estava em execução).";
+  const idleBoostDesc = mgPreview
+    ? mgPreview.runningSelectedCount > 0
+      ? `${mgPreview.runningSelectedCount} ${mgPreview.runningSelectedCount === 1 ? "processo selecionado em execução" : "processos selecionados em execução"} (~${mgPreview.estimatedRamMb} MB). Confirma antes de pausar.`
+      : "Nenhum processo selecionado está em execução agora. Confirma antes de ativar."
+    : "Pede confirmação mostrando os processos antes de pausar.";
+
   const checkUpdates = async () => {
     const r = await checkForAppUpdate();
     if (r.status === "available" && r.latestVersion) {
@@ -857,28 +988,70 @@ function Sistema() {
   };
   return (
     <>
-      <FormSection title="Modo Gamer" desc="Fecha processos que pesam enquanto você joga">
-        <ToggleRow id="sy:boost" icon={Zap} label="Ligar ao abrir um jogo" value={s.modoGamerAutoBoost} onChange={(v) => set({ modoGamerAutoBoost: v })} />
+      <FormSection title="Modo Gamer" desc="Pausa de forma reversível apenas apps de segundo plano escolhidos por você e restaura tudo ao sair do jogo.">
+        <p
+          class="t-caption"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "0.5rem",
+            margin: "0 0 0.5rem",
+            padding: "0.65rem 0.9rem",
+            borderRadius: "var(--r-control, 0.75rem)",
+            background: "var(--surface)",
+            border: "1px solid var(--border)",
+            color: "var(--text-dim)",
+          }}
+        >
+          <ShieldCheck size={18} strokeWidth={2} style={{ flexShrink: 0 }} />
+          <span>Processos essenciais (Windows, drivers de vídeo/áudio, Friendo Launcher e Friendo Voice) são sempre protegidos e nunca encerrados.</span>
+        </p>
+        <ToggleRow id="sy:boost" icon={Zap} label="Ligar ao abrir um jogo" value={s.modoGamerAutoBoost} onChange={(v) => updateModoGamerFlag({ modoGamerAutoBoost: v })} />
         <ToggleRow
           id="sy:wsl"
           label="Desligar o WSL junto"
           desc="Libera a memória das máquinas Linux do WSL enquanto o Modo Gamer estiver ligado"
           value={s.modoGamerWslShutdown}
-          onChange={(v) => set({ modoGamerWslShutdown: v })}
+          onChange={(v) => updateModoGamerFlag({ modoGamerWslShutdown: v })}
         />
         <ActionRow
           id="sy:boostnow"
           icon={Zap}
-          label={modoGamer.value.active ? "Desligar agora" : "Ligar agora"}
-          value={modoGamer.value.active ? `${modoGamer.value.freedRamMb} MB livres` : undefined}
-          hint={modoGamer.value.active ? "Desligar" : "Ligar"}
+          label={mg.active ? "Desligar e restaurar agora" : "Ligar agora"}
+          desc={mg.active ? activePausedDesc : idleBoostDesc}
+          value={mg.active ? `${mg.freedRamMb} MB livres` : mgPreview && mgPreview.runningSelectedCount > 0 ? `~${mgPreview.estimatedRamMb} MB` : undefined}
+          hint={mg.active ? "Restaurar" : "Revisar e ligar"}
+          disabled={mgBusy}
           onConfirm={() => {
-            api
-              .toggleModoGamerBoost(!modoGamer.value.active)
-              .then((m) => (modoGamer.value = m))
-              .catch(fail("Modo Gamer falhou"));
+            if (mg.active) deactivateModoGamer();
+            else void confirmActivateModoGamer();
           }}
         />
+      </FormSection>
+      <FormSection title="Processos gerenciados pelo Modo Gamer" desc="Desmarque qualquer programa que você queira manter rodando mesmo com o Modo Gamer ativo.">
+        {mgPreview === null ? (
+          <p class="t-caption" role="status">Verificando processos em execução…</p>
+        ) : (
+          mgPreview.candidates.map((c) => {
+            const safeId = `sy:mg:${c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+            const statusDesc = c.running
+              ? c.instanceCount > 1
+                ? `Em execução (${c.instanceCount} instâncias) · ${c.ramMb} MB`
+                : `Em execução · ${c.ramMb} MB`
+              : "Fechado agora";
+            return (
+              <ToggleRow
+                key={c.name}
+                id={safeId}
+                label={c.name}
+                desc={c.protected ? "Protegido pelo sistema" : statusDesc}
+                value={c.selected && !c.protected}
+                disabled={c.protected || mgBusy}
+                onChange={(v) => toggleCandidate(c.name, v)}
+              />
+            );
+          })
+        )}
       </FormSection>
       <FormSection title="Dados">
         <ActionRow id="sy:backup" icon={Archive} label="Fazer backup" desc="Biblioteca, ajustes, temas e artes num .zip" onConfirm={() => void backup()} />

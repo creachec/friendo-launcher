@@ -278,27 +278,83 @@ pub fn link_duplicate_games(
     Ok(primary)
 }
 
+/// Result of launching a game process, preserving the spawned `Child` handle whenever
+/// the launcher starts the executable directly (emulators and direct executables).
+#[derive(Debug, Default)]
+pub struct LaunchedProcess {
+    pub pid: Option<u32>,
+    pub child: Option<std::process::Child>,
+}
+
+impl LaunchedProcess {
+    pub fn from_child(child: std::process::Child) -> Self {
+        let pid = Some(child.id());
+        Self {
+            pid,
+            child: Some(child),
+        }
+    }
+
+    pub fn from_pid(pid: Option<u32>) -> Self {
+        Self { pid, child: None }
+    }
+}
+
 /// Use the original installation and store arguments, and only change this launch.
 /// Never append user text to a URI, a shell command or a saved game record.
-pub fn launch_configured(game: &GameRecord, emulators: &[EmulatorProfile], options: &str) -> Result<Option<u32>> {
+pub fn launch_configured_handle(
+    game: &GameRecord,
+    emulators: &[EmulatorProfile],
+    options: &str,
+) -> Result<LaunchedProcess> {
     let options = options.trim();
-    if options.is_empty() { return launch_game_process(game, emulators, false); }
-    if options.len() > 512 || options.chars().any(char::is_control) || options.matches('"').count() % 2 != 0 {
-        return Err(anyhow!("Revise as opções de inicialização. Confira as aspas e o limite de 512 bytes."));
+    if options.is_empty() {
+        return launch_game_process_handle(game, emulators, false);
+    }
+    if options.len() > 512
+        || options.chars().any(char::is_control)
+        || !options.matches('"').count().is_multiple_of(2)
+    {
+        return Err(anyhow!(
+            "Revise as opções de inicialização. Confira as aspas e o limite de 512 bytes."
+        ));
     }
     if game.provider == GameProviderId::Steam && game.provider_game_id.parse::<u32>().is_ok() {
-        let exe = steam::get_steam_path().ok_or_else(|| anyhow!("Steam não encontrada"))?.join("steam.exe");
-        std::process::Command::new(exe).arg("-applaunch").arg(&game.provider_game_id)
-            .args(win_util::split_command_args(options)).spawn()?;
-        return Ok(None);
+        let exe = steam::get_steam_path()
+            .ok_or_else(|| anyhow!("Steam não encontrada"))?
+            .join("steam.exe");
+        std::process::Command::new(exe)
+            .arg("-applaunch")
+            .arg(&game.provider_game_id)
+            .args(win_util::split_command_args(options))
+            .spawn()?;
+        return Ok(LaunchedProcess::from_pid(None));
     }
-    let Some(exe) = game.executable_path.as_ref().filter(|s| s.to_ascii_lowercase().ends_with(".exe")) else {
-        return launch_game_process(game, emulators, false);
+    let Some(exe) = game
+        .executable_path
+        .as_ref()
+        .filter(|s| s.to_ascii_lowercase().ends_with(".exe"))
+    else {
+        return launch_game_process_handle(game, emulators, false);
     };
-    if matches!(game.provider, GameProviderId::Manual | GameProviderId::Gog | GameProviderId::Itch | GameProviderId::Epic) {
-        return Ok(Some(direct_command(game, exe, options).spawn()?.id()));
+    if matches!(
+        game.provider,
+        GameProviderId::Manual | GameProviderId::Gog | GameProviderId::Itch | GameProviderId::Epic
+    ) {
+        let child = direct_command(game, exe, options).spawn()?;
+        return Ok(LaunchedProcess::from_child(child));
     }
-    launch_game_process(game, emulators, false)
+    launch_game_process_handle(game, emulators, false)
+}
+
+/// Use the original installation and store arguments, and only change this launch.
+/// Never append user text to a URI, a shell command or a saved game record.
+pub fn launch_configured(
+    game: &GameRecord,
+    emulators: &[EmulatorProfile],
+    options: &str,
+) -> Result<Option<u32>> {
+    Ok(launch_configured_handle(game, emulators, options)?.pid)
 }
 
 fn direct_command(game: &GameRecord, exe: &str, options: &str) -> std::process::Command {
@@ -343,22 +399,90 @@ mod configured_tests {
     }
 }
 
+/// Dispatches game launch to the appropriate native provider, preserving the spawned `Child`
+/// handle whenever the launcher spawns the executable directly.
+pub fn launch_game_process_handle(
+    game: &GameRecord,
+    emulators: &[EmulatorProfile],
+    prefer_direct_epic_exe: bool,
+) -> Result<LaunchedProcess> {
+    match game.provider {
+        GameProviderId::Steam => {
+            steam::launch_steam_game(game)?;
+            Ok(LaunchedProcess::from_pid(None))
+        }
+        GameProviderId::Epic => {
+            if prefer_direct_epic_exe {
+                if let Some(child) = try_spawn_direct_game_exe(game)? {
+                    return Ok(LaunchedProcess::from_child(child));
+                }
+            }
+            if let Some(uri) = &game.launch_uri {
+                if win_util::shell_open_uri(uri).is_ok() {
+                    return Ok(LaunchedProcess::from_pid(None));
+                }
+            }
+            if let Some(child) = try_spawn_direct_game_exe(game)? {
+                return Ok(LaunchedProcess::from_child(child));
+            }
+            epic::launch_epic_game(game, prefer_direct_epic_exe).map(LaunchedProcess::from_pid)
+        }
+        GameProviderId::Xbox => xbox::launch_xbox_game(game).map(LaunchedProcess::from_pid),
+        GameProviderId::Emulator => {
+            emulators::launch_emulator_game_child(game, emulators).map(LaunchedProcess::from_child)
+        }
+        _ => {
+            if matches!(
+                game.provider,
+                GameProviderId::Riot
+                    | GameProviderId::Battlenet
+                    | GameProviderId::WindowsApp
+                    | GameProviderId::Manual
+                    | GameProviderId::Ea
+            ) {
+                if let Some(child) = try_spawn_direct_game_exe(game)? {
+                    return Ok(LaunchedProcess::from_child(child));
+                }
+            }
+            if game.launch_uri.is_none() {
+                if let Some(child) = try_spawn_direct_game_exe(game)? {
+                    return Ok(LaunchedProcess::from_child(child));
+                }
+            }
+            extra_stores::launch_extra_game(game).map(LaunchedProcess::from_pid)
+        }
+    }
+}
+
+fn try_spawn_direct_game_exe(game: &GameRecord) -> Result<Option<std::process::Child>> {
+    let Some(exe) = &game.executable_path else {
+        return Ok(None);
+    };
+    let exe_path = std::path::Path::new(exe);
+    if !exe_path.is_file() {
+        return Ok(None);
+    }
+    let mut cmd = std::process::Command::new(exe_path);
+    if let Some(dir) = &game.install_dir {
+        if std::path::Path::new(dir).is_dir() {
+            cmd.current_dir(dir);
+        }
+    }
+    if let Some(args) = &game.launch_args {
+        for a in win_util::split_command_args(args) {
+            cmd.arg(a);
+        }
+    }
+    Ok(Some(cmd.spawn()?))
+}
+
 /// Dispatches game launch to the appropriate native provider, returning an optional spawned PID.
 pub fn launch_game_process(
     game: &GameRecord,
     emulators: &[EmulatorProfile],
     prefer_direct_epic_exe: bool,
 ) -> Result<Option<u32>> {
-    match game.provider {
-        GameProviderId::Steam => {
-            steam::launch_steam_game(game)?;
-            Ok(None)
-        }
-        GameProviderId::Epic => epic::launch_epic_game(game, prefer_direct_epic_exe),
-        GameProviderId::Xbox => xbox::launch_xbox_game(game),
-        GameProviderId::Emulator => emulators::launch_emulator_game(game, emulators),
-        _ => extra_stores::launch_extra_game(game),
-    }
+    Ok(launch_game_process_handle(game, emulators, prefer_direct_epic_exe)?.pid)
 }
 
 pub(crate) mod win_util {
@@ -627,8 +751,10 @@ pub(crate) mod win_util {
                     return None;
                 }
                 let u16s: Vec<u16> = data[*p..*p + byte_len]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .collect();
                 *p += byte_len;
                 Some(String::from_utf16_lossy(&u16s))
@@ -680,8 +806,8 @@ pub(crate) mod win_util {
 
     fn read_utf16_nul(slice: &[u8]) -> String {
         let mut u16s = Vec::new();
-        for c in slice.chunks_exact(2) {
-            let v = u16::from_le_bytes([c[0], c[1]]);
+        for c in slice.as_chunks::<2>().0 {
+            let v = u16::from_le_bytes(*c);
             if v == 0 {
                 break;
             }
@@ -779,8 +905,10 @@ pub(crate) mod win_util {
             }
             if val_type == REG_SZ || val_type == REG_EXPAND_SZ {
                 let u16s: Vec<u16> = buf[..size as usize]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .take_while(|&v| v != 0)
                     .collect();
                 let s = String::from_utf16_lossy(&u16s);

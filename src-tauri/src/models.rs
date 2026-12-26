@@ -37,6 +37,7 @@ impl GameProviderId {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "steam" => Self::Steam,
@@ -220,7 +221,7 @@ pub struct LibraryScanResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ActiveGameSession {
     pub session_id: String,
     pub game_id: String,
@@ -236,6 +237,51 @@ pub struct ActiveGameSession {
     pub screenshots_count: u32,
     pub missed_alerts_count: u32,
     pub modo_gamer_active: bool,
+    /// Current lifecycle stage while starting or playing: `"launching" | "loading" | "running"`.
+    pub loading_stage: String,
+    /// Optional progress note shown on Standby while a slow game or emulator initializes.
+    pub loading_note: Option<String>,
+}
+
+impl Default for ActiveGameSession {
+    fn default() -> Self {
+        Self {
+            session_id: String::new(),
+            game_id: String::new(),
+            game_title: String::new(),
+            provider: GameProviderId::Manual,
+            platform_id: String::new(),
+            started_at: 0,
+            elapsed_ms: 0,
+            standby_active: false,
+            standby_rss_mb: 0.0,
+            achievements_at_start: 0,
+            achievements_now: 0,
+            screenshots_count: 0,
+            missed_alerts_count: 0,
+            modo_gamer_active: false,
+            loading_stage: "launching".into(),
+            loading_note: None,
+        }
+    }
+}
+
+/// Emitted when a game or emulator fails to start or crashes right after launch.
+/// Such runs are not counted as playtime and are excluded from session history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLaunchFailure {
+    pub game_id: String,
+    pub game_title: String,
+    pub provider: GameProviderId,
+    pub emulator_id: Option<String>,
+    pub emulator_name: Option<String>,
+    pub exit_code: Option<u32>,
+    pub duration_ms: u64,
+    pub reason: String,
+    pub hint: Option<String>,
+    pub is_nsz: bool,
+    pub missing_rom: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -648,6 +694,27 @@ pub struct NetplayRoom {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModoGamerCandidate {
+    pub name: String,
+    pub running: bool,
+    pub instance_count: u32,
+    pub ram_mb: u64,
+    pub selected: bool,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModoGamerPreview {
+    pub candidates: Vec<ModoGamerCandidate>,
+    pub running_selected_count: usize,
+    pub estimated_ram_mb: u64,
+    pub protected_examples: Vec<String>,
+    pub wsl_shutdown_enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModoGamerStatus {
@@ -657,6 +724,8 @@ pub struct ModoGamerStatus {
     pub freed_ram_mb: u64,
     pub wsl_shutdown_enabled: bool,
     pub target_processes: Vec<String>,
+    #[serde(default)]
+    pub excluded_processes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -745,6 +814,8 @@ pub struct ShellSettings {
     pub modo_gamer_auto_boost: bool,
     /// Also runs `wsl --shutdown` when Modo Gamer turns on.
     pub modo_gamer_wsl_shutdown: bool,
+    /// Processes the user explicitly unchecked from Modo Gamer.
+    pub modo_gamer_excluded_processes: Vec<String>,
     pub instant_replay_enabled: bool,
     pub instant_replay_seconds: u32,
     pub netplay_preferred_transport: String,
@@ -836,6 +907,7 @@ impl Default for ShellSettings {
             screenshots_folder: String::new(),
             modo_gamer_auto_boost: false,
             modo_gamer_wsl_shutdown: false,
+            modo_gamer_excluded_processes: Vec::new(),
             instant_replay_enabled: false,
             instant_replay_seconds: 30,
             netplay_preferred_transport: "tailscale".into(),

@@ -1011,10 +1011,15 @@ pub fn group_and_build_rom_records(
 ) -> (Vec<GameRecord>, Vec<String>) {
     let mut warnings = Vec::new();
     let mut games = Vec::new();
+    type MultiDiscKey = (String, String, String);
+    type MultiDiscGroup = (String, String, Vec<(u32, PathBuf)>);
     // Group key: (parent_dir_lower, platform_id, clean_base_lower) -> Vec<(disc_num, PathBuf)>
-    let mut multi_disc_groups: BTreeMap<(String, String, String), (String, String, Vec<(u32, PathBuf)>)> =
-        BTreeMap::new();
+    let mut multi_disc_groups: BTreeMap<MultiDiscKey, MultiDiscGroup> = BTreeMap::new();
     let mut singles: Vec<(PathBuf, &'static str, &'static str)> = Vec::new();
+    static RE_SWITCH_TID: OnceLock<Option<Regex>> = OnceLock::new();
+    let re_switch_tid = RE_SWITCH_TID
+        .get_or_init(|| Regex::new(r"(?i)\[0100[0-9a-f]{9}([0-9a-f]{3})\]").ok())
+        .as_ref();
 
     // Skip `.bin` if `.cue` exists; skip anything referenced by an `.m3u`
     for path in files {
@@ -1039,11 +1044,8 @@ pub fn group_and_build_rom_records(
         let stem_lower = stem.to_lowercase();
         let path_lower = path.to_string_lossy().to_lowercase();
         if platform_id == "switch" {
-            static RE_SWITCH_TID: OnceLock<Regex> = OnceLock::new();
-            let re_tid = RE_SWITCH_TID
-                .get_or_init(|| Regex::new(r"(?i)\[0100[0-9a-f]{9}([0-9a-f]{3})\]").unwrap());
-            let tid_is_non_base = re_tid
-                .captures(stem)
+            let tid_is_non_base = re_switch_tid
+                .and_then(|re| re.captures(stem))
                 .and_then(|c| c.get(1))
                 .map(|m| m.as_str() != "000")
                 .unwrap_or(false);
@@ -1139,16 +1141,16 @@ pub fn group_and_build_rom_records(
         games.push(rec);
     }
 
-    // Emit friendly note if Switch `.nsz` files are found
+    // Emit friendly note if Switch `.nsz` / `.xcz` files are found
     let has_nsz = games.iter().any(|g| {
-        g.executable_path
-            .as_deref()
-            .map(|p| p.to_lowercase().ends_with(".nsz"))
-            .unwrap_or(false)
+        g.executable_path.as_deref().is_some_and(|p| {
+            let low = p.to_ascii_lowercase();
+            low.ends_with(".nsz") || low.ends_with(".xcz")
+        })
     });
     if has_nsz {
         warnings.push(
-            "ROMs Switch (.nsz) detectadas: Ryujinx suporta .nsp/.xci diretamente; descomprima .nsz se o emulador exigir."
+            "ROMs Switch (.nsz) detectadas: Eden e Ryujinx exigem .nsp ou .xci; descomprima os arquivos .nsz antes de jogar."
                 .into(),
         );
     }
@@ -1307,11 +1309,47 @@ pub fn usable_emulators(cached: Option<Vec<EmulatorProfile>>) -> (Vec<EmulatorPr
     }
 }
 
-/// Launches an emulated ROM using the best matching installed emulator profile.
-pub fn launch_emulator_game(
+/// Pre-flight validation for an emulator ROM before spawning the emulator process:
+/// rejects missing/moved ROM files and compressed Switch `.nsz`/`.xcz` archives on emulators
+/// that only accept `.nsp` or `.xci` (Eden/Yuzu family and Ryujinx).
+pub fn validate_emulator_rom(emu_id: &str, emu_name: &str, rom_path: &Path) -> Result<()> {
+    if !rom_path.is_file() {
+        return Err(anyhow!(
+            "Arquivo da ROM não encontrado em \"{}\". Verifique se a pasta ou o disco mudou e atualize as pastas de ROMs em Ajustes › Bibliotecas.",
+            rom_path.display()
+        ));
+    }
+
+    let ext = rom_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let emu_key = emu_id.trim().to_ascii_lowercase();
+    let requires_uncompressed_switch = matches!(
+        emu_key.as_str(),
+        "eden" | "yuzu" | "suyu" | "citron" | "ryujinx"
+    );
+    if requires_uncompressed_switch && matches!(ext.as_str(), "nsz" | "xcz") {
+        let display_name = if emu_name.trim().is_empty() {
+            emu_id.trim()
+        } else {
+            emu_name.trim()
+        };
+        return Err(anyhow!(
+            "Arquivo .{ext} compactado não é aberto diretamente por {display_name} (que exige .nsp ou .xci). Descomprima a ROM para .nsp ou .xci antes de jogar, ou confira as configurações do emulador em Ajustes › Bibliotecas."
+        ));
+    }
+
+    Ok(())
+}
+
+/// Launches an emulated ROM using the best matching installed emulator profile and returns
+/// the owned `Child` process handle so the session monitor can observe its real exit code.
+pub fn launch_emulator_game_child(
     game: &GameRecord,
     emulators: &[EmulatorProfile],
-) -> Result<Option<u32>> {
+) -> Result<std::process::Child> {
     let rom_path = game
         .executable_path
         .as_deref()
@@ -1337,6 +1375,8 @@ pub fn launch_emulator_game(
             emu.executable_path
         ));
     }
+
+    validate_emulator_rom(&emu.id, &emu.name, Path::new(rom_path))?;
 
     // A game can carry its own arguments (netplay sessions use this to pass
     // the room's host/port); otherwise the emulator's template is used.
@@ -1380,7 +1420,15 @@ pub fn launch_emulator_game(
         c
     };
 
-    let child = cmd.spawn()?;
+    Ok(cmd.spawn()?)
+}
+
+/// Launches an emulated ROM using the best matching installed emulator profile.
+pub fn launch_emulator_game(
+    game: &GameRecord,
+    emulators: &[EmulatorProfile],
+) -> Result<Option<u32>> {
+    let child = launch_emulator_game_child(game, emulators)?;
     Ok(Some(child.id()))
 }
 
@@ -1509,6 +1557,51 @@ mod tests {
         assert!(ff7.disc_paths[0].contains("Disc 1"));
         assert!(ff7.disc_paths[1].contains("Disc 2"));
         assert!(ff7.disc_paths[2].contains("Disc 3"));
+    }
+
+    #[test]
+    fn validate_emulator_rom_handles_missing_nsz_and_valid_nsp() {
+        let tmp = std::env::temp_dir().join(format!("friendo_rom_val_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        let missing = tmp.join("Tricky Towers.nsp");
+        let missing_err = validate_emulator_rom("eden", "Eden / Yuzu", &missing).unwrap_err();
+        let missing_msg = missing_err.to_string();
+        assert!(missing_msg.contains("não encontrado"), "{missing_msg}");
+        assert!(missing_msg.contains("Ajustes › Bibliotecas"), "{missing_msg}");
+
+        let nsz = tmp.join("Tricky Towers.nsz");
+        fs::write(&nsz, b"NSZ").unwrap();
+        let nsz_err = validate_emulator_rom("eden", "Eden / Yuzu", &nsz).unwrap_err();
+        let nsz_msg = nsz_err.to_string();
+        assert!(nsz_msg.contains(".nsz"), "{nsz_msg}");
+        assert!(nsz_msg.contains("Eden / Yuzu"), "{nsz_msg}");
+        assert!(nsz_msg.contains(".nsp"), "{nsz_msg}");
+        assert!(validate_emulator_rom("ryujinx", "Ryujinx", &nsz).is_err());
+
+        let xcz = tmp.join("Tricky Towers.xcz");
+        fs::write(&xcz, b"XCZ").unwrap();
+        let xcz_err = validate_emulator_rom("yuzu", "Yuzu", &xcz).unwrap_err();
+        assert!(xcz_err.to_string().contains(".xcz"), "{xcz_err}");
+
+        let nsp = tmp.join("Tricky Towers.nsp");
+        fs::write(&nsp, b"NSP").unwrap();
+        assert!(validate_emulator_rom("eden", "Eden / Yuzu", &nsp).is_ok());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn switch_nsz_scan_warning_mentions_eden_and_ryujinx() {
+        let files = vec![PathBuf::from(r"E:\ROMS Switch\Tricky Towers.nsz")];
+        let (_games, warnings) =
+            group_and_build_rom_records(&files, &HashSet::new(), Some("switch"), &[]);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Eden e Ryujinx") && w.contains(".nsz")),
+            "expected Eden/Ryujinx .nsz warning, got: {warnings:?}"
+        );
     }
 }
 
