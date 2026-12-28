@@ -43,7 +43,7 @@ All your stores, emulators, achievements and media in one fast, beautiful, local
 | **Technology** | Tauri v2 (Rust + WebView2) · Preact · unified HDR (CSS/cICP/Display P3) · SQLite WAL |
 | **Stores and emulators** | 9 stores and 17 emulators, discovered automatically |
 | **Look** | 9 complete themes and 7 layouts, with their own sounds and animations |
-| **Interface languages** | English and Brazilian Portuguese |
+| **Interface languages** | English and Brazilian Portuguese (auto-detects Windows locale; switch live in **Settings › System** or during first-run setup) |
 | **Friendo Voice** | Optional and [invite-only](#-friendo-voice-invite-only) |
 | **Privacy** | Local library, no telemetry and no required accounts; automatic metadata search is on by default through a shared proxy |
 
@@ -74,15 +74,15 @@ The launcher only opens emulators you have already installed. It doesn't distrib
 - **Controller battery** in the top bar and in the HUD on every theme (with native Bluetooth reading on Windows), plus a warning when a wireless controller runs low, even on top of the game.
 - **Button and Guide shortcut remapping** in **Settings › Controller**, with automatic conflict swapping, updated glyphs and a 10-second check when you change Confirm/Back.
 - **TV safe area** adjustable from 0 to 10%.
-- **Unified HDR on all 9 themes**, including the light Cristal: 16-bit cICP PNGs (BT.2020/PQ), Display-P3 and luminance control through CSS, with automatic fallback to SDR.
+- **Unified HDR on all 9 themes**, including the light Crystal: 16-bit cICP PNGs (BT.2020/PQ), Display-P3 and luminance control through CSS, with automatic fallback to SDR.
 - **Controller from the first second**: native XInput and immediate focus in WebView2, with no mouse click needed first.
 
 ### 📚 Library organization
 
-- **Favorites**, a **Play later** queue and a **Finished** status.
+- **Favorites**, a **Play later** queue and a **Completed** status.
 - **Personal rating** from 1 to 5 stars.
 - **Automatic collections** by store, genre, progress, rating, favorites and **play mode** (couch co-op, split screen, local or online versus, Remote Play Together, single player), number of people and full controller support.
-- **On the couch**: a ready-made list of PC and emulator games to play together on the same TV. Modes come from the Steam store, IGDB, `gamelist.xml` (Skraper) and manual adjustment in **Game options**.
+- **Couch**: a ready-made list of PC and emulator games to play together on the same TV. Modes come from the Steam store, IGDB, `gamelist.xml` (Skraper) and manual adjustment in **Game options**.
 - **Launch options** per game.
 - **Instant search** that tolerates typos (`Y` button).
 - **Storage**: install size of each game and free space per drive.
@@ -100,7 +100,7 @@ The launcher only opens emulators you have already installed. It doesn't distrib
 
 ### 💾 Save backup
 
-- **Per game**: in **Game options › Save backup**, the launcher suggests where the game keeps its saves (ignoring cache files and folders by default), shows a preview before you confirm and accepts custom exclusions per game. It backs up on its own when the game closes, only if something changed, and keeps the last 5.
+- **Per game**: in **Game options › Save backups**, the launcher suggests where the game keeps its saves (ignoring cache files and folders by default), shows a preview before you confirm and accepts custom exclusions per game. It backs up on its own when the game closes, only if something changed, and keeps the last 5.
 - **Google Drive in 1 click** (optional): connect in **Settings › Accounts** by choosing **Sign in with Google**, or use your own key in the advanced mode. The launcher uses the `drive.file` permission, which only gives access to files it created itself.
 - **Safe restore**: if the saves on this PC are newer than the backup, the launcher warns you and asks again. Your current saves are always kept before the swap, and items you excluded by hand are preserved.
 
@@ -159,7 +159,7 @@ The launcher runs without them. Each one unlocks something extra:
 
 Five steps and you're on the couch:
 
-1. **Profile and full screen**
+1. **Profile, language & display**
 2. **Theme**, chosen with a live preview
 3. **Controller test** and button icons
 4. **Scan** of libraries and ROMs
@@ -173,14 +173,14 @@ Nine complete themes built on seven layouts. Each theme changes the **layout, co
 
 | Theme | Style | Highlights |
 |---|---|---|
-| **Cristal** | Light, glass | Grid + Dock, square covers |
-| **Palco** | Dark crimson and cream | Portrait covers, full-screen game art, silk WebGL shader |
-| **Onda** | Cross bar (XMB) | 18 palettes, animated WebGL shader |
-| **Bolhas** | Paged bubbles | `LB`/`RB` navigation, animated WebGL shader |
-| **Capas** | Handheld-style carousel | Large portrait covers + dock, full-screen art |
-| **Fliperama** | Retro CRT arcade | Square corners, chiptune sound pack |
-| **Órbita** | Xbox Series-style console home | Star map wallpaper + rotating artwork |
-| **Lúmen** | PS5-style console home | Top game rail, full-screen highlight, welcome panel |
+| **Crystal** | Light, glass | Grid + Dock, square covers |
+| **Stage** | Dark crimson and cream | Portrait covers, full-screen game art, silk WebGL shader |
+| **Wave** | Cross bar (XMB) | 18 palettes, animated WebGL shader |
+| **Bubbles** | Paged bubbles | `LB`/`RB` navigation, animated WebGL shader |
+| **Covers** | Handheld-style carousel | Large portrait covers + dock, full-screen art |
+| **Arcade** | Retro CRT arcade | Square corners, chiptune sound pack |
+| **Orbit** | Xbox Series-style console home | Star map wallpaper + rotating artwork |
+| **Lumen** | PS5-style console home | Top game rail, full-screen highlight, welcome panel |
 | **Nuke** | Dark, reactor | Real-time 3D explosion behind the game row, 4 colors |
 
 In **Nuke**, the "Automatic" background uses less power, the "Performance" mode shows a still image, and everything shuts off when a game opens.
@@ -198,9 +198,9 @@ Besides the nine built-in themes, Friendo imports `.zip` themes compatible with 
 
 ## ✦ Screenshots
 
-| **Lúmen** theme (console home) | **Órbita** theme (star map + bottom strip) |
+| **Lumen** theme (console home) | **Orbit** theme (star map + bottom strip) |
 |---|---|
-| ![Lúmen theme](./docs/screenshots/lumen.png) | ![Órbita theme](./docs/screenshots/orbita.png) |
+| ![Lumen theme](./docs/screenshots/lumen.png) | ![Orbit theme](./docs/screenshots/orbita.png) |
 
 <p align="center">
   <img src="./docs/screenshots/nuke.png" alt="Nuke theme: real-time 3D explosion behind the game row" width="78%" />
@@ -282,7 +282,7 @@ That doesn't mean the file was changed. Check the attestation or the hash above 
 | **Telemetry** | None |
 | **Required accounts** | None |
 
-External integrations (achievements, Discord and Friendo Voice) depend on your settings. The shared proxy is on by default. With automatic search after a scan enabled (also the default), the artwork and metadata search sends the game title, the Steam identifier and the platform to the proxy or the providers, with no further action from you. When artwork or a description is missing, the launcher also looks at public sources such as the Steam store and Wikipedia. The Discover screen queries the public Steam store, without your account. Song lyrics come from LRCLIB, using the track's title and artist. If yt-dlp and FFmpeg are installed, music for the selected game is searched on YouTube by title; to turn it off, use **Settings › Sound › Download music automatically**. Save backups stay in the launcher's data folder on this PC and, if you connect Google Drive, go only to your own Drive, with the PC's name; the connection is encrypted with DPAPI. Download sources stay on this PC only, and the launcher talks directly to their address and to the files' address; in a torrent, your IP address is visible to everyone taking part in it, as in any torrent program. Personal keys take priority; to turn the proxy off, use Settings. See the [proxy documentation](./workers/metadata-proxy/README.md) (in Portuguese).
+External integrations (achievements, Discord and Friendo Voice) depend on your settings. The shared proxy is on by default. With automatic search after a scan enabled (also the default), the artwork and metadata search sends the game title, the Steam identifier and the platform to the proxy or the providers, with no further action from you. When artwork or a description is missing, the launcher also looks at public sources such as the Steam store and Wikipedia. The Discover screen queries the public Steam store, without your account. Song lyrics come from LRCLIB, using the track's title and artist. If yt-dlp and FFmpeg are installed, music for the selected game is searched on YouTube by title; to turn it off, use **Settings › Audio › Download game music automatically**. Save backups stay in the launcher's data folder on this PC and, if you connect Google Drive, go only to your own Drive, with the PC's name; the connection is encrypted with DPAPI. Download sources stay on this PC only, and the launcher talks directly to their address and to the files' address; in a torrent, your IP address is visible to everyone taking part in it, as in any torrent program. Personal keys take priority; to turn the proxy off, use Settings. See the [proxy documentation](./workers/metadata-proxy/README.md) (in Portuguese).
 
 ---
 
@@ -369,7 +369,7 @@ Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápi
 | **Tecnologia** | Tauri v2 (Rust + WebView2) · Preact · HDR unificado (CSS/cICP/Display P3) · SQLite WAL |
 | **Lojas e emuladores** | 9 lojas e 17 emuladores com descoberta automática |
 | **Visual** | 9 temas completos e 7 layouts, com sons e animações próprios |
-| **Idiomas da interface** | Inglês e português do Brasil |
+| **Idiomas da interface** | Inglês e português do Brasil (detecta o idioma do Windows; troca na hora em **Ajustes › Sistema** ou na configuração inicial) |
 | **Friendo Voice** | Opcional e [só para convidados](#-friendo-voice-só-para-convidados) |
 | **Privacidade** | Biblioteca local, sem telemetria e sem contas obrigatórias; busca automática de metadados ativa por padrão via proxy compartilhado |
 
@@ -485,7 +485,7 @@ O launcher funciona sem eles. Cada um libera uma parte a mais:
 
 Cinco passos e você está no sofá:
 
-1. **Perfil e tela cheia**
+1. **Perfil, idioma e tela**
 2. **Tema**, escolhido com prévia ao vivo
 3. **Teste de controle** e ícones dos botões
 4. **Varredura** de bibliotecas e ROMs
