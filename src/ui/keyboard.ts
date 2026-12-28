@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { pushScreen } from "../nav/router";
 
 // ============================================================================
@@ -34,7 +35,7 @@ export function askText(opts: AskTextOptions): Promise<string | null> {
         placeholder: opts.placeholder ?? "",
         secret: Boolean(opts.secret),
         maxLength: opts.maxLength ?? 0,
-        submitLabel: opts.submitLabel ?? "OK",
+        submitLabel: opts.submitLabel ?? t("common.ok"),
       },
       { overlay: true, single: false },
     );

@@ -6,6 +6,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as dialogOpen, save as dialogSave } from "@tauri-apps/plugin-dialog";
 import { open as shellOpen } from "@tauri-apps/plugin-shell";
+import { createLocalizedError, detectBrowserLocale, normalizeLegacyLanguage } from "../i18n";
 import type {
   AchievementRecord,
   ActiveGameSession,
@@ -245,6 +246,7 @@ export const DEFAULT_RSS_FEEDS: RssFeed[] = [
 
 export function createDefaultShellSettings(): ShellSettings {
   return {
+    language: "auto",
     themeId: "friendo_sala_palco",
     visualStyle: "friendo",
     homeLanding: "xmb",
@@ -714,7 +716,7 @@ export interface DriveInfo { root:string; free:number; total:number }
 export interface InstallInfo { folder:string; bytes:number|null; shared:boolean }
 export const storageDrives = () => safeInvoke<DriveInfo[]>("storage_drives", undefined, () => []);
 export const gameStorage = (gameId:string) => safeInvoke<InstallInfo|null>("game_storage", {gameId}, () => null);
-export const openGameFolder = (gameId:string) => safeInvoke<void>("open_game_folder", {gameId}, () => { throw Error("Disponível no aplicativo Windows."); });
+export const openGameFolder = (gameId:string) => safeInvoke<void>("open_game_folder", {gameId}, () => { throw createLocalizedError("common.desktopOnly"); });
 
 export function playerSnapshot(refresh = false): Promise<import("../state/player").PlayerSnapshot> {
   return safeInvoke("player_snapshot", { refresh }, () => ({ offline:false, voice:null, local:[] }));
@@ -1392,7 +1394,7 @@ export function getGameStream(): Promise<GameStreamState> {
 
 /** Streams the running game to a voice room (the current one by default). */
 export function startGameStream(opts: { channelId: string; channelName: string; audio: boolean; wholeScreen?: boolean }): Promise<GameStreamState> {
-  return safeInvoke("start_game_stream", opts, () => ({ live: false, audio: false, error: "Só no app instalado." }));
+  return safeInvoke("start_game_stream", opts, () => ({ live: false, audio: false, error: "@@i18n:common.desktopOnly" }));
 }
 
 export function stopGameStream(): Promise<GameStreamState> {
@@ -1549,7 +1551,7 @@ export function netplayInviteCode(): Promise<string | null> {
 
 export function launchNetplayGame(): Promise<ActiveGameSession> {
   return safeInvoke("launch_netplay_game", undefined, () => {
-    throw new Error("Jogar online só funciona no app instalado.");
+    throw createLocalizedError("common.desktopOnly");
   });
 }
 
@@ -1576,8 +1578,25 @@ export function detectTailscale(): Promise<TailscaleStatus> {
 // ============================================================================
 // 8. Settings, Themes, Vault, Modo Gamer, Backup, Game Bar, Updater, OS Helpers
 // ============================================================================
-export function getSettings(): Promise<ShellSettings> {
-  return safeInvoke("get_settings", undefined, () => ({ ...memSettings }));
+export function getSystemLocale(): Promise<string> {
+  return safeInvoke("get_system_locale", undefined, () => detectBrowserLocale());
+}
+
+/**
+ * Ensures any legacy settings payload missing `language` stays in `"pt-BR"`
+ * while preserving all other fields intact.
+ */
+export function normalizeLoadedSettings(raw: Partial<ShellSettings> & Record<string, unknown>): ShellSettings {
+  return {
+    ...createDefaultShellSettings(),
+    ...raw,
+    language: normalizeLegacyLanguage(raw.language),
+  };
+}
+
+export async function getSettings(): Promise<ShellSettings> {
+  const loaded = await safeInvoke<ShellSettings>("get_settings", undefined, () => ({ ...memSettings }));
+  return normalizeLoadedSettings(loaded as Partial<ShellSettings> & Record<string, unknown>);
 }
 
 export function saveSettings(settings: ShellSettings): Promise<ShellSettings> {
@@ -1889,7 +1908,7 @@ export function countUnlockedRecords(records: AchievementRecord[]): number {
 // ============================================================================
 const emptyDownloads = (): DownloadsSnapshot => ({ items: [], folder: "", maxActive: 1, limitKbps: 0, freeBytes: null });
 const onlyInApp = (): never => {
-  throw new Error("Disponível só no aplicativo.");
+  throw createLocalizedError("common.desktopOnly");
 };
 
 export function listDownloadSources(): Promise<DownloadSource[]> {

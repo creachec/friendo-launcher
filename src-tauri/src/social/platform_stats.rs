@@ -111,7 +111,7 @@ pub async fn fetch_platform_games(
 ) -> Result<Library> {
     let base = base_url(media_url);
     if base.is_empty() {
-        bail!("servidor Friendo Voice não configurado");
+        bail!("{}", crate::i18n::msg("err.social.voice_not_configured"));
     }
     let mut out = Library::default();
     let mut offset = 0u64;
@@ -264,7 +264,7 @@ pub fn session_body(game: &GameRecord, recap: &crate::models::SessionRecap) -> O
 pub async fn post_session(http: &Client, media_url: &str, token: &str, body: &serde_json::Value) -> Result<()> {
     let base = base_url(media_url);
     if base.is_empty() {
-        bail!("servidor Friendo Voice não configurado");
+        bail!("{}", crate::i18n::msg("err.social.voice_not_configured"));
     }
     let res = http
         .post(format!("{base}/voz/perfis/@me/sessions"))
@@ -274,7 +274,13 @@ pub async fn post_session(http: &Client, media_url: &str, token: &str, body: &se
         .await
         .context("falha ao enviar a sessão ao Friendo Voice")?;
     if !res.status().is_success() {
-        bail!("Friendo Voice recusou a sessão (HTTP {})", res.status());
+        bail!(
+            "{}",
+            crate::i18n::msg_params(
+                "err.social.http_error",
+                serde_json::json!({ "status": res.status().as_u16() })
+            )
+        );
     }
     Ok(())
 }

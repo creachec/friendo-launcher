@@ -1377,10 +1377,10 @@ pub fn usable_emulators(cached: Option<Vec<EmulatorProfile>>) -> (Vec<EmulatorPr
 /// that only accept `.nsp` or `.xci` (Eden/Yuzu family and Ryujinx).
 pub fn validate_emulator_rom(emu_id: &str, emu_name: &str, rom_path: &Path) -> Result<()> {
     if !rom_path.is_file() {
-        return Err(anyhow!(
-            "Arquivo da ROM não encontrado em \"{}\". Verifique se a pasta ou o disco mudou e atualize as pastas de ROMs em Ajustes › Bibliotecas.",
-            rom_path.display()
-        ));
+        return Err(anyhow!(crate::i18n::msg_params(
+            "err.emulator.rom_missing",
+            serde_json::json!({ "path": rom_path.display().to_string() })
+        )));
     }
 
     let ext = rom_path
@@ -1399,9 +1399,10 @@ pub fn validate_emulator_rom(emu_id: &str, emu_name: &str, rom_path: &Path) -> R
         } else {
             emu_name.trim()
         };
-        return Err(anyhow!(
-            "Arquivo .{ext} compactado não é aberto diretamente por {display_name} (que exige .nsp ou .xci). Descomprima a ROM para .nsp ou .xci antes de jogar, ou confira as configurações do emulador em Ajustes › Bibliotecas."
-        ));
+        return Err(anyhow!(crate::i18n::msg_params(
+            "err.emulator.nsz_unsupported",
+            serde_json::json!({ "ext": ext, "emulator": display_name })
+        )));
     }
 
     Ok(())
@@ -1413,10 +1414,12 @@ pub fn launch_emulator_game_child(
     game: &GameRecord,
     emulators: &[EmulatorProfile],
 ) -> Result<std::process::Child> {
-    let rom_path = game
-        .executable_path
-        .as_deref()
-        .ok_or_else(|| anyhow!("Caminho da ROM ausente para {}", game.title))?;
+    let rom_path = game.executable_path.as_deref().ok_or_else(|| {
+        anyhow!(crate::i18n::msg_params(
+            "err.emulator.rom_path_missing",
+            serde_json::json!({ "title": game.title })
+        ))
+    })?;
 
     let emu = game
         .emulator_id
@@ -1424,19 +1427,18 @@ pub fn launch_emulator_game_child(
         .and_then(|id| emulators.iter().find(|e| e.id == id && is_usable_emulator(e)))
         .or_else(|| pick_best_emulator(&game.platform_id, emulators).filter(|e| is_usable_emulator(e)))
         .ok_or_else(|| {
-            anyhow!(
-                "Nenhum emulador instalado encontrado para a plataforma '{}' ({})",
-                game.platform_label,
-                game.platform_id
-            )
+            anyhow!(crate::i18n::msg_params(
+                "err.emulator.not_installed",
+                serde_json::json!({ "platform": format!("{} ({})", game.platform_label, game.platform_id) })
+            ))
         })?;
 
     let emu_exe = Path::new(&emu.executable_path);
     if !emu_exe.is_file() {
-        return Err(anyhow!(
-            "Executável do emulador não encontrado: {}",
-            emu.executable_path
-        ));
+        return Err(anyhow!(crate::i18n::msg_params(
+            "err.emulator.exe_missing",
+            serde_json::json!({ "path": emu.executable_path })
+        )));
     }
 
     validate_emulator_rom(&emu.id, &emu.name, Path::new(rom_path))?;
@@ -1630,22 +1632,22 @@ mod tests {
         let missing = tmp.join("Tricky Towers.nsp");
         let missing_err = validate_emulator_rom("eden", "Eden / Yuzu", &missing).unwrap_err();
         let missing_msg = missing_err.to_string();
-        assert!(missing_msg.contains("não encontrado"), "{missing_msg}");
-        assert!(missing_msg.contains("Ajustes › Bibliotecas"), "{missing_msg}");
+        assert!(missing_msg.contains("err.emulator.rom_missing"), "{missing_msg}");
+        assert!(missing_msg.contains("Tricky Towers.nsp"), "{missing_msg}");
 
         let nsz = tmp.join("Tricky Towers.nsz");
         fs::write(&nsz, b"NSZ").unwrap();
         let nsz_err = validate_emulator_rom("eden", "Eden / Yuzu", &nsz).unwrap_err();
         let nsz_msg = nsz_err.to_string();
-        assert!(nsz_msg.contains(".nsz"), "{nsz_msg}");
+        assert!(nsz_msg.contains("err.emulator.nsz_unsupported"), "{nsz_msg}");
+        assert!(nsz_msg.contains("\"ext\":\"nsz\""), "{nsz_msg}");
         assert!(nsz_msg.contains("Eden / Yuzu"), "{nsz_msg}");
-        assert!(nsz_msg.contains(".nsp"), "{nsz_msg}");
         assert!(validate_emulator_rom("ryujinx", "Ryujinx", &nsz).is_err());
 
         let xcz = tmp.join("Tricky Towers.xcz");
         fs::write(&xcz, b"XCZ").unwrap();
         let xcz_err = validate_emulator_rom("yuzu", "Yuzu", &xcz).unwrap_err();
-        assert!(xcz_err.to_string().contains(".xcz"), "{xcz_err}");
+        assert!(xcz_err.to_string().contains("\"ext\":\"xcz\""), "{xcz_err}");
 
         let nsp = tmp.join("Tricky Towers.nsp");
         fs::write(&nsp, b"NSP").unwrap();

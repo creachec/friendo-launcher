@@ -216,20 +216,32 @@ pub fn low_toast(pad: &ControllerBattery) -> (String, String) {
         .as_deref()
         .filter(|s| !s.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("Controle {}", pad.slot + 1));
-    let pct_suffix = if pad.exact_percent {
-        pad.percent.map(|p| format!(" ({p}%)")).unwrap_or_default()
-    } else {
-        String::new()
-    };
-    match pad.level {
-        Some(BatteryLevel::Empty) => (
-            "Bateria do controle acabando".into(),
-            format!("{who}{pct_suffix}: conecte o cabo ou troque as pilhas agora."),
+        .unwrap_or_else(|| {
+            crate::i18n::msg_params("battery.controller", serde_json::json!({ "slot": pad.slot + 1 }))
+        });
+    let exact_pct = if pad.exact_percent { pad.percent } else { None };
+    match (pad.level, exact_pct) {
+        (Some(BatteryLevel::Empty), Some(percent)) => (
+            crate::i18n::msg("toast.battery.emptyTitle"),
+            crate::i18n::msg_params(
+                "toast.battery.emptyBodyPct",
+                serde_json::json!({ "name": who, "percent": percent }),
+            ),
         ),
-        _ => (
-            "Bateria do controle fraca".into(),
-            format!("{who}{pct_suffix}: hora de carregar ou trocar as pilhas."),
+        (Some(BatteryLevel::Empty), None) => (
+            crate::i18n::msg("toast.battery.emptyTitle"),
+            crate::i18n::msg_params("toast.battery.emptyBody", serde_json::json!({ "name": who })),
+        ),
+        (_, Some(percent)) => (
+            crate::i18n::msg("toast.battery.lowTitle"),
+            crate::i18n::msg_params(
+                "toast.battery.lowBodyActionPct",
+                serde_json::json!({ "name": who, "percent": percent }),
+            ),
+        ),
+        (_, None) => (
+            crate::i18n::msg("toast.battery.lowTitle"),
+            crate::i18n::msg_params("toast.battery.lowBodyAction", serde_json::json!({ "name": who })),
         ),
     }
 }

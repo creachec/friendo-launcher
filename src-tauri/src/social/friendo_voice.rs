@@ -135,7 +135,7 @@ fn verified_dm_id(channel: SpacebarChannel, recipient: &str) -> Result<String> {
     let matches = channel.recipients.iter().any(|u| u.id == recipient)
         || channel.recipient_ids.iter().any(|id| id == recipient);
     if channel.kind != 1 || !matches || !valid_voice_id(&channel.id) {
-        bail!("O Friendo Voice não confirmou a conversa privada com este amigo.");
+        bail!("{}", crate::i18n::msg("err.social.dm_unconfirmed"));
     }
     Ok(channel.id)
 }
@@ -506,12 +506,16 @@ fn apply_voice_state(rooms: &mut HashMap<String, Vec<RoomPresence>>, vs: &Spaceb
 /// it is the voice service missing behind the site (the site's own 404 page answers).
 pub fn voice_token_error(status: u16) -> String {
     match status {
-        401 => "o Friendo Voice não aceitou o seu login: entre de novo no Friendo Voice".into(),
-        403 => "você não tem acesso a essa sala de voz".into(),
-        404 | 502 | 503 | 504 => format!(
-            "o serviço de voz do Friendo Voice está fora do ar (HTTP {status} em /voz/token). Salas de voz e transmissão voltam quando ele voltar."
+        401 => crate::i18n::msg("err.social.voice_token_401"),
+        403 => crate::i18n::msg("err.social.voice_token_403"),
+        404 | 502 | 503 | 504 => crate::i18n::msg_params(
+            "err.social.voice_token_unavailable",
+            serde_json::json!({ "status": status }),
         ),
-        _ => format!("token de voz recusado (HTTP {status})"),
+        _ => crate::i18n::msg_params(
+            "err.social.voice_token_refused",
+            serde_json::json!({ "status": status }),
+        ),
     }
 }
 
@@ -709,7 +713,13 @@ impl FriendoVoiceManager {
             .await
             .context("falha ao consultar perfil @me")?;
         if !res.status().is_success() {
-            bail!("sessão Friendo Voice expirada ou inválida (HTTP {})", res.status());
+            bail!(
+                "{}",
+                crate::i18n::msg_params(
+                    "err.social.session_expired",
+                    serde_json::json!({ "status": res.status().as_u16() })
+                )
+            );
         }
         let user: SpacebarUser = res.json().await?;
         *self.current_user.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(user.clone());
@@ -820,12 +830,12 @@ impl FriendoVoiceManager {
         let invite = opts.netplay_room_code.as_deref().map(str::trim);
         if let Some(code) = invite {
             if code.is_empty() {
-                bail!("O código do convite está vazio.");
+                bail!("{}", crate::i18n::msg("err.social.invite_empty"));
             }
             let game_title = opts
                 .netplay_game_title
                 .as_deref()
-                .unwrap_or("Sessão Friendo Play");
+                .unwrap_or("Friendo Play");
             let tag = format_netplay_invite(code, game_title);
             if !final_content.contains(&tag) {
                 if !final_content.is_empty() {
@@ -850,14 +860,14 @@ impl FriendoVoiceManager {
                 if invite.is_some() {
                     if let Some(recipient) = opts.channel_id.strip_prefix("dm:") {
                         if !valid_voice_id(recipient) {
-                            bail!("Destinatário do convite inválido.");
+                            bail!("{}", crate::i18n::msg("err.social.invite_bad_recipient"));
                         }
                         // Do not create DMs while browsing or focusing a friend.
                         let dm = self.open_dm_channel(&base, &token, recipient).await
-                            .context("Não foi possível abrir a conversa no Friendo Voice.")?;
+                            .context(crate::i18n::msg("err.social.dm_open_failed"))?;
                         channel_id = verified_dm_id(dm, recipient)?;
                     } else if !valid_voice_id(&channel_id) {
-                        bail!("Canal do convite inválido.");
+                        bail!("{}", crate::i18n::msg("err.social.invite_bad_channel"));
                     }
                 }
                 let sent_res = if let Some(data_url) = opts
@@ -894,7 +904,7 @@ impl FriendoVoiceManager {
                             || dm.channel_id != channel_id
                             || !dm.netplay_room_code.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(code))
                         {
-                            bail!("Convite sem confirmação. Confira a conversa antes de reenviar.");
+                            bail!("{}", crate::i18n::msg("err.social.invite_unconfirmed"));
                         }
                         if let Some(recipient) = opts.channel_id.strip_prefix("dm:") {
                             let active_user_id = self
@@ -919,13 +929,13 @@ impl FriendoVoiceManager {
                     return Ok(dm);
                 }
                 if invite.is_some() {
-                    bail!("Convite sem confirmação. Confira a conversa antes de reenviar.");
+                    bail!("{}", crate::i18n::msg("err.social.invite_unconfirmed"));
                 }
             }
         }
 
         if invite.is_some() {
-            bail!("Entre no Friendo Voice para enviar o convite ou copie o código da sala.");
+            bail!("{}", crate::i18n::msg("err.social.invite_login_required"));
         }
 
         // Graceful offline local persistence
@@ -2727,7 +2737,7 @@ fn normalize_api_base(api_url: &str) -> String {
 fn require_api_base(api_url: &str) -> Result<String> {
     let base = normalize_api_base(api_url);
     if base.is_empty() {
-        bail!("Configure o endereço do servidor Friendo Voice em Ajustes › Contas.");
+        bail!("{}", crate::i18n::msg("err.social.configure_server"));
     }
     Ok(base)
 }
@@ -2740,7 +2750,7 @@ fn require_media_base(media_url: &str) -> Result<String> {
         base
     };
     if resolved.is_empty() {
-        bail!("Configure o endereço do servidor de mídia do Friendo Voice em Ajustes › Contas.");
+        bail!("{}", crate::i18n::msg("err.social.configure_media"));
     }
     Ok(resolved.to_string())
 }

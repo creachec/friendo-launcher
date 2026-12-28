@@ -8,6 +8,7 @@ import {
   Download,
   FolderPlus,
   Gamepad2,
+  Globe,
   HardDrive,
   HelpCircle,
   Image as ImageIcon,
@@ -32,6 +33,7 @@ import {
 import type { DriveStatus, EmulatorProfile, GameBarConflictStatus, LibraryRoot, ModoGamerPreview, ShellSettings } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { formatNumber, languageOptions, localizeBackendText, localizeError, t } from "../../i18n";
 import { appUpdateState, checkForAppUpdate, installAppUpdate } from "../../system/autoUpdater";
 import { showGoogleDriveGuide, showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
 import { ButtonRemapSection } from "./ButtonRemapSection";
@@ -52,7 +54,7 @@ import {
   updateSettingsPatch,
   voiceCall,
 } from "../../state/appStore";
-import { FACTORY_THEMES, themePicture, type ThemeManifest } from "../../theme/manifest";
+import { FACTORY_THEMES, paletteName, themeDescription, themeName, themePicture, type ThemeManifest } from "../../theme/manifest";
 import { ActionRow, FormSection, PickerRow, SliderRow, TextRow, ToggleRow } from "../../ui/form";
 import { useHints } from "../../ui/hints";
 import { askText } from "../../ui/keyboard";
@@ -63,17 +65,19 @@ import { ReadBlock } from "../games/GamePage";
 import { askConfirm } from "./ConfirmDialog";
 import { HINTS } from "./hints";
 
-const SECTIONS: NavEntry[] = [
-  { id: "aparencia", label: "Aparência", icon: Palette },
-  { id: "tela", label: "Tela", icon: MonitorPlay },
-  { id: "som", label: "Som", icon: Volume2 },
-  { id: "controle", label: "Controle", icon: Gamepad2 },
-  { id: "bibliotecas", label: "Bibliotecas", icon: LibraryBig },
-  { id: "contas", label: "Contas", icon: UserRound },
-  { id: "notificacoes", label: "Notificações", icon: Bell },
-  { id: "sistema", label: "Sistema", icon: Wrench },
-  { id: "dicas", label: "Dicas", icon: BookOpen },
-];
+function settingsSections(): NavEntry[] {
+  return [
+    { id: "aparencia", label: t("settings.section.aparencia"), icon: Palette },
+    { id: "tela", label: t("settings.section.tela"), icon: MonitorPlay },
+    { id: "som", label: t("settings.section.som"), icon: Volume2 },
+    { id: "controle", label: t("settings.section.controle"), icon: Gamepad2 },
+    { id: "bibliotecas", label: t("settings.section.bibliotecas"), icon: LibraryBig },
+    { id: "contas", label: t("settings.section.contas"), icon: UserRound },
+    { id: "notificacoes", label: t("settings.section.notificacoes"), icon: Bell },
+    { id: "sistema", label: t("settings.section.sistema"), icon: Wrench },
+    { id: "dicas", label: t("settings.section.dicas"), icon: BookOpen },
+  ];
+}
 
 const set = (patch: Partial<ShellSettings>) => {
   void updateSettingsPatch(patch);
@@ -81,25 +85,25 @@ const set = (patch: Partial<ShellSettings>) => {
 const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 function fail(title: string) {
-  return (e: unknown) => pushToast({ kind: "error", title, body: String(e) });
+  return (e: unknown) => pushToast({ kind: "error", title, body: localizeError(e) });
 }
 
 // ---------------------------------------------------------------------------
 // Aparência
 // ---------------------------------------------------------------------------
 function ThemeCard(p: { theme: ThemeManifest; active: boolean }) {
-  const t = p.theme;
-  const pal = t.palettes.find((x) => x.id === t.defaultPalette) ?? t.palettes[0];
-  const picture = themePicture(t);
+  const th = p.theme;
+  const pal = th.palettes.find((x) => x.id === th.defaultPalette) ?? th.palettes[0];
+  const picture = themePicture(th);
   const { ref, props } = useFocusable<HTMLButtonElement>({
-    id: `theme:${t.id}`,
+    id: `theme:${th.id}`,
     group: "themes",
-    onConfirm: () => set({ themeId: t.id, themeVariant: "", layoutOverride: "" }),
+    onConfirm: () => set({ themeId: th.id, themeVariant: "", layoutOverride: "" }),
   });
   return (
-    <button ref={ref} {...props} type="button" class="theme-card" aria-pressed={p.active} data-hint-confirm={p.active ? "Em uso" : "Usar tema"}>
-      <span class="theme-preview" data-preview={t.id} style={{ background: picture ? `url(${picture}) center / cover` : `linear-gradient(135deg, ${pal.artA}, ${pal.bg} 60%, ${pal.artB})` }}>
-        {t.layout === "barra-cruzada" ? (
+    <button ref={ref} {...props} type="button" class="theme-card" aria-pressed={p.active} data-hint-confirm={p.active ? t("artworkPicker.inUse") : t("settings.appearance.useTheme")}>
+      <span class="theme-preview" data-preview={th.id} style={{ background: picture ? `url(${picture}) center / cover` : `linear-gradient(135deg, ${pal.artA}, ${pal.bg} 60%, ${pal.artB})` }}>
+        {th.layout === "barra-cruzada" ? (
           // Cross bar: a row of category marks with a column of items under the open one.
           <span class="tp-xb">
             <span class="tp-xb-row">
@@ -119,19 +123,19 @@ function ThemeCard(p: { theme: ThemeManifest; active: boolean }) {
               class="tp-tile"
               style={{
                 background: i === 0 ? pal.accent : pal.surfaceStrong,
-                borderRadius: t.shape.radiusTile,
-                aspectRatio: t.tiles === "portrait" ? "2 / 3" : t.tiles === "landscape" ? "16 / 9" : "1",
+                borderRadius: th.shape.radiusTile,
+                aspectRatio: th.tiles === "portrait" ? "2 / 3" : th.tiles === "landscape" ? "16 / 9" : "1",
               }}
             />
           ))}
         </span>
         )}
-        {t.layout !== "barra-cruzada" && <span class="tp-dock" style={{ background: pal.surface, borderRadius: t.shape.radiusPill }} />}
+        {th.layout !== "barra-cruzada" && <span class="tp-dock" style={{ background: pal.surface, borderRadius: th.shape.radiusPill }} />}
       </span>
-      <span class="theme-name" style={{ fontFamily: t.typography.display }}>
-        {t.name}
+      <span class="theme-name" style={{ fontFamily: th.typography.display }}>
+        {themeName(th)}
       </span>
-      <span class="t-caption">{t.description}</span>
+      <span class="t-caption">{themeDescription(th)}</span>
     </button>
   );
 }
@@ -140,61 +144,61 @@ function Aparencia() {
   const s = settings.value;
   const { manifest, palette } = resolvedTheme.value;
   const variants = [
-    ...manifest.palettes.map((p) => ({ id: p.id, label: p.name })),
-    ...customThemes.value.filter((c) => c.isLight === palette.isLight).map((c) => ({ id: c.id, label: `${c.name} (importado)` })),
+    ...manifest.palettes.map((p) => ({ id: p.id, label: paletteName(p) })),
+    ...customThemes.value.filter((c) => c.isLight === palette.isLight).map((c) => ({ id: c.id, label: t("settings.appearance.imported", { name: c.name }) })),
   ];
   const importZip = async () => {
-    const path = await api.pickFile([{ name: "Tema", extensions: ["zip"] }]);
+    const path = await api.pickFile([{ name: t("settings.appearance.themeFilter"), extensions: ["zip"] }]);
     if (!path) return;
     try {
       const preset = await api.importThemeZip(path);
       customThemes.value = await api.listCustomThemes();
       set({ themeVariant: preset.id, themeId: preset.isLight ? "cristal" : "palco" });
-      pushToast({ kind: "success", title: "Tema importado", body: preset.name });
+      pushToast({ kind: "success", title: t("settings.appearance.themeImported"), body: preset.name });
     } catch (e) {
-      fail("Não foi possível importar o tema")(e);
+      fail(t("settings.appearance.importFailed"))(e);
     }
   };
   return (
     <>
-      <FormSection title="Tema" desc="O tema muda capas, fontes, sons, fundo e movimento.">
+      <FormSection title={t("power.theme")} desc={t("settings.appearance.themeDesc")}>
         <div class="theme-gallery">
-          {FACTORY_THEMES.map((t) => (
-            <ThemeCard key={t.id} theme={t} active={manifest.id === t.id} />
+          {FACTORY_THEMES.map((th) => (
+            <ThemeCard key={th.id} theme={th} active={manifest.id === th.id} />
           ))}
         </div>
       </FormSection>
-      <FormSection title="Detalhes">
-        <PickerRow id="ap:variant" label="Cor" value={palette.id} options={variants} onChange={(v) => set({ themeId: manifest.id, themeVariant: v })} />
+      <FormSection title={t("settings.appearance.details")}>
+        <PickerRow id="ap:variant" label={t("power.color")} value={palette.id} options={variants} onChange={(v) => set({ themeId: manifest.id, themeVariant: v })} />
         <PickerRow
           id="ap:layout"
-          label="Layout da tela inicial"
+          label={t("settings.appearance.homeLayout")}
           value={(s.layoutOverride || "") as "" | "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen" | "nuke"}
           options={[
-            { id: "", label: "Do tema" },
-            { id: "grade-dock", label: "Grade + Dock" },
-            { id: "barra-cruzada", label: "Barra Cruzada" },
-            { id: "bolhas", label: "Bolhas (Vita)" },
-            { id: "capas", label: "Capas grandes" },
-            { id: "orbita", label: "Órbita · Xbox Series" },
-            { id: "lumen", label: "Lúmen · PS5" },
-            { id: "nuke", label: "Nuke · Reator" },
+            { id: "", label: t("settings.appearance.layout.theme") },
+            { id: "grade-dock", label: t("settings.appearance.layout.gradeDock") },
+            { id: "barra-cruzada", label: t("settings.appearance.layout.crossBar") },
+            { id: "bolhas", label: t("settings.appearance.layout.bubbles") },
+            { id: "capas", label: t("settings.appearance.layout.covers") },
+            { id: "orbita", label: t("settings.appearance.layout.orbit") },
+            { id: "lumen", label: t("settings.appearance.layout.lumen") },
+            { id: "nuke", label: t("settings.appearance.layout.nuke") },
           ]}
           onChange={(v) => set({ layoutOverride: v })}
         />
         {manifest.background.kind === "wallpaper" && (
-          <PickerRow id="ap:wallpaper" label="Plano de fundo" value={s.wallpaperMode} options={[
-            { id: "dynamic", label: "Alternar tema, favoritos e recentes" },
-            { id: "focus", label: "Arte do jogo selecionado" },
-            { id: "theme", label: "Somente o tema" },
+          <PickerRow id="ap:wallpaper" label={t("settings.appearance.wallpaper")} value={s.wallpaperMode} options={[
+            { id: "dynamic", label: t("settings.appearance.wallpaper.dynamic") },
+            { id: "focus", label: t("settings.appearance.wallpaper.focus") },
+            { id: "theme", label: t("settings.appearance.wallpaper.theme") },
           ]} onChange={(v) => set({ wallpaperMode: v })} />
         )}
         {(["streaks", "wallpaper", "wave", "nuke"].includes(manifest.background.kind) || (manifest.background.kind === "video" && !palette.video)) && (
-          <ToggleRow id="ap:particles" label="Partículas no fundo" value={s.particlesEnabled} onChange={(v) => set({ particlesEnabled: v })} />
+          <ToggleRow id="ap:particles" label={t("settings.appearance.particles")} value={s.particlesEnabled} onChange={(v) => set({ particlesEnabled: v })} />
         )}
-        <ToggleRow id="ap:motion" label="Movimento reduzido" desc="Menos animações e transições" value={s.reduceMotion} onChange={(v) => set({ reduceMotion: v })} />
-        <ToggleRow id="ap:boot" label="Animação de abertura" value={s.bootAnimationEnabled} onChange={(v) => set({ bootAnimationEnabled: v })} />
-        <ActionRow id="ap:import" icon={Upload} label="Importar tema (.zip)" hint="Escolher arquivo" onConfirm={() => void importZip()} />
+        <ToggleRow id="ap:motion" label={t("settings.appearance.reduceMotion")} desc={t("settings.appearance.reduceMotionDesc")} value={s.reduceMotion} onChange={(v) => set({ reduceMotion: v })} />
+        <ToggleRow id="ap:boot" label={t("settings.appearance.bootAnim")} value={s.bootAnimationEnabled} onChange={(v) => set({ bootAnimationEnabled: v })} />
+        <ActionRow id="ap:import" icon={Upload} label={t("settings.appearance.importZip")} hint={t("common.chooseFile")} onConfirm={() => void importZip()} />
       </FormSection>
     </>
   );
@@ -222,19 +226,19 @@ function Tela() {
   }, [calibrating]);
   return (
     <>
-      <FormSection title="Imagem">
-        <ToggleRow id="tl:interface-hdr" label="HDR na interface" value={s.interfaceHdrEnabled}
-          desc={hdrStatus.value === "extended" ? "HDR unificado ativo em toda a interface (Display-P3 e realces calibrados, sem piscar)."
-            : hdrStatus.value === "unavailable" ? "O renderizador não oferece HDR aqui. A interface usa SDR."
-            : s.interfaceHdrEnabled ? "Automático. Aguarda uma tela com HDR ativo." : "Interface em SDR. As mídias mantêm a cor original."}
+      <FormSection title={t("settings.display.imageSection")}>
+        <ToggleRow id="tl:interface-hdr" label={t("settings.display.interfaceHdr")} value={s.interfaceHdrEnabled}
+          desc={hdrStatus.value === "extended" ? t("settings.display.hdrExtended")
+            : hdrStatus.value === "unavailable" ? t("settings.display.hdrUnavailable")
+            : s.interfaceHdrEnabled ? t("settings.display.hdrAuto") : t("settings.display.hdrSdr")}
           onChange={(v) => set({ interfaceHdrEnabled: v })} />
-        <ActionRow id="tl:hdr" icon={Sparkles} label={hdr === null ? "Verificando HDR…" : hdr ? "HDR ativo na tela principal" : "HDR inativo na tela principal"}
-          desc="Os vídeos usam a cor original. Em HDR, as capturas usam AVIF de 10 bits quando disponível. Abrir ajustes do Windows."
+        <ActionRow id="tl:hdr" icon={Sparkles} label={hdr === null ? t("settings.display.checkingHdr") : hdr ? t("settings.display.hdrActive") : t("settings.display.hdrInactive")}
+          desc={t("settings.display.hdrDesc")}
           onConfirm={() => void api.openExternalUrl("ms-settings:display")} />
         <ToggleRow
           id="tl:fullscreen"
-          label="Tela cheia"
-          desc="F11 também alterna"
+          label={t("power.fullscreen")}
+          desc={t("settings.display.fullscreenDesc")}
           value={isFullscreen.value}
           onChange={(v) => {
             void setFullscreen(v);
@@ -243,8 +247,8 @@ function Tela() {
         />
         <SliderRow
           id="tl:safe"
-          label="Área segura da TV"
-          desc="Aumente até a moldura aparecer inteira na TV"
+          label={t("settings.display.safeArea")}
+          desc={t("settings.display.safeAreaDesc")}
           value={s.safeAreaPercent}
           min={0}
           max={10}
@@ -254,27 +258,27 @@ function Tela() {
         />
         <PickerRow
           id="tl:perf"
-          label="Fundo animado"
+          label={t("settings.display.animatedBg")}
           value={s.performanceMode}
           options={[
-            { id: "auto", label: "Automático" },
-            { id: "quality", label: "Qualidade" },
-            { id: "performance", label: "Desempenho" },
+            { id: "auto", label: t("common.auto") },
+            { id: "quality", label: t("settings.display.perf.quality") },
+            { id: "performance", label: t("settings.display.perf.performance") },
           ]}
           onChange={(v) => set({ performanceMode: v })}
         />
       </FormSection>
-      <FormSection title="Quando parado">
-        <ToggleRow id="tl:idle" label="Relógio de descanso" value={s.idleClockEnabled} onChange={(v) => set({ idleClockEnabled: v })} />
+      <FormSection title={t("settings.display.whenIdle")}>
+        <ToggleRow id="tl:idle" label={t("settings.display.idleClock")} value={s.idleClockEnabled} onChange={(v) => set({ idleClockEnabled: v })} />
         <SliderRow
           id="tl:idlemin"
-          label="Depois de"
+          label={t("settings.display.after")}
           value={s.idleClockMinutes}
           min={1}
           max={30}
           step={1}
           disabled={!s.idleClockEnabled}
-          format={(v) => `${v} min`}
+          format={(v) => t("common.minutesShort", { count: v })}
           onChange={(v) => set({ idleClockMinutes: v })}
         />
 
@@ -289,19 +293,19 @@ function Tela() {
 function Som() {
   const s = settings.value;
   return (
-    <FormSection title="Volume">
-      <SliderRow id="sm:sfx" icon={Volume2} label="Efeitos de navegação" value={s.sfxVolume} min={0} max={1} step={0.05} format={pct} onChange={(v) => set({ sfxVolume: v })} />
-      <SliderRow id="sm:bgm" icon={Sparkles} label="Música de fundo e dos jogos" value={s.bgmVolume} min={0} max={1} step={0.05} format={pct} onChange={(v) => set({ bgmVolume: v })} />
-      <ToggleRow id="sm:themes" label="Música do jogo selecionado" desc="Toca ao parar sobre uma capa. A trilha do menu volta ao final." value={s.gameThemesEnabled} onChange={(v) => set({ gameThemesEnabled: v })} />
-      <ToggleRow id="sm:downloads" label="Baixar músicas automaticamente" desc="Pesquisa pelo título do jogo e guarda até 160 MB. Desligue para usar só arquivos locais." value={s.downloadGameThemes} onChange={(v) => set({ downloadGameThemes: v })} />
-      <SliderRow id="sm:music" icon={Music} label="Player de música" value={s.musicVolume} min={0} max={1} step={0.05} format={pct} onChange={(v) => set({ musicVolume: v })} />
+    <FormSection title={t("settings.sound.title")}>
+      <SliderRow id="sm:sfx" icon={Volume2} label={t("settings.sound.sfx")} value={s.sfxVolume} min={0} max={1} step={0.05} format={pct} onChange={(v) => set({ sfxVolume: v })} />
+      <SliderRow id="sm:bgm" icon={Sparkles} label={t("settings.sound.bgm")} value={s.bgmVolume} min={0} max={1} step={0.05} format={pct} onChange={(v) => set({ bgmVolume: v })} />
+      <ToggleRow id="sm:themes" label={t("settings.sound.gameThemes")} desc={t("settings.sound.gameThemesDesc")} value={s.gameThemesEnabled} onChange={(v) => set({ gameThemesEnabled: v })} />
+      <ToggleRow id="sm:downloads" label={t("settings.sound.downloadThemes")} desc={t("settings.sound.downloadThemesDesc")} value={s.downloadGameThemes} onChange={(v) => set({ downloadGameThemes: v })} />
+      <SliderRow id="sm:music" icon={Music} label={t("settings.sound.musicPlayer")} value={s.musicVolume} min={0} max={1} step={0.05} format={pct} onChange={(v) => set({ musicVolume: v })} />
       <ToggleRow
         id="sm:standby"
-        label="Música continua durante o jogo"
+        label={t("settings.sound.standbyMusic")}
         value={s.allowMusicDuringStandby}
         onChange={(v) => set({ allowMusicDuringStandby: v })}
       />
-      <ToggleRow id="sm:welcome" label="Som de boas-vindas" value={s.welcomeVoiceCueEnabled} onChange={(v) => set({ welcomeVoiceCueEnabled: v })} />
+      <ToggleRow id="sm:welcome" label={t("settings.sound.welcomeCue")} value={s.welcomeVoiceCueEnabled} onChange={(v) => set({ welcomeVoiceCueEnabled: v })} />
     </FormSection>
   );
 }
@@ -317,13 +321,13 @@ function Controle() {
   }, []);
   return (
     <>
-      <FormSection title="Botões">
+      <FormSection title={t("settings.controller.buttonsSection")}>
         <PickerRow
           id="ct:glyphs"
-          label="Ícones dos botões"
+          label={t("settings.controller.glyphs")}
           value={s.glyphStyle}
           options={[
-            { id: "auto", label: "Do controle em uso" },
+            { id: "auto", label: t("settings.controller.glyphs.auto") },
             { id: "xbox", label: "Xbox" },
             { id: "playstation", label: "PlayStation" },
             { id: "switch", label: "Nintendo" },
@@ -332,32 +336,32 @@ function Controle() {
         />
         <ToggleRow
           id="ct:swap"
-          label="Trocar A e B"
-          desc="Estilo Nintendo: o botão da direita confirma"
+          label={t("settings.controller.swapAB")}
+          desc={t("settings.controller.swapABDesc")}
           value={s.swapConfirmBack}
           onChange={(v) => set({ swapConfirmBack: v })}
         />
       </FormSection>
       <ButtonRemapSection />
-      <FormSection title="Durante o jogo" desc="O botão Guide abre o menu sobre o jogo.">
-        <ToggleRow id="ct:overlay" label="Menu sobre o jogo" value={s.quickOverlayEnabled} onChange={(v) => set({ quickOverlayEnabled: v })} />
+      <FormSection title={t("settings.controller.inGameSection")} desc={t("settings.controller.inGameDesc")}>
+        <ToggleRow id="ct:overlay" label={t("settings.controller.overlay")} value={s.quickOverlayEnabled} onChange={(v) => set({ quickOverlayEnabled: v })} />
         <TextRow
           id="ct:shortcut"
           icon={KeyRound}
-          label="Atalho de teclado"
+          label={t("settings.controller.shortcut")}
           value={s.quickOverlayShortcut}
           placeholder="Alt+Shift+G"
-          desc="Com Ctrl ou Alt, ou uma tecla F (ex.: Alt+Shift+G, F10)"
+          desc={t("settings.controller.shortcutDesc")}
           onChange={(v) => v.trim() && set({ quickOverlayShortcut: v.trim() })}
         />
         <ToggleRow
           id="ct:gamebar"
-          label="Impedir a Xbox Game Bar de pegar o Guide"
-          desc={bar ? (bar.gameBarGuideHijackEnabled ? "A Game Bar está usando o botão Guide" : "O Guide está livre para o launcher") : "Verificando…"}
+          label={t("settings.controller.gameBar")}
+          desc={bar ? (bar.gameBarGuideHijackEnabled ? t("settings.controller.gameBarHijacked") : t("settings.controller.gameBarFree")) : t("settings.controller.checking")}
           value={bar ? !bar.gameBarGuideHijackEnabled : false}
           disabled={!bar}
           onChange={(v) => {
-            api.setGameBarHijackDisabled(v).then(setBar).catch(fail("Não foi possível mudar a Game Bar"));
+            api.setGameBarHijackDisabled(v).then(setBar).catch(fail(t("settings.controller.gameBarFailed")));
           }}
         />
       </FormSection>
@@ -368,7 +372,17 @@ function Controle() {
 // ---------------------------------------------------------------------------
 // Bibliotecas
 // ---------------------------------------------------------------------------
-const ROOT_KIND_LABEL: Record<string, string> = { roms: "ROMs", games: "Jogos instalados", music: "Música", photos: "Fotos", videos: "Vídeos", manual: "Manuais" };
+function rootKindLabel(kind: string): string {
+  switch (kind) {
+    case "roms": return t("settings.libraries.kind.roms");
+    case "games": return t("settings.libraries.kind.games");
+    case "music": return t("settings.libraries.kind.music");
+    case "photos": return t("settings.libraries.kind.photos");
+    case "videos": return t("settings.libraries.kind.videos");
+    case "manual": return t("settings.libraries.kind.manual");
+    default: return kind;
+  }
+}
 
 function Bibliotecas() {
   const s = settings.value;
@@ -387,16 +401,16 @@ function Bibliotecas() {
       setRoots(await api.saveLibraryRoots(next));
       // Installed games show up right away; music and ROMs keep waiting for a scan.
       if (kind === "games") void scanLibraries({ queueIfBusy: true });
-      pushToast({ kind: "success", title: "Pasta adicionada", body: path });
+      pushToast({ kind: "success", title: t("settings.libraries.folderAdded"), body: path });
     } catch (e) {
-      fail("Não foi possível salvar a pasta")(e);
+      fail(t("settings.libraries.saveFolderFailed"))(e);
     }
   };
   const removeRoot = (root: LibraryRoot) =>
     askConfirm({
-      title: "Remover esta pasta?",
+      title: t("settings.libraries.removeFolderTitle"),
       body: root.path,
-      confirmLabel: "Remover",
+      confirmLabel: t("common.remove"),
       onConfirm: async () => setRoots(await api.saveLibraryRoots(roots.filter((r) => r.id !== root.id))),
     });
 
@@ -418,90 +432,90 @@ function Bibliotecas() {
     }
   };
   const addManual = async () => {
-    const path = await api.pickFile([{ name: "Programa ou ROM", extensions: ["exe", "lnk", "url", "bat", "iso", "chd", "zip", "7z", "nsp", "xci", "rvz", "cue"] }]);
+    const path = await api.pickFile([{ name: t("settings.libraries.programOrRomFilter"), extensions: ["exe", "lnk", "url", "bat", "iso", "chd", "zip", "7z", "nsp", "xci", "rvz", "cue"] }]);
     if (!path) return;
-    const title = await askText({ title: "Nome do jogo", initial: path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? "" });
+    const title = await askText({ title: t("playerHub.gameNamePlaceholder"), initial: path.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") ?? "" });
     if (title === null) return;
     try {
       await api.addManualGame(path, title || undefined);
-      pushToast({ kind: "success", title: "Jogo adicionado", body: title });
+      pushToast({ kind: "success", title: t("settings.libraries.gameAdded"), body: title });
       await scanLibraries();
     } catch (e) {
-      fail("Não foi possível adicionar")(e);
+      fail(t("settings.libraries.addFailed"))(e);
     }
   };
 
   return (
     <>
-      <FormSection title="Jogos">
-        <ActionRow id="lib:scan" icon={RefreshCw} label="Procurar jogos agora" hint="Procurar" onConfirm={() => void scanLibraries()} />
-        <ActionRow id="lib:manual" icon={FolderPlus} label="Adicionar jogo ou programa" desc="Um .exe, atalho ou ROM" onConfirm={() => void addManual()} />
+      <FormSection title={t("nav.games")}>
+        <ActionRow id="lib:scan" icon={RefreshCw} label={t("settings.libraries.scanNow")} hint={t("downloads.searchBtn")} onConfirm={() => void scanLibraries()} />
+        <ActionRow id="lib:manual" icon={FolderPlus} label={t("settings.libraries.addManual")} desc={t("settings.libraries.addManualDesc")} onConfirm={() => void addManual()} />
         <ActionRow
           id="lib:playnite"
           icon={Download}
-          label="Importar do Playnite"
+          label={t("settings.libraries.importPlaynite")}
           onConfirm={() => {
             api
               .importPlaynite()
               .then((r) =>
                 pushToast(
                   r.totalGames > 0
-                    ? { kind: "success", title: "Playnite importado", body: `${r.totalGames} jogos` }
-                    : { kind: "info", title: "Nada para importar", body: "A biblioteca do Playnite não tinha jogos novos." },
+                    ? { kind: "success", title: t("settings.libraries.playniteImported"), body: t("common.gamesCount", { count: r.totalGames }) }
+                    : { kind: "info", title: t("settings.libraries.nothingToImport"), body: t("settings.libraries.playniteEmpty") },
                 ),
               )
-              .catch(fail("Não foi possível importar do Playnite"));
+              .catch(fail(t("settings.libraries.playniteFailed")));
           }}
         />
-        <ToggleRow id="lib:scrape" label="Baixar artes depois de procurar" value={s.autoScrapeAfterScan} onChange={(v) => set({ autoScrapeAfterScan: v })} />
-        <ToggleRow id="lib:hidden" label="Mostrar jogos ocultos" value={s.showHiddenGames} onChange={(v) => set({ showHiddenGames: v })} />
-        <ToggleRow id="lib:tools" label="Mostrar ferramentas da Steam" desc="Proton, SDKs, servidores dedicados" value={s.showSteamTools} onChange={(v) => set({ showSteamTools: v })} />
+        <ToggleRow id="lib:scrape" label={t("settings.libraries.autoScrape")} value={s.autoScrapeAfterScan} onChange={(v) => set({ autoScrapeAfterScan: v })} />
+        <ToggleRow id="lib:hidden" label={t("settings.libraries.showHidden")} value={s.showHiddenGames} onChange={(v) => set({ showHiddenGames: v })} />
+        <ToggleRow id="lib:tools" label={t("settings.libraries.showSteamTools")} desc={t("settings.libraries.showSteamToolsDesc")} value={s.showSteamTools} onChange={(v) => set({ showSteamTools: v })} />
       </FormSection>
       <FormSection
-        title="Capturas e replays"
-        desc="Capturas de tela, vídeos e replays (NVIDIA App, AMD Adrenalin, Xbox Game Bar e Steam) são salvos aqui, numa pasta por jogo. A Galeria mostra só esta pasta."
+        title={t("settings.libraries.capturesSection")}
+        desc={t("settings.libraries.capturesDesc")}
       >
         <ActionRow
           id="lib:captures"
           icon={ImageIcon}
-          label="Pasta de capturas"
-          desc={s.screenshotsFolder || "Imagens › Friendo Screenshots"}
-          hint="Escolher"
+          label={t("settings.libraries.capturesFolder")}
+          desc={s.screenshotsFolder || t("settings.libraries.capturesDefault")}
+          hint={t("common.choose")}
           onConfirm={async () => {
             const path = await api.pickFolder();
             if (!path) return;
             set({ screenshotsFolder: path });
-            pushToast({ kind: "success", title: "Pasta de capturas", body: path });
+            pushToast({ kind: "success", title: t("settings.libraries.capturesFolder"), body: path });
           }}
         />
         {s.screenshotsFolder && (
-          <ActionRow id="lib:captures-reset" icon={RefreshCw} label="Voltar para Imagens › Friendo Screenshots" onConfirm={() => set({ screenshotsFolder: "" })} />
+          <ActionRow id="lib:captures-reset" icon={RefreshCw} label={t("settings.libraries.capturesReset")} onConfirm={() => set({ screenshotsFolder: "" })} />
         )}
       </FormSection>
-      <FormSection title="Pastas" desc="A adiciona. X remove uma pasta sua.">
+      <FormSection title={t("settings.libraries.foldersSection")} desc={t("settings.libraries.foldersDesc")}>
         {roots.filter((r) => r.kind !== "photos" && r.kind !== "videos").map((r) => (
           <ActionRow
             key={r.id}
             id={`lib:root:${r.id}`}
             icon={r.kind === "music" ? Music : r.kind === "roms" || r.kind === "games" ? Gamepad2 : ImageIcon}
             label={r.label}
-            desc={`${ROOT_KIND_LABEL[r.kind] ?? r.kind} · ${r.path}${r.id.startsWith("auto:") ? " · encontrada sozinha" : ""}`}
-            hint="Detalhes"
+            desc={`${rootKindLabel(r.kind)} · ${r.path}${r.id.startsWith("auto:") ? t("settings.libraries.autoFound") : ""}`}
+            hint={t("common.details")}
             onConfirm={() => pushToast({ kind: "info", title: r.label, body: r.path })}
           />
         ))}
-        <ActionRow id="lib:add-games" icon={FolderPlus} label="Adicionar pasta de jogos instalados" desc="Cada pasta dentro dela é um jogo. C:\Games já é procurada sozinha." onConfirm={() => void addRoot("games")} />
-        <ActionRow id="lib:add-roms" icon={FolderPlus} label="Adicionar pasta de ROMs" onConfirm={() => void addRoot("roms")} />
-        <ActionRow id="lib:add-music" icon={FolderPlus} label="Adicionar pasta de música" onConfirm={() => void addRoot("music")} />
+        <ActionRow id="lib:add-games" icon={FolderPlus} label={t("settings.libraries.addGamesFolder")} desc={t("settings.libraries.addGamesFolderDesc")} onConfirm={() => void addRoot("games")} />
+        <ActionRow id="lib:add-roms" icon={FolderPlus} label={t("settings.libraries.addRomsFolder")} onConfirm={() => void addRoot("roms")} />
+        <ActionRow id="lib:add-music" icon={FolderPlus} label={t("settings.libraries.addMusicFolder")} onConfirm={() => void addRoot("music")} />
       </FormSection>
-      <FormSection title="Emuladores encontrados">
-        {emulators.value.filter((e: EmulatorProfile) => e.installed).length === 0 && <p class="t-caption">Nenhum emulador encontrado.</p>}
+      <FormSection title={t("settings.libraries.emulatorsSection")}>
+        {emulators.value.filter((e: EmulatorProfile) => e.installed).length === 0 && <p class="t-caption">{t("settings.libraries.noEmulators")}</p>}
         {emulators.value
           .filter((e) => e.installed)
           .map((e) => (
-            <ActionRow key={e.id} id={`lib:emu:${e.id}`} icon={Gamepad2} label={e.name} desc={e.platforms.join(", ")} hint="Caminho" onConfirm={() => pushToast({ kind: "info", title: e.name, body: e.executablePath })} />
+            <ActionRow key={e.id} id={`lib:emu:${e.id}`} icon={Gamepad2} label={e.name} desc={e.platforms.join(", ")} hint={t("settings.libraries.pathHint")} onConfirm={() => pushToast({ kind: "info", title: e.name, body: e.executablePath })} />
           ))}
-        <ActionRow id="lib:emus" icon={RefreshCw} label={busy ? "Procurando…" : "Procurar emuladores de novo"} disabled={busy} onConfirm={() => void refreshEmus()} />
+        <ActionRow id="lib:emus" icon={RefreshCw} label={busy ? t("editMedia.searching") : t("settings.libraries.rescanEmulators")} disabled={busy} onConfirm={() => void refreshEmus()} />
       </FormSection>
     </>
   );
@@ -518,15 +532,15 @@ function SecretRow(p: { id: string; label: string; desc?: string; secretKey: str
       icon={KeyRound}
       label={p.label}
       desc={p.desc}
-      value={has ? "salva" : ""}
+      value={has ? t("common.saved") : ""}
       secret
-      placeholder="Não informada"
+      placeholder={t("common.notProvided")}
       onChange={(v) => {
         api
           .setSecret(p.secretKey, v.trim())
           .then((keys) => {
             p.onSaved(keys);
-            pushToast({ kind: "success", title: v.trim() ? `${p.label} salva` : `${p.label} apagada` });
+            pushToast({ kind: "success", title: v.trim() ? t("settings.accounts.secretSaved", { label: p.label }) : t("settings.accounts.secretDeleted", { label: p.label }) });
             if (
               v.trim() &&
               ["steamgriddb_key", "igdb_client_id", "igdb_client_secret"].includes(p.secretKey) &&
@@ -536,7 +550,7 @@ function SecretRow(p: { id: string; label: string; desc?: string; secretKey: str
               void fillMissingArt(true);
             }
           })
-          .catch(fail("Não foi possível salvar"));
+          .catch(fail(t("common.couldNotSave")));
       }}
     />
   );
@@ -561,7 +575,7 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
     setWaiting(true);
     try {
       setStatus(await api.connectDrive());
-      pushToast({ kind: "success", title: "Google Drive conectado", body: "Escolha os jogos em Opções do jogo › Backup dos saves." });
+      pushToast({ kind: "success", title: t("settings.accounts.driveConnectedTitle"), body: t("settings.accounts.driveConnectedBody") });
     } catch {
       // The reason is already on screen.
     } finally {
@@ -572,41 +586,41 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
   const oneClickReady = Boolean(status?.brokerAvailable && !hasPersonal);
   const needsPersonal = status !== null && !status.hasClient && !status.connected;
   const desc = oneClickReady
-    ? "Entre direto com sua conta Google em 1 clique. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves."
+    ? t("settings.accounts.driveDescOneClick")
     : hasPersonal
-      ? "Usando sua chave própria do Google. O launcher só vê os arquivos que ele mesmo cria, na pasta Friendo Launcher Saves."
-      : "Guarde seus saves na pasta Friendo Launcher Saves do seu Drive. Quando o login direto estiver ativo no servidor compartilhado, basta 1 clique; você também pode usar uma chave própria.";
+      ? t("settings.accounts.driveDescPersonal")
+      : t("settings.accounts.driveDescFallback");
   return (
-    <FormSection title="Google Drive · backup dos saves" desc={desc}>
+    <FormSection title={t("settings.accounts.driveSection")} desc={desc}>
       {status?.connected ? (
         <ActionRow
           id="ac:gd:off"
           icon={CloudUpload}
-          label="Conectado"
+          label={t("settings.accounts.connected")}
           value={status.account ?? ""}
-          hint="Desconectar"
+          hint={t("settings.accounts.disconnect")}
           onConfirm={() =>
             askConfirm({
-              title: "Desconectar o Google Drive?",
-              body: "Os backups que já estão no seu Drive continuam lá.",
-              confirmLabel: "Desconectar",
+              title: t("settings.accounts.disconnectDriveTitle"),
+              body: t("settings.accounts.disconnectDriveBody"),
+              confirmLabel: t("settings.accounts.disconnect"),
               onConfirm: () => void api.disconnectDrive().then(setStatus).catch(() => {}),
             })
           }
         />
       ) : waiting ? (
-        <ActionRow id="ac:gd:wait" icon={CloudUpload} label="Esperando você permitir no navegador…" hint="Cancelar" onConfirm={() => void api.cancelDrive()} />
+        <ActionRow id="ac:gd:wait" icon={CloudUpload} label={t("settings.accounts.waitingBrowser")} hint={t("common.cancel")} onConfirm={() => void api.cancelDrive()} />
       ) : (
         <ActionRow
           id="ac:gd:on"
           icon={CloudUpload}
-          label={oneClickReady ? "Entrar com o Google" : "Conectar ao Google Drive"}
+          label={oneClickReady ? t("settings.accounts.signInGoogle") : t("settings.accounts.connectDrive")}
           desc={
             oneClickReady
-              ? "Abre o navegador para escolher sua conta Google."
+              ? t("settings.accounts.driveOneClickDesc")
               : needsPersonal
-                ? "Login direto ainda não ativo no servidor compartilhado. Abra Chave própria (avançado) abaixo."
-                : "Abre a tela do Google no navegador."
+                ? t("settings.accounts.driveNeedsPersonalDesc")
+                : t("settings.accounts.driveBrowserDesc")
           }
           disabled={!status?.hasClient}
           onConfirm={() => void connect()}
@@ -615,15 +629,15 @@ function GoogleDriveSection({ keys, onSaved }: { keys: string[]; onSaved: (keys:
       <ActionRow
         id="ac:gd:adv"
         icon={KeyRound}
-        label="Chave própria do Google (avançado)"
-        value={hasPersonal ? "Configurada" : showAdvanced ? "Ocultar" : "Opcional"}
+        label={t("settings.accounts.personalKey")}
+        value={hasPersonal ? t("settings.accounts.configured") : showAdvanced ? t("settings.accounts.hide") : t("settings.accounts.optional")}
         onConfirm={() => setShowAdvanced((v) => !v)}
       />
       {(showAdvanced || (needsPersonal && !status?.connected)) && (
         <>
-          <ActionRow id="ac:gd:help" icon={HelpCircle} label="Como pegar a chave do Google?" hint="Ver guia" onConfirm={showGoogleDriveGuide} />
-          <SecretRow id="ac:gd:id" label="Google Client ID" secretKey="google_drive_client_id" keys={keys} onSaved={onSaved} />
-          <SecretRow id="ac:gd:secret" label="Google Client Secret" secretKey="google_drive_client_secret" keys={keys} onSaved={onSaved} />
+          <ActionRow id="ac:gd:help" icon={HelpCircle} label={t("settings.accounts.howToGoogleKey")} hint={t("common.viewGuide")} onConfirm={showGoogleDriveGuide} />
+          <SecretRow id="ac:gd:id" label={t("settings.accounts.googleClientId")} secretKey="google_drive_client_id" keys={keys} onSaved={onSaved} />
+          <SecretRow id="ac:gd:secret" label={t("settings.accounts.googleClientSecret")} secretKey="google_drive_client_secret" keys={keys} onSaved={onSaved} />
         </>
       )}
     </FormSection>
@@ -648,9 +662,9 @@ function Contas() {
       profile.value = st.profile;
       friends.value = st.friends;
       voiceCall.value = st.voiceCall;
-      pushToast({ kind: "social", title: "Conectado ao Friendo Voice", body: st.profile.displayName });
+      pushToast({ kind: "social", title: t("settings.accounts.connectedVoice"), body: st.profile.displayName });
     } catch (e) {
-      fail("Não foi possível importar do app")(e);
+      fail(t("settings.accounts.importAppFailed"))(e);
     } finally {
       setBusy(false);
     }
@@ -658,10 +672,10 @@ function Contas() {
 
   const login = async () => {
     if (!s.friendoVoiceEmail) {
-      pushToast({ kind: "info", title: "Informe o e-mail primeiro" });
+      pushToast({ kind: "info", title: t("settings.accounts.enterEmailFirst") });
       return;
     }
-    const password = await askText({ title: "Senha do Friendo Voice", secret: true, submitLabel: "Entrar" });
+    const password = await askText({ title: t("settings.accounts.voicePasswordTitle"), secret: true, submitLabel: t("common.enter") });
     if (!password) return;
     setBusy(true);
     try {
@@ -669,17 +683,17 @@ function Contas() {
       profile.value = st.profile;
       friends.value = st.friends;
       voiceCall.value = st.voiceCall;
-      pushToast({ kind: "social", title: "Conectado ao Friendo Voice", body: st.profile.displayName });
+      pushToast({ kind: "social", title: t("settings.accounts.connectedVoice"), body: st.profile.displayName });
     } catch (e) {
-      fail("Não foi possível entrar")(e);
+      fail(t("settings.accounts.loginFailed"))(e);
     } finally {
       setBusy(false);
     }
   };
   const logout = () =>
     askConfirm({
-      title: "Sair do Friendo Voice?",
-      confirmLabel: "Sair",
+      title: t("settings.accounts.logoutVoiceTitle"),
+      confirmLabel: t("social.leave"),
       onConfirm: async () => {
         const st = await api.friendoLogout();
         profile.value = st.profile;
@@ -690,49 +704,49 @@ function Contas() {
 
   return (
     <>
-      <FormSection title="Perfil">
-        <TextRow id="ac:name" icon={UserRound} label="Nome" value={s.profileDisplayName} onChange={(v) => set({ profileDisplayName: v.trim() })} />
-        <TextRow id="ac:status" label="Recado" value={s.profileCustomStatus} placeholder="Sem recado" onChange={(v) => set({ profileCustomStatus: v })} />
+      <FormSection title={t("nav.profile")}>
+        <TextRow id="ac:name" icon={UserRound} label={t("organizer.name")} value={s.profileDisplayName} onChange={(v) => set({ profileDisplayName: v.trim() })} />
+        <TextRow id="ac:status" label={t("social.customStatus")} value={s.profileCustomStatus} placeholder={t("settings.accounts.noCustomStatus")} onChange={(v) => set({ profileCustomStatus: v })} />
       </FormSection>
-      <FormSection title="Friendo Voice" desc={connected ? `Conectado como ${profile.value.displayName}` : "Amigos, canais e salas de voz"}>
+      <FormSection title={t("nav.voice")} desc={connected ? t("settings.accounts.connectedAs", { name: profile.value.displayName }) : t("settings.accounts.voiceDesc")}>
         {connected ? (
-          <ActionRow id="ac:fv:logout" icon={LogOut} label="Sair da conta" danger onConfirm={logout} />
+          <ActionRow id="ac:fv:logout" icon={LogOut} label={t("settings.accounts.signOut")} danger onConfirm={logout} />
         ) : (
           <>
             <ActionRow
               id="ac:fv:app"
               icon={Link2}
-              label={busy ? "Conectando…" : "Conectar pelo app Friendo Voice instalado"}
-              desc={fvInstalled ? "App detectado neste PC — importa sua sessão em 1 clique" : "Usa a conta já logada no aplicativo Friendo Voice (se instalado)"}
+              label={busy ? t("settings.accounts.connecting") : t("settings.accounts.connectFromApp")}
+              desc={fvInstalled ? t("settings.accounts.appDetectedDesc") : t("settings.accounts.appFallbackDesc")}
               disabled={busy}
               onConfirm={() => void connectFromApp()}
             />
-            <TextRow id="ac:fv:email" label="E-mail" value={s.friendoVoiceEmail} onChange={(v) => set({ friendoVoiceEmail: v.trim() })} />
-            <ActionRow id="ac:fv:login" icon={LogIn} label={busy ? "Entrando…" : "Entrar com e-mail e senha"} disabled={busy} hint="Entrar" onConfirm={() => void login()} />
+            <TextRow id="ac:fv:email" label={t("settings.accounts.email")} value={s.friendoVoiceEmail} onChange={(v) => set({ friendoVoiceEmail: v.trim() })} />
+            <ActionRow id="ac:fv:login" icon={LogIn} label={busy ? t("settings.accounts.signingIn") : t("settings.accounts.signInEmailPassword")} disabled={busy} hint={t("common.enter")} onConfirm={() => void login()} />
           </>
         )}
-        {connected && <ActionRow id="ac:player" icon={UserRound} label="Troféus e contas vinculadas" onConfirm={() => pushScreen("achievements")} />}
-        <ToggleRow id="ac:discord" label="Mostrar o jogo no Discord" value={s.discordRpcEnabled} onChange={(v) => set({ discordRpcEnabled: v })} />
+        {connected && <ActionRow id="ac:player" icon={UserRound} label={t("settings.accounts.trophiesAndAccounts")} onConfirm={() => pushScreen("achievements")} />}
+        <ToggleRow id="ac:discord" label={t("settings.accounts.discordRpc")} value={s.discordRpcEnabled} onChange={(v) => set({ discordRpcEnabled: v })} />
       </FormSection>
-      <FormSection title="RetroAchievements" desc="Conquistas de jogos de emulador">
-        <ToggleRow id="ac:ra" label="Usar RetroAchievements" value={s.raEnabled} onChange={(v) => set({ raEnabled: v })} />
-        <TextRow id="ac:ra:user" label="Usuário" value={s.raUsername} onChange={(v) => set({ raUsername: v.trim() })} />
-        <SecretRow id="ac:ra:key" label="Chave da Web API" desc="retroachievements.org › Configurações" secretKey="ra_api_key" keys={keys} onSaved={setKeys} />
-        <ToggleRow id="ac:ra:hc" label="Só modo hardcore" value={s.raHardcoreOnly} onChange={(v) => set({ raHardcoreOnly: v })} />
+      <FormSection title="RetroAchievements" desc={t("settings.accounts.raDesc")}>
+        <ToggleRow id="ac:ra" label={t("settings.accounts.useRa")} value={s.raEnabled} onChange={(v) => set({ raEnabled: v })} />
+        <TextRow id="ac:ra:user" label={t("settings.accounts.username")} value={s.raUsername} onChange={(v) => set({ raUsername: v.trim() })} />
+        <SecretRow id="ac:ra:key" label={t("settings.accounts.webApiKey")} desc={t("settings.accounts.raKeyDesc")} secretKey="ra_api_key" keys={keys} onSaved={setKeys} />
+        <ToggleRow id="ac:ra:hc" label={t("settings.accounts.hardcoreOnly")} value={s.raHardcoreOnly} onChange={(v) => set({ raHardcoreOnly: v })} />
       </FormSection>
       <GoogleDriveSection keys={keys} onSaved={setKeys} />
-      <FormSection title="Steam · acesso direto opcional" desc="Se você já vinculou a Steam no Friendo Voice, a aba Troféus funciona sem estas chaves.">
-        <SecretRow id="ac:steam:key" label="Chave da Web API" secretKey="steam_api_key" keys={keys} onSaved={setKeys} />
+      <FormSection title={t("settings.accounts.steamDirectSection")} desc={t("settings.accounts.steamDirectDesc")}>
+        <SecretRow id="ac:steam:key" label={t("settings.accounts.webApiKey")} secretKey="steam_api_key" keys={keys} onSaved={setKeys} />
         <SecretRow id="ac:steam:id" label="SteamID64" secretKey="steam_id64" keys={keys} onSaved={setKeys} />
       </FormSection>
       <FormSection
-        title="Artes e metadados (SteamGridDB e IGDB)"
-        desc="O serviço compartilhado já baixa capas, wallpapers, logos, banners, sinopses, notas e trailers sem precisar criar conta. Chaves próprias abaixo são opcionais e têm prioridade."
+        title={t("settings.accounts.metadataSection")}
+        desc={t("settings.accounts.metadataDesc")}
       >
         <ToggleRow
           id="ac:proxy"
-          label="Serviço compartilhado de artes e metadados"
-          desc="Usa o servidor oficial do Friendo Launcher (SteamGridDB + IGDB) quando não houver chave pessoal salva"
+          label={t("settings.accounts.sharedProxy")}
+          desc={t("settings.accounts.sharedProxyDesc")}
           value={s.sharedMetadataProxyEnabled}
           onChange={(v) => {
             void updateSettingsPatch({ sharedMetadataProxyEnabled: v })
@@ -744,11 +758,11 @@ function Contas() {
               .catch(() => {});
           }}
         />
-        <SecretRow id="ac:sgdb" label="SteamGridDB (chave pessoal opcional)" secretKey="steamgriddb_key" keys={keys} onSaved={setKeys} />
-        <ActionRow id="ac:sgdb:help" icon={HelpCircle} label="Como pegar a chave do SteamGridDB?" hint="Ver guia" onConfirm={showSteamGridDbGuide} />
-        <SecretRow id="ac:igdb:id" label="IGDB Client ID (opcional)" secretKey="igdb_client_id" keys={keys} onSaved={setKeys} />
-        <SecretRow id="ac:igdb:secret" label="IGDB Client Secret (opcional)" secretKey="igdb_client_secret" keys={keys} onSaved={setKeys} />
-        <ActionRow id="ac:igdb:help" icon={HelpCircle} label="Como pegar as chaves da IGDB?" hint="Ver guia" onConfirm={showIgdbGuide} />
+        <SecretRow id="ac:sgdb" label={t("settings.accounts.sgdbOptional")} secretKey="steamgriddb_key" keys={keys} onSaved={setKeys} />
+        <ActionRow id="ac:sgdb:help" icon={HelpCircle} label={t("settings.accounts.howToSgdb")} hint={t("common.viewGuide")} onConfirm={showSteamGridDbGuide} />
+        <SecretRow id="ac:igdb:id" label={t("settings.accounts.igdbIdOptional")} secretKey="igdb_client_id" keys={keys} onSaved={setKeys} />
+        <SecretRow id="ac:igdb:secret" label={t("settings.accounts.igdbSecretOptional")} secretKey="igdb_client_secret" keys={keys} onSaved={setKeys} />
+        <ActionRow id="ac:igdb:help" icon={HelpCircle} label={t("settings.accounts.howToIgdb")} hint={t("common.viewGuide")} onConfirm={showIgdbGuide} />
       </FormSection>
     </>
   );
@@ -760,20 +774,20 @@ function Contas() {
 function Notificacoes() {
   const s = settings.value;
   return (
-    <FormSection title="Avisos">
-      <ToggleRow id="nt:on" label="Notificações" value={s.notificationsEnabled} onChange={(v) => set({ notificationsEnabled: v })} />
-      <ToggleRow id="nt:sound" label="Som das notificações" value={s.notificationSoundEnabled} onChange={(v) => set({ notificationSoundEnabled: v })} />
-      <ToggleRow id="nt:dnd" label="Não perturbe" desc="Silencia tudo, menos conquistas" value={s.doNotDisturb} onChange={(v) => set({ doNotDisturb: v })} />
-      <ToggleRow id="nt:online" label="Amigo ficou online" value={s.friendOnlineNotifications} onChange={(v) => set({ friendOnlineNotifications: v })} />
-      <ToggleRow id="nt:playing" label="Amigo começou a jogar" value={s.friendPlayingNotifications} onChange={(v) => set({ friendPlayingNotifications: v })} />
-      <ToggleRow id="nt:ach" label="Conquista desbloqueada" value={s.raUnlockNotifications} onChange={(v) => set({ raUnlockNotifications: v })} />
+    <FormSection title={t("settings.notifications.title")}>
+      <ToggleRow id="nt:on" label={t("settings.notifications.enable")} value={s.notificationsEnabled} onChange={(v) => set({ notificationsEnabled: v })} />
+      <ToggleRow id="nt:sound" label={t("settings.notifications.sound")} value={s.notificationSoundEnabled} onChange={(v) => set({ notificationSoundEnabled: v })} />
+      <ToggleRow id="nt:dnd" label={t("settings.notifications.dnd")} desc={t("settings.notifications.dndDesc")} value={s.doNotDisturb} onChange={(v) => set({ doNotDisturb: v })} />
+      <ToggleRow id="nt:online" label={t("settings.notifications.friendOnline")} value={s.friendOnlineNotifications} onChange={(v) => set({ friendOnlineNotifications: v })} />
+      <ToggleRow id="nt:playing" label={t("settings.notifications.friendPlaying")} value={s.friendPlayingNotifications} onChange={(v) => set({ friendPlayingNotifications: v })} />
+      <ToggleRow id="nt:ach" label={t("settings.notifications.achievement")} value={s.raUnlockNotifications} onChange={(v) => set({ raUnlockNotifications: v })} />
       <ActionRow
         id="nt:test"
         icon={Bell}
-        label="Enviar notificação de teste"
-        hint="Testar"
+        label={t("settings.notifications.sendTest")}
+        hint={t("settings.notifications.testHint")}
         onConfirm={() => {
-          api.triggerTestNotification().catch(fail("Não foi possível testar"));
+          api.triggerTestNotification().catch(fail(t("settings.notifications.testFailed")));
         }}
       />
     </FormSection>
@@ -836,7 +850,7 @@ function Sistema() {
       if (!aliveRef.current || reqId !== previewSeqRef.current) {
         return { status: "stale" };
       }
-      const msg = err instanceof Error ? err.message : String(err ?? "Não foi possível consultar os processos.");
+      const msg = localizeError(err);
       setMgPreviewLoading(false);
       setMgPreviewError(msg);
       return { status: "error" };
@@ -870,7 +884,7 @@ function Sistema() {
         modoGamer.value = st;
         refreshModoGamerPreview();
       })
-      .catch(fail("Modo Gamer falhou"));
+      .catch(fail(t("settings.system.modoGamerFailed")));
   };
 
   const toggleCandidate = (name: string, include: boolean) => {
@@ -902,7 +916,7 @@ function Sistema() {
         modoGamer.value = st;
         refreshModoGamerPreview();
       })
-      .catch(fail("Modo Gamer falhou"));
+      .catch(fail(t("settings.system.modoGamerFailed")));
   };
 
   const confirmActivateModoGamer = async () => {
@@ -918,7 +932,7 @@ function Sistema() {
       return;
     }
     if (result.status === "error") {
-      fail("Modo Gamer falhou")("Não foi possível verificar os processos em execução agora.");
+      pushToast({ kind: "error", title: t("settings.system.modoGamerFailed"), body: t("settings.system.modoGamerCheckError") });
       return;
     }
     const currentPreview = result.preview;
@@ -929,23 +943,21 @@ function Sistema() {
     const lines: string[] = [];
     if (runningSelected.length > 0) {
       lines.push(
-        `Processos em execução que serão pausados (${runningSelected.length}, ~${currentPreview.estimatedRamMb} MB):`,
+        t("settings.system.modoGamerConfirmRunning", { count: runningSelected.length, ram: currentPreview.estimatedRamMb }),
         ...runningSelected.map((c) => `• ${c.name} (${c.ramMb} MB)`),
       );
     } else {
-      lines.push("Nenhum dos processos selecionados está em execução neste momento.");
+      lines.push(t("settings.system.modoGamerConfirmNoneRunning"));
     }
     if (wslOn) {
-      lines.push("• WSL: máquinas Linux ativas serão desligadas (wsl --shutdown).");
+      lines.push(t("settings.system.modoGamerConfirmWsl"));
     }
-    lines.push(
-      "Os processos são apenas pausados de forma reversível (nada é encerrado à força) e restaurados automaticamente ao fechar o jogo ou desligar o Modo Gamer.",
-    );
+    lines.push(t("settings.system.modoGamerConfirmFooter"));
     const selectedNames = selectedCandidates.map((c) => c.name);
     askConfirm({
-      title: "Ligar Modo Gamer agora?",
+      title: t("settings.system.modoGamerConfirmTitle"),
       body: lines.join("\n"),
-      confirmLabel: "Pausar e ligar",
+      confirmLabel: t("settings.system.modoGamerConfirmBtn"),
       onConfirm: async () => {
         setMgBusy(true);
         try {
@@ -954,13 +966,13 @@ function Sistema() {
           refreshModoGamerPreview();
           pushToast({
             kind: "success",
-            title: "Modo Gamer ativo",
+            title: t("settings.system.modoGamerActiveTitle"),
             body: st.suspendedProcesses.length
-              ? `${st.suspendedProcesses.length} pausados · ${st.freedRamMb} MB liberados`
-              : "Ativado sem processos pendentes.",
+              ? t("settings.system.modoGamerActiveBody", { count: st.suspendedProcesses.length, ram: st.freedRamMb })
+              : t("settings.system.modoGamerActiveNone"),
           });
         } catch (e) {
-          fail("Modo Gamer falhou")(e);
+          fail(t("settings.system.modoGamerFailed"))(e);
         } finally {
           setMgBusy(false);
         }
@@ -975,95 +987,105 @@ function Sistema() {
       .then((m) => {
         modoGamer.value = m;
         refreshModoGamerPreview();
-        pushToast({ kind: "success", title: "Modo Gamer desligado", body: "Todos os processos pausados foram restaurados." });
+        pushToast({ kind: "success", title: t("settings.system.modoGamerOffTitle"), body: t("settings.system.modoGamerOffBody") });
       })
-      .catch(fail("Modo Gamer falhou"))
+      .catch(fail(t("settings.system.modoGamerFailed")))
       .finally(() => setMgBusy(false));
   };
 
   const mg = modoGamer.value;
   const activePausedDesc = mg.suspendedProcesses.length > 0
-    ? `${mg.suspendedProcesses.length} ${mg.suspendedProcesses.length === 1 ? "processo pausado" : "processos pausados"}: ${mg.suspendedProcesses.join(", ")}`
-    : "Modo Gamer ativo (nenhum processo da lista estava em execução).";
+    ? t("settings.system.modoGamerPausedSummary", { count: mg.suspendedProcesses.length, list: mg.suspendedProcesses.join(", ") })
+    : t("settings.system.modoGamerActiveIdle");
   const idleBoostDesc = mgPreview
     ? mgPreview.runningSelectedCount > 0
-      ? `${mgPreview.runningSelectedCount} ${mgPreview.runningSelectedCount === 1 ? "processo selecionado em execução" : "processos selecionados em execução"} (~${mgPreview.estimatedRamMb} MB). Confirma antes de pausar.`
-      : "Nenhum processo selecionado está em execução agora. Confirma antes de ativar."
-    : "Pede confirmação mostrando os processos antes de pausar.";
+      ? t("settings.system.modoGamerIdleSelected", { count: mgPreview.runningSelectedCount, ram: mgPreview.estimatedRamMb })
+      : t("settings.system.modoGamerIdleNone")
+    : t("settings.system.modoGamerIdleFallback");
 
   const checkUpdates = async () => {
     const r = await checkForAppUpdate();
     if (r.status === "available" && r.latestVersion) {
       pushToast({
         kind: "info",
-        title: `Versão ${r.latestVersion} disponível`,
-        body: r.canAutoInstall ? "Pressione novamente para baixar e instalar." : "Pressione novamente para abrir no GitHub.",
+        title: t("settings.system.versionAvailable", { version: r.latestVersion }),
+        body: r.canAutoInstall ? t("settings.system.pressAgainInstall") : t("settings.system.pressAgainGithub"),
       });
     } else if (r.status === "up-to-date") {
-      pushToast({ kind: "success", title: "Você está na versão mais nova", body: `v${r.currentVersion}` });
+      pushToast({ kind: "success", title: t("settings.system.upToDate"), body: `v${r.currentVersion}` });
     } else if (r.status === "error") {
-      fail("Não foi possível verificar")(r.error ?? "erro desconhecido");
+      fail(t("settings.system.checkFailed"))(r.error ?? t("common.unknownError"));
     }
   };
   const runInstall = async () => {
     const ok = await installAppUpdate();
     if (!ok && appUpdateState.value.error) {
-      fail("Atualização falhou")(appUpdateState.value.error);
+      fail(t("settings.system.updateFailed"))(appUpdateState.value.error);
     }
   };
   const updateLabel =
     upd.status === "checking"
-      ? "Procurando atualização…"
+      ? t("settings.system.checkingUpdates")
       : upd.status === "downloading"
         ? upd.progressPercent !== null
-          ? `Baixando e instalando (${upd.progressPercent}%)…`
-          : "Baixando e instalando…"
+          ? t("settings.system.downloadingPct", { pct: upd.progressPercent })
+          : t("settings.system.downloading")
         : upd.status === "available" && upd.latestVersion
           ? upd.canAutoInstall
-            ? `Instalar atualização v${upd.latestVersion}`
-            : `Baixar versão v${upd.latestVersion}`
-          : "Procurar atualização";
+            ? t("settings.system.installUpdate", { version: upd.latestVersion })
+            : t("settings.system.downloadVersion", { version: upd.latestVersion })
+          : t("settings.system.checkUpdates");
   const updateDesc =
     upd.status === "available"
       ? upd.canAutoInstall
-        ? "Baixa, valida a assinatura e reinicia o launcher automaticamente."
-        : "Abre a página da versão mais recente no GitHub."
-      : "Verifica novas versões direto no GitHub Releases.";
+        ? t("settings.system.autoInstallDesc")
+        : t("settings.system.githubReleaseDesc")
+      : t("settings.system.checkUpdatesDesc");
   const updateValue =
     upd.status === "available" && upd.latestVersion
       ? `v${upd.currentVersion} → v${upd.latestVersion}`
       : `v${upd.currentVersion}`;
   const backup = async () => {
-    const out = await api.pickSaveFile(`friendo-launcher-backup-${new Date().toISOString().slice(0, 10)}.zip`, [{ name: "Backup", extensions: ["zip"] }]);
+    const out = await api.pickSaveFile(`friendo-launcher-backup-${new Date().toISOString().slice(0, 10)}.zip`, [{ name: t("settings.system.backupFilter"), extensions: ["zip"] }]);
     if (!out) return;
     try {
       const r = await api.exportBackupZip(out);
-      pushToast({ kind: "success", title: "Backup salvo", body: `${r.path} · ${(r.sizeBytes / 1e6).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB` });
+      pushToast({ kind: "success", title: t("settings.system.backupSaved"), body: `${r.path} · ${formatNumber(r.sizeBytes / 1e6, { maximumFractionDigits: 1 })} MB` });
     } catch (e) {
-      fail("Backup falhou")(e);
+      fail(t("settings.system.backupFailed"))(e);
     }
   };
   const restore = async () => {
-    const zip = await api.pickFile([{ name: "Backup", extensions: ["zip"] }]);
+    const zip = await api.pickFile([{ name: t("settings.system.backupFilter"), extensions: ["zip"] }]);
     if (!zip) return;
     askConfirm({
-      title: "Restaurar este backup?",
-      body: "Ajustes, biblioteca e temas atuais serão substituídos. O launcher reinicia depois.",
-      confirmLabel: "Restaurar",
+      title: t("settings.system.restoreConfirmTitle"),
+      body: t("settings.system.restoreConfirmBody"),
+      confirmLabel: t("common.restore"),
       onConfirm: async () => {
         try {
           const r = await api.restoreBackupZip(zip);
           if (!r.restored) throw new Error(r.message);
-          pushToast({ kind: "success", title: "Backup restaurado", body: r.message });
+          pushToast({ kind: "success", title: t("settings.system.backupRestored"), body: localizeBackendText(r.message) });
         } catch (e) {
-          fail("Não foi possível restaurar")(e);
+          fail(t("settings.system.restoreFailed"))(e);
         }
       },
     });
   };
   return (
     <>
-      <FormSection title="Modo Gamer" desc="Pausa de forma reversível apenas apps de segundo plano escolhidos por você e restaura tudo ao sair do jogo.">
+      <FormSection title={t("settings.system.languageSection")} desc={t("settings.system.languageDesc")}>
+        <PickerRow
+          id="sy:language"
+          icon={Globe}
+          label={t("settings.system.languageLabel")}
+          value={s.language}
+          options={languageOptions()}
+          onChange={(v) => set({ language: v })}
+        />
+      </FormSection>
+      <FormSection title={t("settings.system.modoGamerTitle")} desc={t("settings.system.modoGamerDesc")}>
         <p
           class="t-caption"
           style={{
@@ -1079,23 +1101,23 @@ function Sistema() {
           }}
         >
           <ShieldCheck size={18} strokeWidth={2} style={{ flexShrink: 0 }} />
-          <span>Processos essenciais (Windows, drivers de vídeo/áudio, Friendo Launcher e Friendo Voice) são sempre protegidos e nunca encerrados.</span>
+          <span>{t("settings.system.modoGamerProtectedBanner")}</span>
         </p>
-        <ToggleRow id="sy:boost" icon={Zap} label="Ligar ao abrir um jogo" value={s.modoGamerAutoBoost} onChange={(v) => updateModoGamerFlag({ modoGamerAutoBoost: v })} />
+        <ToggleRow id="sy:boost" icon={Zap} label={t("settings.system.modoGamerAuto")} value={s.modoGamerAutoBoost} onChange={(v) => updateModoGamerFlag({ modoGamerAutoBoost: v })} />
         <ToggleRow
           id="sy:wsl"
-          label="Desligar o WSL junto"
-          desc="Libera a memória das máquinas Linux do WSL enquanto o Modo Gamer estiver ligado"
+          label={t("settings.system.modoGamerWsl")}
+          desc={t("settings.system.modoGamerWslDesc")}
           value={s.modoGamerWslShutdown}
           onChange={(v) => updateModoGamerFlag({ modoGamerWslShutdown: v })}
         />
         <ActionRow
           id="sy:boostnow"
           icon={Zap}
-          label={mg.active ? "Desligar e restaurar agora" : "Ligar agora"}
+          label={mg.active ? t("settings.system.modoGamerDisableNow") : t("settings.system.modoGamerEnableNow")}
           desc={mg.active ? activePausedDesc : idleBoostDesc}
-          value={mg.active ? `${mg.freedRamMb} MB livres` : mgPreview && mgPreview.runningSelectedCount > 0 ? `~${mgPreview.estimatedRamMb} MB` : undefined}
-          hint={mg.active ? "Restaurar" : "Revisar e ligar"}
+          value={mg.active ? t("settings.system.modoGamerFreeRam", { ram: mg.freedRamMb }) : mgPreview && mgPreview.runningSelectedCount > 0 ? `~${mgPreview.estimatedRamMb} MB` : undefined}
+          hint={mg.active ? t("common.restore") : t("settings.system.modoGamerReviewEnable")}
           disabled={mgBusy}
           onConfirm={() => {
             if (mg.active) deactivateModoGamer();
@@ -1103,34 +1125,34 @@ function Sistema() {
           }}
         />
       </FormSection>
-      <FormSection title="Processos gerenciados pelo Modo Gamer" desc="Desmarque qualquer programa que você queira manter rodando mesmo com o Modo Gamer ativo.">
+      <FormSection title={t("settings.system.modoGamerProcessesTitle")} desc={t("settings.system.modoGamerProcessesDesc")}>
         {mgPreview === null && mgPreviewLoading ? (
-          <p class="t-caption" role="status">Verificando processos em execução…</p>
+          <p class="t-caption" role="status">{t("settings.system.modoGamerLoading")}</p>
         ) : mgPreview === null && mgPreviewError ? (
           <ActionRow
             id="sy:mg:retry"
             icon={RefreshCw}
-            label="Não foi possível carregar os processos"
+            label={t("settings.system.modoGamerLoadFailed")}
             desc={mgPreviewError}
-            hint="Tentar novamente"
+            hint={t("overlay.stream.tryAgain")}
             onConfirm={refreshModoGamerPreview}
           />
         ) : mgPreview === null ? (
-          <p class="t-caption">Nenhum processo configurado.</p>
+          <p class="t-caption">{t("settings.system.modoGamerNoProcesses")}</p>
         ) : (
           mgPreview.candidates.map((c) => {
             const safeId = `sy:mg:${c.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
             const statusDesc = c.running
               ? c.instanceCount > 1
-                ? `Em execução (${c.instanceCount} instâncias) · ${c.ramMb} MB`
-                : `Em execução · ${c.ramMb} MB`
-              : "Fechado agora";
+                ? t("settings.system.modoGamerRunningMany", { count: c.instanceCount, ram: c.ramMb })
+                : t("settings.system.modoGamerRunningOne", { ram: c.ramMb })
+              : t("settings.system.modoGamerClosed");
             return (
               <ToggleRow
                 key={c.name}
                 id={safeId}
                 label={c.name}
-                desc={c.protected ? "Protegido pelo sistema" : statusDesc}
+                desc={c.protected ? t("settings.system.modoGamerProtected") : statusDesc}
                 value={c.selected && !c.protected}
                 disabled={c.protected || mgBusy}
                 onChange={(v) => toggleCandidate(c.name, v)}
@@ -1139,18 +1161,18 @@ function Sistema() {
           })
         )}
       </FormSection>
-      <FormSection title="Dados">
-        <ActionRow id="sy:backup" icon={Archive} label="Fazer backup" desc="Biblioteca, ajustes, temas e artes num .zip" onConfirm={() => void backup()} />
-        <ActionRow id="sy:restore" icon={HardDrive} label="Restaurar backup" onConfirm={() => void restore()} />
+      <FormSection title={t("settings.system.dataSection")}>
+        <ActionRow id="sy:backup" icon={Archive} label={t("settings.system.createBackup")} desc={t("settings.system.createBackupDesc")} onConfirm={() => void backup()} />
+        <ActionRow id="sy:restore" icon={HardDrive} label={t("settings.system.restoreBackup")} onConfirm={() => void restore()} />
       </FormSection>
-      <FormSection title="Sobre e atualizações">
+      <FormSection title={t("settings.system.aboutSection")}>
         <ActionRow
           id="sy:update"
           icon={RefreshCw}
           label={updateLabel}
           desc={updateDesc}
           value={updateValue}
-          hint={upd.status === "available" ? "Instalar" : "Verificar"}
+          hint={upd.status === "available" ? t("common.install") : t("common.check")}
           disabled={upd.status === "checking" || upd.status === "downloading"}
           onConfirm={() => {
             if (upd.status === "available") void runInstall();
@@ -1160,7 +1182,7 @@ function Sistema() {
         <ActionRow
           id="sy:onboarding"
           icon={RotateCcw}
-          label="Refazer a configuração inicial"
+          label={t("settings.system.redoOnboarding")}
           onConfirm={() => pushScreen("onboarding")}
         />
       </FormSection>
@@ -1198,7 +1220,7 @@ export function SettingsScreen({ entry }: ScreenProps) {
   useHints([]);
   const Content = CONTENT[section] ?? Aparencia;
   return (
-    <SplitPage title="Ajustes" nav={SECTIONS} active={section} onSelect={setSection}>
+    <SplitPage title={t("nav.settings")} nav={settingsSections()} active={section} onSelect={setSection}>
       <Content />
     </SplitPage>
   );

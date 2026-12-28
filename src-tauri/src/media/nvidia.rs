@@ -447,7 +447,7 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     pub fn press(_ctrl: bool, _alt: bool, _shift: bool, _win: bool, _vk: u16) -> anyhow::Result<()> {
-        anyhow::bail!("só no Windows")
+        anyhow::bail!("{}", crate::i18n::msg("err.replay.windows_only"))
     }
 }
 

@@ -56,7 +56,7 @@ pub struct Credentials {
 pub struct Expired;
 impl std::fmt::Display for Expired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("A ligação com o Google Drive venceu. Conecte de novo em Ajustes › Contas.")
+        f.write_str("@@i18n:err.saves.drive_session_expired")
     }
 }
 impl std::error::Error for Expired {}
@@ -104,10 +104,12 @@ async fn checked(response: Response) -> Result<Response> {
     }
     let text = response.text().await.unwrap_or_default();
     bail!(match status {
-        _ if text.contains("accessNotConfigured") || text.contains("SERVICE_DISABLED") => "Falta ativar a Google Drive API no seu projeto do Google.".into(),
-        _ if text.contains("storageQuotaExceeded") => "O seu Google Drive está cheio.".into(),
-        StatusCode::NOT_FOUND => "Este backup não está mais no Google Drive.".into(),
-        s => format!("O Google Drive respondeu com erro {}.", s.as_u16()),
+        _ if text.contains("accessNotConfigured") || text.contains("SERVICE_DISABLED") => {
+            crate::i18n::msg("err.saves.drive_api_disabled")
+        }
+        _ if text.contains("storageQuotaExceeded") => crate::i18n::msg("err.saves.drive_quota_full"),
+        StatusCode::NOT_FOUND => crate::i18n::msg("err.saves.drive_backup_missing"),
+        s => crate::i18n::msg_params("err.saves.drive_http_status", json!({ "status": s.as_u16() })),
     })
 }
 
@@ -127,7 +129,10 @@ impl Drive {
     }
 
     fn remember(&self, refresh: &str, token: &Value) -> Result<String> {
-        let access = token["access_token"].as_str().ok_or_else(|| anyhow!("resposta inesperada do Google"))?.to_string();
+        let access = token["access_token"]
+            .as_str()
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_unexpected")))?
+            .to_string();
         let ends = Instant::now() + Duration::from_secs(token["expires_in"].as_u64().unwrap_or(3600).saturating_sub(120));
         *self.access.lock().unwrap_or_else(|e| e.into_inner()) = Some((refresh.into(), access.clone(), ends));
         Ok(access)
@@ -136,16 +141,25 @@ impl Drive {
     fn map_token_error(body: &Value) -> anyhow::Error {
         match body["error"].as_str().unwrap_or_default() {
             "invalid_grant" => Expired.into(),
-            "invalid_client" | "unauthorized_client" => anyhow!("O Google não reconheceu o Client ID e o Client Secret. Confira os dois."),
-            "oauth_not_configured" => anyhow!("A entrada direta pelo Google ainda não foi ativada no servidor compartilhado. Use a opção Chave própria ou ative no servidor."),
-            other => anyhow!("O Google recusou a ligação ({other})."),
+            "invalid_client" | "unauthorized_client" => anyhow!(crate::i18n::msg("err.saves.drive_invalid_client")),
+            "oauth_not_configured" => anyhow!(crate::i18n::msg("err.saves.drive_oauth_not_configured")),
+            other => anyhow!(crate::i18n::msg_params("err.saves.drive_refused", json!({ "reason": other }))),
         }
     }
 
     async fn token(&self, form: &[(&str, &str)]) -> Result<Value> {
-        let response = self.http.post(&self.at.token).form(form).send().await.context("sem conexão com o Google")?;
+        let response = self
+            .http
+            .post(&self.at.token)
+            .form(form)
+            .send()
+            .await
+            .context(crate::i18n::msg("err.saves.drive_no_connection"))?;
         let ok = response.status().is_success();
-        let body: Value = response.json().await.context("resposta inesperada do Google")?;
+        let body: Value = response
+            .json()
+            .await
+            .context(crate::i18n::msg("err.saves.drive_unexpected"))?;
         if ok {
             return Ok(body);
         }
@@ -154,9 +168,18 @@ impl Drive {
 
     async fn broker_post(&self, broker_url: &str, path: &str, payload: &Value) -> Result<Value> {
         let url = format!("{}/{path}", broker_url.trim_end_matches('/'));
-        let response = self.http.post(url).json(payload).send().await.context("sem conexão com o serviço de login do Google")?;
+        let response = self
+            .http
+            .post(url)
+            .json(payload)
+            .send()
+            .await
+            .context(crate::i18n::msg("err.saves.drive_broker_unreachable"))?;
         let ok = response.status().is_success();
-        let body: Value = response.json().await.context("resposta inesperada do serviço de login")?;
+        let body: Value = response
+            .json()
+            .await
+            .context(crate::i18n::msg("err.saves.drive_unexpected"))?;
         if ok {
             return Ok(body);
         }
@@ -174,14 +197,23 @@ impl Drive {
             .timeout(Duration::from_secs(4))
             .send()
             .await
-            .context("sem conexão com o servidor compartilhado")?;
+            .context(crate::i18n::msg("err.saves.drive_broker_unreachable"))?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         if !response.status().is_success() {
-            bail!("servidor compartilhado respondeu com erro {}", response.status().as_u16());
+            bail!(
+                "{}",
+                crate::i18n::msg_params(
+                    "err.saves.drive_broker_status",
+                    json!({ "status": response.status().as_u16() })
+                )
+            );
         }
-        let body: Value = response.json().await.context("resposta inesperada do servidor")?;
+        let body: Value = response
+            .json()
+            .await
+            .context(crate::i18n::msg("err.saves.drive_unexpected"))?;
         let enabled = body["enabled"].as_bool().unwrap_or(false);
         let client_id = body["clientId"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         Ok(if enabled { client_id } else { None })
@@ -190,12 +222,22 @@ impl Drive {
     /// Opens Google's sign-in in the user's browser and waits for the answer on this PC only.
     /// Returns the refresh token.
     pub async fn connect(&self, who: &Credentials, open: impl FnOnce(&str) -> Result<()>) -> Result<String> {
+        self.connect_with_locale(who, crate::i18n::LOCALE_PT_BR, open).await
+    }
+
+    /// Same as [`Self::connect`], localizing the browser callback confirmation page.
+    pub async fn connect_with_locale(
+        &self,
+        who: &Credentials,
+        locale: &str,
+        open: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<String> {
         let using_broker = who.broker_url.as_deref().is_some() && who.client_secret.is_empty();
         let client_id = if using_broker {
             let broker = who.broker_url.as_deref().unwrap_or_default();
             self.broker_config(broker)
                 .await?
-                .ok_or_else(|| anyhow!("A entrada direta pelo Google ainda não está ativa no servidor compartilhado. Abra Chave própria (avançado) para conectar com sua chave."))?
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_broker_inactive")))?
         } else {
             who.client_id.clone()
         };
@@ -218,7 +260,9 @@ impl Drive {
             ],
         )?;
         open(url.as_str())?;
-        let code = tokio::time::timeout(LOGIN_WAIT, answer(&listener, &state)).await.map_err(|_| anyhow!("O tempo para permitir no navegador acabou."))??;
+        let code = tokio::time::timeout(LOGIN_WAIT, answer(&listener, &state, locale))
+            .await
+            .map_err(|_| anyhow!(crate::i18n::msg("err.saves.drive_login_timeout")))??;
         let token = if let Some(broker) = who.broker_url.as_deref().filter(|_| using_broker) {
             self.broker_post(
                 broker,
@@ -238,9 +282,11 @@ impl Drive {
             .await?
         };
         if !token["scope"].as_str().unwrap_or_default().split(' ').any(|s| s == SCOPE) {
-            bail!("Faltou marcar a permissão do Google Drive na tela do Google.");
+            bail!("{}", crate::i18n::msg("err.saves.drive_missing_scope"));
         }
-        let refresh = token["refresh_token"].as_str().ok_or_else(|| anyhow!("O Google não devolveu uma ligação duradoura. Tente de novo."))?;
+        let refresh = token["refresh_token"]
+            .as_str()
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_no_refresh_token")))?;
         self.remember(refresh, &token)?;
         Ok(refresh.into())
     }
@@ -284,13 +330,22 @@ impl Drive {
 
     async fn get(&self, who: &Credentials, path: &str, query: &[(&str, &str)]) -> Result<Response> {
         let access = self.access(who).await?;
-        checked(self.http.get(format!("{}/{path}", self.at.api)).bearer_auth(access).query(query).send().await.context("sem conexão com o Google Drive")?).await
+        checked(
+            self.http
+                .get(format!("{}/{path}", self.at.api))
+                .bearer_auth(access)
+                .query(query)
+                .send()
+                .await
+                .context(crate::i18n::msg("err.saves.drive_no_connection"))?,
+        )
+        .await
     }
 
     /// The address of the connected account, to show whose Drive it is.
     pub async fn account(&self, who: &Credentials) -> Result<String> {
         let about: Value = self.get(who, "about", &[("fields", "user(emailAddress)")]).await?.json().await?;
-        Ok(about["user"]["emailAddress"].as_str().unwrap_or("conta do Google").into())
+        Ok(about["user"]["emailAddress"].as_str().unwrap_or("Google").into())
     }
 
     async fn folder(&self, who: &Credentials) -> Result<String> {
@@ -302,7 +357,10 @@ impl Drive {
         let body = json!({ "name": FOLDER, "mimeType": "application/vnd.google-apps.folder", "appProperties": { "friendo": "saves" } });
         let made = self.http.post(format!("{}/files", self.at.api)).bearer_auth(self.access(who).await?).json(&body).send().await?;
         let made: Value = checked(made).await?.json().await?;
-        made["id"].as_str().map(Into::into).ok_or_else(|| anyhow!("resposta inesperada do Google Drive"))
+        made["id"]
+            .as_str()
+            .map(Into::into)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_unexpected")))
     }
 
     /// The backups of a game, from every PC, the newest first.
@@ -331,7 +389,8 @@ impl Drive {
             }
             let page: Value = self.get(who, "files", &query).await?.json().await?;
             let files: Vec<File> = match page.get("files") {
-                Some(v) => serde_json::from_value(v.clone()).context("resposta inesperada do Google Drive")?,
+                Some(v) => serde_json::from_value(v.clone())
+                    .context(crate::i18n::msg("err.saves.drive_unexpected"))?,
                 None => vec![],
             };
             all.extend(files.into_iter().map(|f| {
@@ -359,7 +418,7 @@ impl Drive {
     pub async fn upload(&self, who: &Credentials, file: &Path, label: &Label<'_>) -> Result<()> {
         let total = tokio::fs::metadata(file).await?.len();
         if total == 0 {
-            bail!("O backup está vazio.");
+            bail!("{}", crate::i18n::msg("err.saves.drive_empty_backup"));
         }
         let folder = self.folder(who).await?;
         // Google allows 124 bytes for each key with its value.
@@ -384,12 +443,18 @@ impl Drive {
             .json(&body)
             .send()
             .await
-            .context("sem conexão com o Google Drive")?;
-        let session = checked(started).await?.headers().get("location").and_then(|l| l.to_str().ok()).map(String::from).ok_or_else(|| anyhow!("resposta inesperada do Google Drive"))?;
+            .context(crate::i18n::msg("err.saves.drive_no_connection"))?;
+        let session = checked(started)
+            .await?
+            .headers()
+            .get("location")
+            .and_then(|l| l.to_str().ok())
+            .map(String::from)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_unexpected")))?;
         // The session address carries permission to write: only Google may have given it.
         let (to, from) = (Url::parse(&session)?, Url::parse(&self.at.upload)?);
         if to.scheme() != from.scheme() || to.host_str() != from.host_str() {
-            bail!("resposta inesperada do Google Drive");
+            bail!("{}", crate::i18n::msg("err.saves.drive_unexpected"));
         }
         let mut input = tokio::fs::File::open(file).await?;
         let (mut at, mut failures) = (0u64, 0u32);
@@ -404,7 +469,11 @@ impl Drive {
                 other => {
                     failures += 1;
                     if failures > 4 {
-                        return Err(other.err().map(Into::into).unwrap_or_else(|| anyhow!("O Google Drive está fora do ar."))).context("O envio para o Google Drive falhou");
+                        return Err(other
+                            .err()
+                            .map(Into::into)
+                            .unwrap_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_down"))))
+                        .context(crate::i18n::msg("err.saves.drive_upload_failed"));
                     }
                     tokio::time::sleep(Duration::from_millis(500 << failures)).await;
                     // Asks how much arrived.
@@ -417,14 +486,14 @@ impl Drive {
                     let received = answer.headers().get("range").and_then(|r| r.to_str().ok()).and_then(|r| r.rsplit_once('-')).and_then(|(_, n)| n.parse::<u64>().ok());
                     let next = received.map_or(0, |n| n + 1);
                     if next >= total {
-                        bail!("resposta inesperada do Google Drive");
+                        bail!("{}", crate::i18n::msg("err.saves.drive_unexpected"));
                     }
                     if next > at {
                         failures = 0;
                     } else {
                         failures += 1;
                         if failures > 4 {
-                            bail!("O envio para o Google Drive não avança.");
+                            bail!("{}", crate::i18n::msg("err.saves.drive_upload_stalled"));
                         }
                     }
                     at = next;
@@ -440,15 +509,19 @@ impl Drive {
 
     pub async fn download(&self, who: &Credentials, id: &str, to: &Path) -> Result<()> {
         if !valid_id(id) {
-            bail!("backup inválido");
+            bail!("{}", crate::i18n::msg("err.saves.invalid_backup"));
         }
         let mut response = self.get(who, &format!("files/{id}"), &[("alt", "media")]).await?;
         let mut out = tokio::fs::File::create(to).await?;
         let mut total = 0u64;
-        while let Some(bytes) = response.chunk().await.context("a conexão com o Google Drive caiu")? {
+        while let Some(bytes) = response
+            .chunk()
+            .await
+            .context(crate::i18n::msg("err.saves.drive_connection_dropped"))?
+        {
             total += bytes.len() as u64;
             if total > MAX_DOWNLOAD {
-                bail!("O backup é grande demais.");
+                bail!("{}", crate::i18n::msg("err.saves.backup_too_large"));
             }
             out.write_all(&bytes).await?;
         }
@@ -458,7 +531,7 @@ impl Drive {
 
     pub async fn delete(&self, who: &Credentials, id: &str) -> Result<()> {
         if !valid_id(id) {
-            bail!("backup inválido");
+            bail!("{}", crate::i18n::msg("err.saves.invalid_backup"));
         }
         checked(self.http.delete(format!("{}/files/{id}", self.at.api)).bearer_auth(self.access(who).await?).send().await?).await?;
         Ok(())
@@ -466,7 +539,8 @@ impl Drive {
 }
 
 /// Waits for Google to send the browser back with the code.
-async fn answer(listener: &TcpListener, state: &str) -> Result<String> {
+async fn answer(listener: &TcpListener, state: &str, locale: &str) -> Result<String> {
+    let en = crate::i18n::is_english(locale);
     loop {
         let (mut socket, _) = listener.accept().await?;
         let (mut request, mut buf) = (Vec::new(), [0u8; 4096]);
@@ -486,15 +560,33 @@ async fn answer(listener: &TcpListener, state: &str) -> Result<String> {
             Url::parse("http://127.0.0.1").and_then(|u| u.join(target)).map(|u| u.query_pairs().into_owned().collect()).unwrap_or_default();
         let ours = params.get("state").is_some_and(|s| s == state);
         let (status, text) = match (ours, params.get("code")) {
-            (true, Some(_)) => ("200 OK", "Pronto! Pode fechar esta aba e voltar ao Friendo Launcher."),
-            (true, None) => ("200 OK", "O Google Drive não foi conectado. Volte ao Friendo Launcher para tentar de novo."),
+            (true, Some(_)) => (
+                "200 OK",
+                if en {
+                    "Done! You can close this tab and return to Friendo Launcher."
+                } else {
+                    "Pronto! Pode fechar esta aba e voltar ao Friendo Launcher."
+                },
+            ),
+            (true, None) => (
+                "200 OK",
+                if en {
+                    "Google Drive wasn't connected. Return to Friendo Launcher to try again."
+                } else {
+                    "O Google Drive não foi conectado. Volte ao Friendo Launcher para tentar de novo."
+                },
+            ),
             _ => ("404 Not Found", ""),
         };
-        let page = format!("<!doctype html><meta charset=utf-8><title>Friendo Launcher</title><body style=\"font:20px system-ui;padding:3rem\">{text}");
+        let lang_attr = if en { "en" } else { "pt-BR" };
+        let page = format!("<!doctype html><html lang=\"{lang_attr}\"><meta charset=utf-8><title>Friendo Launcher</title><body style=\"font:20px system-ui;padding:3rem\">{text}");
         let _ = socket.write_all(format!("HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len()).as_bytes()).await;
         let _ = socket.shutdown().await;
         if ours {
-            return params.get("code").cloned().ok_or_else(|| anyhow!("A permissão não foi dada no Google."));
+            return params
+                .get("code")
+                .cloned()
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_permission_denied")));
         }
     }
 }

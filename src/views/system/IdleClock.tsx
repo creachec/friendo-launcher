@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import type { ScreenProps } from "../../shell/Outlet";
+import { formatDate, formatTime } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { closeScreen } from "../../nav/router";
 import { useHints } from "../../ui/hints";
@@ -20,9 +21,9 @@ export function IdleClock({ entry }: ScreenProps) {
 
   return (
     <div class="idle-clock" onClick={wake}>
-      <div class="idle-clock-time t-num">{now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</div>
+      <div class="idle-clock-time t-num">{formatTime(now, { hour: "2-digit", minute: "2-digit" })}</div>
       <div class="idle-clock-date t-title">
-        {now.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long" })}
+        {formatDate(now, { weekday: "long", day: "2-digit", month: "long" })}
       </div>
     </div>
   );

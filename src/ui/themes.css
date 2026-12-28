@@ -236,8 +236,8 @@ html[data-motion="none"] .bubble-item {
   min-height: 100%;
 }
 .cover-info {
-  align-self: end;
-  padding: 0 var(--pad-x) 1.5rem;
+  align-self: safe end;
+  padding: 0.75rem var(--pad-x) 0.5rem;
   max-width: 70rem;
   animation: cover-info-in 380ms var(--ease-out) both;
 }
@@ -252,8 +252,8 @@ html[data-motion="none"] .bubble-item {
   }
 }
 .cover-title {
-  margin: 0.25rem 0 0.75rem;
-  font-size: clamp(3rem, 4.4vw, 5.5rem);
+  margin: 0.25rem 0 0.5rem;
+  font-size: clamp(2.4rem, 4.2vw, 5.2rem);
   line-height: 1;
   letter-spacing: -0.01em;
 }
@@ -263,12 +263,12 @@ html[data-motion="none"] .bubble-item {
   gap: 2rem;
   overflow-x: auto;
   overflow-y: visible;
-  padding: 7rem var(--pad-x) 4.5rem calc(var(--pad-x) + 1.75rem);
+  padding: 6.5rem var(--pad-x) clamp(1.5rem, 3vh, 3.5rem) calc(var(--pad-x) + 1.75rem);
   scroll-padding-inline: calc(var(--pad-x) + 1.75rem);
   scrollbar-width: none;
 }
 .cover-row .tile {
-  --tile-w: 15rem;
+  --tile-w: clamp(11rem, 20.5vh, 15rem);
   transition:
     transform var(--dur) var(--ease-spring),
     opacity var(--dur);

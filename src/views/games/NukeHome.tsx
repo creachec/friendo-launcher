@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Info, Play } from "lucide-preact";
 import type { GameRecord } from "../../types";
+import { compareLocale, formatDate, locale, t } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, focusedId } from "../../nav/focus";
 import { stageGameId } from "../../shell/stage";
@@ -30,12 +31,12 @@ export function slotStyle(d: number): { transform: string; opacity: number; zInd
 
 const DAY = 86_400_000;
 export function lastPlayedLabel(at: number | null, now = Date.now()): string {
-  if (!at) return "Nunca";
-  const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+  if (!at) return t("nuke.never");
+  const midnight = (ts: number) => new Date(ts).setHours(0, 0, 0, 0);
   const days = Math.round((midnight(now) - midnight(at)) / DAY);
-  if (days <= 0) return "Hoje";
-  if (days === 1) return "Ontem";
-  return days < 30 ? `Há ${days} dias` : new Date(at).toLocaleDateString("pt-BR");
+  if (days <= 0) return t("nuke.today");
+  if (days === 1) return t("nuke.yesterday");
+  return days < 30 ? t("nuke.daysAgo", { days }) : formatDate(at);
 }
 
 function Title({ game }: { game: GameRecord }) {
@@ -52,11 +53,11 @@ function Gauges({ game }: { game: GameRecord }) {
   return (
     <dl class="nuke-gauges">
       <div>
-        <dt>Tempo de jogo</dt>
-        <dd>{time > 0 ? formatPlayTime(time) : "Nenhum"}</dd>
+        <dt>{t("nuke.playTime")}</dt>
+        <dd>{time > 0 ? formatPlayTime(time) : t("nuke.none")}</dd>
       </div>
       <div>
-        <dt>Última vez</dt>
+        <dt>{t("nuke.lastPlayed")}</dt>
         <dd>{lastPlayedLabel(lastPlayed(game))}</dd>
       </div>
       {count && (
@@ -68,7 +69,7 @@ function Gauges({ game }: { game: GameRecord }) {
             </svg>
           )}
           <span>
-            <dt>Conquistas</dt>
+            <dt>{t("nav.achievements")}</dt>
             <dd>{count.earned}{count.total > 0 && <small> / {count.total}</small>}</dd>
           </span>
         </div>
@@ -79,9 +80,10 @@ function Gauges({ game }: { game: GameRecord }) {
 
 /** Início of the Nuke theme: covers queue up on the reactor floor, the selected one in front. */
 export function NukeInicio() {
+  const lang = locale.value;
   const list = useMemo(
-    () => [...libraryGames.value].sort((a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || a.sortKey.localeCompare(b.sortKey)),
-    [libraryGames.value],
+    () => [...libraryGames.value].sort((a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || compareLocale(a.sortKey, b.sortKey)),
+    [libraryGames.value, lang],
   );
   const index = Math.max(0, list.findIndex((g) => g.id === stageGameId.value));
   const game = list[index];
@@ -136,7 +138,7 @@ export function NukeInicio() {
     <div class="nuke-home" data-blasting={blasting}>
       <section class="nuke-info" key={game.id}>
         <span class="t-label nuke-tag">
-          <b class="t-num">{String(index + 1).padStart(3, "0")}</b> de {list.length}
+          <b class="t-num">{String(index + 1).padStart(3, "0")}</b> {t("playerHub.ofTotal", { total: list.length }).trim()}
           <i />
           {game.platformLabel || providerDisplayName(game.provider)}
           {game.genres[0] && <><i />{game.genres[0]}</>}
@@ -145,10 +147,10 @@ export function NukeInicio() {
         <Gauges game={game} />
       </section>
       <div class="hero-actions nuke-actions">
-        <Button id="nuke-play" group="nuke-actions" label="Jogar" icon={Play} variant="primary" onConfirm={() => void playGame(game)} />
-        <Button id="nuke-details" group="nuke-actions" label="Detalhes" icon={Info} onConfirm={() => openGameDetails(game)} />
+        <Button id="nuke-play" group="nuke-actions" label={t("common.play")} icon={Play} variant="primary" onConfirm={() => void playGame(game)} />
+        <Button id="nuke-details" group="nuke-actions" label={t("common.details")} icon={Info} onConfirm={() => openGameDetails(game)} />
       </div>
-      <div class="nuke-line" role="list" aria-label="Seus jogos" onWheel={onWheel}>
+      <div class="nuke-line" role="list" aria-label={t("home.yourGames")} onWheel={onWheel}>
         {list.slice(from, index + AHEAD + 1).map((g, i) => {
           const d = from + i - index;
           return (
@@ -166,7 +168,7 @@ export function NukeInicio() {
                 group="nuke-line"
                 game={g}
                 autoFocus={d === 0}
-                hintConfirm="Jogar"
+                hintConfirm={t("common.play")}
                 onConfirm={() => (d === 0 ? void playGame(g) : void focusById(`nuke:${g.id}`, { scroll: false }))}
                 onOptions={() => openGameOptions(g)}
                 onSelect={() => openEditMedia(g)}

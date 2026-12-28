@@ -8,6 +8,7 @@ import { PickerRow, ToggleRow } from "../../ui/form";
 import { MenuRow } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import * as api from "../../api/tauri";
+import { localizeError, t } from "../../i18n";
 import { pushToast } from "../../ui/toast";
 import { openEditMedia, openGameDetails, playGame } from "./gameActions";
 
@@ -23,7 +24,7 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
       <>
         <div class="screen-overlay" onClick={close} />
         <aside class="sheet panel-strong">
-          <div class="t-title">Jogo não encontrado</div>
+          <div class="t-title">{t("common.gameNotFound")}</div>
         </aside>
       </>
     );
@@ -32,11 +33,11 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
   const done = s.completedGames.includes(game.id);
   const args = s.launchOptions[game.id] || "";
   const editOptions = async () => {
-    const raw = await askText({ title:"Opções de inicialização", initial:args, placeholder:"Ex.: -windowed   •   Apague para restaurar", maxLength:512, submitLabel:"Salvar" });
+    const raw = await askText({ title: t("gameOptions.launchOptionsTitle"), initial:args, placeholder: t("gameOptions.launchOptionsPlaceholder"), maxLength:512, submitLabel: t("common.save") });
     if (raw === null) return;
     const value = raw.trim();
     if (new TextEncoder().encode(value).length > 512 || value.split('"').length % 2 === 0 || /[\x00-\x1f]/.test(value)) {
-      pushToast({kind:"error",title:"Opções inválidas",body:"Confira as aspas e use até 512 bytes em uma linha."});
+      pushToast({kind:"error",title:t("gameOptions.invalidOptionsTitle"),body:t("gameOptions.invalidOptionsBody")});
       return;
     }
     const launchOptions = { ...settings.peek().launchOptions };
@@ -46,7 +47,7 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
   return (
     <>
       <div class="screen-overlay" onClick={close} />
-      <aside class="sheet panel-strong" aria-label={`Opções de ${game.title}`}>
+      <aside class="sheet panel-strong" aria-label={t("gameOptions.ariaLabel", { title: game.title })}>
         <div class="menu-title">
           <div class="t-label">{game.platformLabel}</div>
           <div class="t-title">{game.title}</div>
@@ -54,7 +55,7 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
         <MenuRow
           id="go:play"
           icon={Play}
-          label="Jogar"
+          label={t("common.play")}
           autoFocus
           onConfirm={() => {
             close();
@@ -64,7 +65,7 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
         <MenuRow
           id="go:details"
           icon={Info}
-          label="Detalhes"
+          label={t("common.details")}
           onConfirm={() => {
             close();
             openGameDetails(game);
@@ -73,25 +74,25 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
         <MenuRow
           id="go:fav"
           icon={game.favorite ? HeartOff : Heart}
-          label={game.favorite ? "Remover dos favoritos" : "Favoritar"}
+          label={game.favorite ? t("gameOptions.removeFavorite") : t("game.addFavorite")}
           onConfirm={() => void toggleFavoriteGame(game.id)}
         />
         {game.provider !== "windows_app" && <>
-          <MenuRow id="go:history" icon={Clock3} label="Histórico de sessões" onConfirm={() => {
+          <MenuRow id="go:history" icon={Clock3} label={t("gameOptions.sessionHistory")} onConfirm={() => {
             close();
             pushScreen("session-history", { gameId: game.id, gameTitle: game.title }, { single: false });
           }} />
-          <MenuRow id="go:saves" icon={CloudUpload} label="Backup dos saves" onConfirm={() => {
+          <MenuRow id="go:saves" icon={CloudUpload} label={t("gameOptions.saveBackups")} onConfirm={() => {
             close();
             pushScreen("game-saves", { gameId: game.id }, { single: false });
           }} />
-          <MenuRow id="go:later" icon={Bookmark} label={later ? "Tirar de Jogar depois" : "Jogar depois"}
-            value={later ? "Na fila" : undefined}
+          <MenuRow id="go:later" icon={Bookmark} label={later ? t("gameOptions.removePlayLater") : t("tile.playLater")}
+            value={later ? t("organizer.inQueue") : undefined}
             onConfirm={() => void updateSettingsPatch({ playLater: later ? s.playLater.filter(id => id !== game.id) : [...s.playLater,game.id] })} />
-          <MenuRow id="go:done" icon={BadgeCheck} label={done ? "Desmarcar como zerado" : "Marcar como zerado"}
-            value={done ? "Zerado" : undefined}
+          <MenuRow id="go:done" icon={BadgeCheck} label={done ? t("gameOptions.unmarkCompleted") : t("gameOptions.markCompleted")}
+            value={done ? t("tile.completed") : undefined}
             onConfirm={() => void updateSettingsPatch({ completedGames:done ? s.completedGames.filter(id=>id !== game.id) : [...s.completedGames,game.id] })} />
-          <PickerRow id="go:couch" group="menu" label="Jogadores no sofá" icon={Sofa}
+          <PickerRow id="go:couch" group="menu" label={t("organizer.couchPlayers")} icon={Sofa}
             value={
               game.maxLocalPlayers && game.maxLocalPlayers >= 2
                 ? String(game.maxLocalPlayers)
@@ -102,8 +103,8 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
                     : "auto"
             }
             options={[
-              { id: "auto", label: "Automático" },
-              { id: "1", label: "Só 1 jogador" },
+              { id: "auto", label: t("common.auto") },
+              { id: "1", label: t("gameOptions.couchOnlyOne") },
               ...Array.from(
                 new Set([
                   2,
@@ -114,7 +115,7 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
                 ]),
               )
                 .sort((a, b) => a - b)
-                .map((n) => ({ id: String(n), label: `Até ${n} no sofá` })),
+                .map((n) => ({ id: String(n), label: t("gameOptions.couchUpTo", { count: n }) })),
             ]}
             onChange={(v) => {
               const max = v === "auto" ? null : Number(v);
@@ -130,31 +131,35 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
                 }
                 pushToast({
                   kind: "success",
-                  title: "No sofá atualizado",
-                  body: max === null ? "Voltou para detecção automática." : max === 1 ? `${game.title} marcado para 1 jogador.` : `${game.title}: até ${max} no sofá.`,
+                  title: t("gameOptions.couchUpdatedTitle"),
+                  body: max === null
+                    ? t("gameOptions.couchUpdatedAuto")
+                    : max === 1
+                      ? t("gameOptions.couchUpdatedOne", { title: game.title })
+                      : t("gameOptions.couchUpdatedMany", { title: game.title, count: max }),
                 });
               }).catch((err) => {
-                pushToast({ kind: "error", title: "Não foi possível salvar", body: String(err) });
+                pushToast({ kind: "error", title: t("common.couldNotSave"), body: localizeError(err) });
               });
             }} />
-          <PickerRow id="go:rating" group="menu" label="Minha nota" icon={Star}
-            value={String(s.gameRatings[game.id] || 0)} options={Array.from({length:6},(_,i)=>({id:String(i),label:i ? "★".repeat(i) : "Sem nota"}))}
+          <PickerRow id="go:rating" group="menu" label={t("tile.myRating")} icon={Star}
+            value={String(s.gameRatings[game.id] || 0)} options={Array.from({length:6},(_,i)=>({id:String(i),label:i ? "★".repeat(i) : t("gameOptions.noRating")}))}
             onChange={v => {
               const gameRatings = {...s.gameRatings};
               if (+v) gameRatings[game.id] = +v; else delete gameRatings[game.id];
               void updateSettingsPatch({gameRatings});
             }} />
-          {supportsOptions(game) && <MenuRow id="go:args" icon={SlidersHorizontal} label="Inicialização"
-            hint="Editar opções" value={args ? "Personalizada" : "Padrão"} onConfirm={() => void editOptions()} />}
+          {supportsOptions(game) && <MenuRow id="go:args" icon={SlidersHorizontal} label={t("gameOptions.launch")}
+            hint={t("gameOptions.editOptions")} value={args ? t("common.customFem") : t("common.default")} onConfirm={() => void editOptions()} />}
           {supportsOptions(game) && <p class="t-caption" style={{padding:"0 1rem",overflowWrap:"anywhere"}}>
             {args && <b>{args} · </b>}
-            {game.provider === "steam" ? "Opções extras pela Steam." : "Com opções, abre o .exe direto. Alguns jogos exigem a loja."} Apague para restaurar.
+            {game.provider === "steam" ? t("gameOptions.steamArgsNote") : t("gameOptions.directArgsNote")} {t("gameOptions.clearToReset")}
           </p>}
         </>}
         <MenuRow
           id="go:media"
           icon={Image}
-          label="Editar mídia"
+          label={t("tile.editMedia")}
           onConfirm={() => {
             close();
             openEditMedia(game);
@@ -164,8 +169,8 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
           <ToggleRow
             id="go:hud-pause"
             group="menu"
-            label="Pausar jogo no HUD"
-            desc="Só para jogos offline. Evite em partidas online ou com antitrapaça."
+            label={t("gameOptions.hudPause")}
+            desc={t("gameOptions.hudPauseDesc")}
             value={pausedGames.includes(game.id)}
             onChange={(on) => void updateSettingsPatch({
               hudPauseGameIds: on ? [...pausedGames, game.id] : pausedGames.filter(id => id !== game.id),
@@ -176,11 +181,11 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
         <MenuRow
           id="go:hide"
           icon={game.hidden ? Eye : EyeOff}
-          label={game.hidden ? "Mostrar na biblioteca" : "Ocultar da biblioteca"}
+          label={game.hidden ? t("gameOptions.showInLibrary") : t("gameOptions.hideFromLibrary")}
           onConfirm={() => {
             close();
             void saveGameRecord({ ...game, hidden: !game.hidden }).then(() =>
-              pushToast({ kind: "success", title: game.hidden ? "Jogo visível de novo" : "Jogo ocultado", body: game.title }),
+              pushToast({ kind: "success", title: game.hidden ? t("gameOptions.unhiddenToast") : t("gameOptions.hiddenToast"), body: game.title }),
             );
           }}
         />

@@ -798,7 +798,7 @@ mod windows_capture {
     pub(super) fn save_hdr_avif(frame: &HdrFrame, dest_path: &Path) -> Result<()> {
         let exe = crate::media::game_stream::find_voice_tools()
             .0
-            .ok_or_else(|| anyhow!("ffmpeg não encontrado"))?;
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.hdr.ffmpeg_missing")))?;
         let parent = dest_path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -939,7 +939,7 @@ pub fn save_hdr_avif(frame: &HdrFrame, dest_path: &Path) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = (frame, dest_path);
-        anyhow::bail!("captura HDR AVIF disponível apenas no Windows")
+        anyhow::bail!("{}", crate::i18n::msg("err.hdr.windows_only"))
     }
 }
 

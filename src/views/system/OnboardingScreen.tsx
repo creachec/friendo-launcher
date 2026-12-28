@@ -5,6 +5,7 @@ import {
   Check,
   FolderPlus,
   Gamepad2,
+  Globe,
   HelpCircle,
   KeyRound,
   Link2,
@@ -16,6 +17,7 @@ import type { LibraryRoot } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import type { Action } from "../../nav/actions";
 import * as api from "../../api/tauri";
+import { languageOptions, localizeError, t } from "../../i18n";
 import { soundEngine } from "../../audio/soundEngine";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
@@ -33,7 +35,7 @@ import {
   updateSettingsPatch,
   voiceCall,
 } from "../../state/appStore";
-import { FACTORY_THEMES } from "../../theme/manifest";
+import { FACTORY_THEMES, themeDescription, themeName } from "../../theme/manifest";
 import { Button } from "../../ui/controls";
 import { ActionRow, FormSection, PickerRow, TextRow, ToggleRow } from "../../ui/form";
 import { Glyph } from "../../ui/Glyph";
@@ -43,7 +45,13 @@ import { pushToast } from "../../ui/toast";
 import { scanLibraries } from "../games/gameActions";
 import { showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
 
-const STEPS = ["Perfil", "Tema", "Controle", "Bibliotecas", "Contas"];
+const STEP_KEYS = [
+  "onboarding.step.profile",
+  "onboarding.step.theme",
+  "onboarding.step.controller",
+  "onboarding.step.libraries",
+  "onboarding.step.accounts",
+] as const;
 
 function ThemePick(p: { id: string; name: string; desc: string; active: boolean; autoFocus?: boolean; onPick: () => void }) {
   // Only apply the theme when explicitly confirmed (A / Enter / click), never while scrolling focus.
@@ -54,7 +62,7 @@ function ThemePick(p: { id: string; name: string; desc: string; active: boolean;
     onConfirm: p.onPick,
   });
   return (
-    <button ref={ref} {...props} type="button" class="theme-card ob-theme" aria-pressed={p.active} data-hint-confirm="Aplicar tema">
+    <button ref={ref} {...props} type="button" class="theme-card ob-theme" aria-pressed={p.active} data-hint-confirm={t("onboarding.applyTheme")}>
       <span class="theme-name">
         {p.name}
         {p.active && <Check size={18} style={{ marginLeft: "0.45rem", verticalAlign: "-0.12em" }} />}
@@ -80,14 +88,12 @@ function ControllerTest({
     <div class="ob-pad" data-testing={testing ? "" : undefined}>
       <div class="ob-pad-head">
         <p class="t-body" style={{ margin: 0 }}>
-          {testing
-            ? "Modo de teste ativo: aperte qualquer botão do controle. Aperte B duas vezes rápido, Esc ou clique em Encerrar teste."
-            : "Clique em Testar controle para testar todos os botões sem mexer no menu."}
+          {testing ? t("onboarding.padTestActive") : t("onboarding.padTestIdle")}
         </p>
         <Button
           id="ob:test-pad"
           icon={Gamepad2}
-          label={testing ? "Encerrar teste" : "Testar controle"}
+          label={testing ? t("onboarding.endTest") : t("onboarding.testController")}
           variant={testing ? "primary" : "secondary"}
           autoFocus={!testing}
           onConfirm={onToggle}
@@ -102,8 +108,8 @@ function ControllerTest({
       </div>
       <p class="t-caption" style={{ margin: 0 }}>
         {inputSource.value === "gamepad"
-          ? `Controle detectado: ${padFamily.value === "playstation" ? "PlayStation" : padFamily.value === "switch" ? "Nintendo" : "Xbox"}`
-          : "Nenhum controle usado ainda — o teclado também funciona."}
+          ? t("onboarding.padDetected", { family: padFamily.value === "playstation" ? "PlayStation" : padFamily.value === "switch" ? "Nintendo" : "Xbox" })
+          : t("onboarding.noPadYet")}
       </p>
     </div>
   );
@@ -130,7 +136,7 @@ export function OnboardingScreen({ entry }: ScreenProps) {
     setTestingPad(false);
     const next = step + d;
     if (next < 0) return;
-    if (next >= STEPS.length) finish();
+    if (next >= STEP_KEYS.length) finish();
     else setStep(next);
   };
 
@@ -178,10 +184,10 @@ export function OnboardingScreen({ entry }: ScreenProps) {
 
   useHints(
     step === 2 && testingPad
-      ? [{ action: "back", label: "2× B ou Esc: sair do teste" }]
+      ? [{ action: "back", label: t("onboarding.exitTestHint") }]
       : [
-          { action: "start", label: step === STEPS.length - 1 ? "Concluir" : "Próximo" },
-          ...(step > 0 ? [{ action: "back" as const, label: "Anterior" }] : []),
+          { action: "start", label: step === STEP_KEYS.length - 1 ? t("common.finish") : t("common.next") },
+          ...(step > 0 ? [{ action: "back" as const, label: t("common.previous") }] : []),
         ],
   );
 
@@ -206,9 +212,9 @@ export function OnboardingScreen({ entry }: ScreenProps) {
       profile.value = st.profile;
       friends.value = st.friends;
       voiceCall.value = st.voiceCall;
-      pushToast({ kind: "social", title: "Conectado ao Friendo Voice", body: st.profile.displayName });
+      pushToast({ kind: "social", title: t("settings.accounts.connectedVoice"), body: st.profile.displayName });
     } catch (e) {
-      pushToast({ kind: "error", title: "Não foi possível importar do app", body: String(e) });
+      pushToast({ kind: "error", title: t("settings.accounts.importAppFailed"), body: localizeError(e) });
     } finally {
       setFvBusy(false);
     }
@@ -216,10 +222,10 @@ export function OnboardingScreen({ entry }: ScreenProps) {
 
   const login = async () => {
     if (!s.friendoVoiceEmail.trim()) {
-      pushToast({ kind: "info", title: "Informe o e-mail primeiro" });
+      pushToast({ kind: "info", title: t("settings.accounts.enterEmailFirst") });
       return;
     }
-    const password = await askText({ title: "Senha do Friendo Voice", secret: true, submitLabel: "Entrar" });
+    const password = await askText({ title: t("settings.accounts.voicePasswordTitle"), secret: true, submitLabel: t("common.enter") });
     if (!password) return;
     setFvBusy(true);
     try {
@@ -227,9 +233,9 @@ export function OnboardingScreen({ entry }: ScreenProps) {
       profile.value = st.profile;
       friends.value = st.friends;
       voiceCall.value = st.voiceCall;
-      pushToast({ kind: "social", title: "Conectado ao Friendo Voice", body: st.profile.displayName });
+      pushToast({ kind: "social", title: t("settings.accounts.connectedVoice"), body: st.profile.displayName });
     } catch (e) {
-      pushToast({ kind: "error", title: "Não foi possível entrar", body: String(e) });
+      pushToast({ kind: "error", title: t("settings.accounts.loginFailed"), body: localizeError(e) });
     } finally {
       setFvBusy(false);
     }
@@ -241,12 +247,12 @@ export function OnboardingScreen({ entry }: ScreenProps) {
       .setSecret(secretKey, trimmed)
       .then((keys) => {
         setSecretKeys(keys);
-        pushToast({ kind: "success", title: trimmed ? `${label} salva` : `${label} apagada` });
+        pushToast({ kind: "success", title: trimmed ? t("settings.accounts.secretSaved", { label }) : t("settings.accounts.secretDeleted", { label }) });
         if (trimmed && api.isTauriRuntime() && games.value.length > 0) {
           void fillMissingArt(true);
         }
       })
-      .catch((e) => pushToast({ kind: "error", title: "Não foi possível salvar", body: String(e) }));
+      .catch((e) => pushToast({ kind: "error", title: t("common.couldNotSave"), body: localizeError(e) }));
   };
 
   const hasSecret = (k: string) => secretKeys.includes(k);
@@ -254,33 +260,41 @@ export function OnboardingScreen({ entry }: ScreenProps) {
   return (
     <div class="onboarding">
       <div class="ob-card panel-strong">
-        <ol class="ob-steps" aria-label="Passos">
-          {STEPS.map((name, i) => (
-            <li key={name} data-state={i < step ? "done" : i === step ? "now" : "next"}>
+        <ol class="ob-steps" aria-label={t("onboarding.stepsAria")}>
+          {STEP_KEYS.map((key, i) => (
+            <li key={key} data-state={i < step ? "done" : i === step ? "now" : "next"}>
               <span class="t-num">{i < step ? <Check /> : i + 1}</span>
-              {name}
+              {t(key)}
             </li>
           ))}
         </ol>
         <div class="ob-body" key={step}>
           {step === 0 && (
             <>
-              <h1 class="t-section">Bem-vindo ao Friendo Launcher</h1>
-              <p class="t-body ob-lead">Seus jogos do PC, de todas as lojas e emuladores, num lugar feito para a TV e o controle.</p>
-              <FormSection title="Perfil e tela">
+              <h1 class="t-section">{t("onboarding.welcomeTitle")}</h1>
+              <p class="t-body ob-lead">{t("onboarding.welcomeLead")}</p>
+              <FormSection title={t("onboarding.profileSection")}>
+                <PickerRow
+                  id="ob:language"
+                  icon={Globe}
+                  label={t("settings.system.languageLabel")}
+                  value={s.language}
+                  options={languageOptions()}
+                  autoFocus
+                  onChange={(v) => void updateSettingsPatch({ language: v })}
+                />
                 <TextRow
                   id="ob:name"
                   icon={UserRound}
-                  label="Como você quer ser chamado?"
-                  placeholder="Jogador"
+                  label={t("onboarding.nameLabel")}
+                  placeholder={t("common.playerDefault")}
                   value={s.profileDisplayName}
-                  autoFocus
-                  onChange={(v) => void updateSettingsPatch({ profileDisplayName: v.trim() || "Jogador" })}
+                  onChange={(v) => void updateSettingsPatch({ profileDisplayName: v.trim() || t("common.playerDefault") })}
                 />
                 <ToggleRow
                   id="ob:fullscreen"
-                  label="Iniciar em tela cheia"
-                  desc="Você pode alternar depois com F11 ou em Ajustes › Tela"
+                  label={t("onboarding.startFullscreen")}
+                  desc={t("onboarding.startFullscreenDesc")}
                   value={s.startFullscreen}
                   onChange={(v) => {
                     void setFullscreen(v);
@@ -292,20 +306,20 @@ export function OnboardingScreen({ entry }: ScreenProps) {
           )}
           {step === 1 && (
             <>
-              <h1 class="t-section">Escolha um tema</h1>
-              <p class="t-body ob-lead">Selecione um tema e pressione A (ou clique) para aplicar. Dá para trocar depois com START.</p>
+              <h1 class="t-section">{t("onboarding.themeTitle")}</h1>
+              <p class="t-body ob-lead">{t("onboarding.themeLead")}</p>
               <div class="theme-gallery">
-                {FACTORY_THEMES.map((t, i) => (
+                {FACTORY_THEMES.map((th, i) => (
                   <ThemePick
-                    key={t.id}
-                    id={t.id}
-                    name={t.name}
-                    desc={t.description}
-                    active={resolvedTheme.value.manifest.id === t.id}
+                    key={th.id}
+                    id={th.id}
+                    name={themeName(th)}
+                    desc={themeDescription(th)}
+                    active={resolvedTheme.value.manifest.id === th.id}
                     autoFocus={i === 0}
                     onPick={() => {
-                      if (settings.value.themeId !== t.id) {
-                        void updateSettingsPatch({ themeId: t.id, themeVariant: "" });
+                      if (settings.value.themeId !== th.id) {
+                        void updateSettingsPatch({ themeId: th.id, themeVariant: "" });
                       }
                     }}
                   />
@@ -315,7 +329,7 @@ export function OnboardingScreen({ entry }: ScreenProps) {
           )}
           {step === 2 && (
             <>
-              <h1 class="t-section">Controle</h1>
+              <h1 class="t-section">{t("settings.section.controle")}</h1>
               <ControllerTest
                 seen={seen}
                 testing={testingPad}
@@ -326,14 +340,14 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   });
                 }}
               />
-              <FormSection title="Preferências">
+              <FormSection title={t("onboarding.preferencesSection")}>
                 <PickerRow
                   id="ob:glyphs"
-                  label="Ícones dos botões"
+                  label={t("settings.controller.glyphs")}
                   value={s.glyphStyle}
                   disabled={testingPad}
                   options={[
-                    { id: "auto", label: "Do controle em uso" },
+                    { id: "auto", label: t("settings.controller.glyphs.auto") },
                     { id: "xbox", label: "Xbox" },
                     { id: "playstation", label: "PlayStation" },
                     { id: "switch", label: "Nintendo" },
@@ -342,7 +356,7 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                 />
                 <ToggleRow
                   id="ob:swap"
-                  label="Trocar A e B (estilo Nintendo)"
+                  label={t("onboarding.swapAB")}
                   value={s.swapConfirmBack}
                   disabled={testingPad}
                   onChange={(v) => void updateSettingsPatch({ swapConfirmBack: v })}
@@ -352,17 +366,17 @@ export function OnboardingScreen({ entry }: ScreenProps) {
           )}
           {step === 3 && (
             <>
-              <h1 class="t-section">Seus jogos</h1>
+              <h1 class="t-section">{t("onboarding.gamesTitle")}</h1>
               <p class="t-body ob-lead">
-                {isScanning.value ? "Procurando nas lojas, emuladores e pastas de ROMs…" : `${games.value.length} jogos encontrados até agora.`}
+                {isScanning.value ? t("shell.scanningLibraries") : t("onboarding.gamesFoundSoFar", { count: games.value.length })}
               </p>
-              <FormSection title="Bibliotecas">
-                <ActionRow id="ob:scan" icon={RefreshCw} label="Procurar de novo" autoFocus disabled={isScanning.value} onConfirm={() => void scanLibraries()} />
+              <FormSection title={t("settings.section.bibliotecas")}>
+                <ActionRow id="ob:scan" icon={RefreshCw} label={t("onboarding.scanAgain")} autoFocus disabled={isScanning.value} onConfirm={() => void scanLibraries()} />
                 <ActionRow
                   id="ob:roms"
                   icon={FolderPlus}
-                  label="Adicionar pasta de ROMs"
-                  desc="Pode escolher pastas em qualquer disco (C:, D:, E:…)"
+                  label={t("settings.libraries.addRomsFolder")}
+                  desc={t("onboarding.addRomsDesc")}
                   onConfirm={async () => {
                     const path = await api.pickFolder();
                     if (!path) return;
@@ -379,19 +393,19 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                       },
                     ]);
                     setRomRoots(saved.filter((r) => r.kind === "roms"));
-                    pushToast({ kind: "success", title: "Pasta de ROMs adicionada", body: path });
+                    pushToast({ kind: "success", title: t("onboarding.romsAdded"), body: path });
                     void scanLibraries({ queueIfBusy: true });
                   }}
                 />
                 <ToggleRow
                   id="ob:scrape"
-                  label="Baixar capas, wallpapers e artes ao sincronizar"
+                  label={t("onboarding.autoScrape")}
                   value={s.autoScrapeAfterScan}
                   onChange={(v) => void updateSettingsPatch({ autoScrapeAfterScan: v })}
                 />
               </FormSection>
               {romRoots.length > 0 && (
-                <FormSection title="Pastas de ROMs monitoradas">
+                <FormSection title={t("onboarding.monitoredRoms")}>
                   <div class="ob-roots">
                     {romRoots.map((r) => (
                       <div key={r.id} class="ob-root-pill">
@@ -406,61 +420,61 @@ export function OnboardingScreen({ entry }: ScreenProps) {
           )}
           {step === 4 && (
             <>
-              <h1 class="t-section">Contas e integrações (opcional)</h1>
-              <p class="t-body ob-lead">Tudo aqui é opcional e pode ser configurado depois em Ajustes › Contas. Nos campos de texto você pode usar Ctrl+V para colar.</p>
+              <h1 class="t-section">{t("onboarding.accountsTitle")}</h1>
+              <p class="t-body ob-lead">{t("onboarding.accountsLead")}</p>
               <FormSection title="Discord">
-                <ToggleRow id="ob:discord" label="Mostrar o jogo atual no Discord" value={s.discordRpcEnabled} autoFocus onChange={(v) => void updateSettingsPatch({ discordRpcEnabled: v })} />
+                <ToggleRow id="ob:discord" label={t("onboarding.discordToggle")} value={s.discordRpcEnabled} autoFocus onChange={(v) => void updateSettingsPatch({ discordRpcEnabled: v })} />
               </FormSection>
               <FormSection
-                title="Friendo Voice"
-                desc={profile.value.connectedFriendoVoice ? `Conectado como ${profile.value.displayName}` : "Amigos, salas de voz e perfil sincronizado"}
+                title={t("nav.voice")}
+                desc={profile.value.connectedFriendoVoice ? t("settings.accounts.connectedAs", { name: profile.value.displayName }) : t("onboarding.voiceDesc")}
               >
                 {!profile.value.connectedFriendoVoice && (
                   <>
                     <ActionRow
                       id="ob:fv:app"
                       icon={Link2}
-                      label={fvBusy ? "Conectando…" : "Conectar pelo app Friendo Voice instalado"}
-                      desc={fvInstalled ? "App detectado neste PC — importa sua sessão em 1 clique" : "Usa a conta já logada no aplicativo Friendo Voice (se instalado)"}
+                      label={fvBusy ? t("settings.accounts.connecting") : t("settings.accounts.connectFromApp")}
+                      desc={fvInstalled ? t("settings.accounts.appDetectedDesc") : t("settings.accounts.appFallbackDesc")}
                       disabled={fvBusy}
                       onConfirm={() => void connectFromApp()}
                     />
-                    <TextRow id="ob:fv:email" label="E-mail" placeholder="voce@exemplo.com" value={s.friendoVoiceEmail} onChange={(v) => void updateSettingsPatch({ friendoVoiceEmail: v.trim() })} />
-                    <ActionRow id="ob:fv:login" icon={LogIn} label={fvBusy ? "Entrando…" : "Entrar com e-mail e senha"} disabled={fvBusy || !s.friendoVoiceEmail.trim()} onConfirm={() => void login()} />
+                    <TextRow id="ob:fv:email" label={t("settings.accounts.email")} placeholder={t("onboarding.emailPlaceholder")} value={s.friendoVoiceEmail} onChange={(v) => void updateSettingsPatch({ friendoVoiceEmail: v.trim() })} />
+                    <ActionRow id="ob:fv:login" icon={LogIn} label={fvBusy ? t("settings.accounts.signingIn") : t("settings.accounts.signInEmailPassword")} disabled={fvBusy || !s.friendoVoiceEmail.trim()} onConfirm={() => void login()} />
                   </>
                 )}
               </FormSection>
-              <FormSection title="Artes e metadados (SteamGridDB e IGDB)" desc="Já vem ativo pelo serviço compartilhado! Só preencha abaixo se preferir usar suas próprias chaves.">
+              <FormSection title={t("settings.accounts.metadataSection")} desc={t("onboarding.metadataDesc")}>
                 <ToggleRow
                   id="ob:proxy"
-                  label="Serviço compartilhado (SteamGridDB + IGDB)"
-                  desc="Baixa capas, wallpapers, logos, banners, notas e trailers automaticamente"
+                  label={t("onboarding.sharedProxy")}
+                  desc={t("onboarding.sharedProxyDesc")}
                   value={s.sharedMetadataProxyEnabled}
                   onChange={(v) => void updateSettingsPatch({ sharedMetadataProxyEnabled: v })}
                 />
                 <TextRow
                   id="ob:sgdb"
                   icon={KeyRound}
-                  label="Chave do SteamGridDB"
-                  placeholder="Não informada"
-                  value={hasSecret("steamgriddb_key") ? "salva" : ""}
+                  label={t("onboarding.sgdbKey")}
+                  placeholder={t("common.notProvided")}
+                  value={hasSecret("steamgriddb_key") ? t("common.saved") : ""}
                   secret
-                  onChange={(v) => saveApiSecret("steamgriddb_key", "Chave do SteamGridDB", v)}
+                  onChange={(v) => saveApiSecret("steamgriddb_key", t("onboarding.sgdbKey"), v)}
                 />
                 <ActionRow
                   id="ob:sgdb:help"
                   icon={HelpCircle}
-                  label="Como pegar a chave do SteamGridDB?"
-                  desc="Explica para que serve e abre a página oficial"
-                  hint="Ver guia"
+                  label={t("settings.accounts.howToSgdb")}
+                  desc={t("onboarding.sgdbHelpDesc")}
+                  hint={t("common.viewGuide")}
                   onConfirm={showSteamGridDbGuide}
                 />
                 <TextRow
                   id="ob:igdb:id"
                   icon={KeyRound}
                   label="IGDB Client ID"
-                  placeholder="Não informado"
-                  value={hasSecret("igdb_client_id") ? "salva" : ""}
+                  placeholder={t("common.notProvidedMasc")}
+                  value={hasSecret("igdb_client_id") ? t("common.saved") : ""}
                   secret
                   onChange={(v) => saveApiSecret("igdb_client_id", "IGDB Client ID", v)}
                 />
@@ -468,29 +482,29 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   id="ob:igdb:secret"
                   icon={KeyRound}
                   label="IGDB Client Secret"
-                  placeholder="Não informado"
-                  value={hasSecret("igdb_client_secret") ? "salva" : ""}
+                  placeholder={t("common.notProvidedMasc")}
+                  value={hasSecret("igdb_client_secret") ? t("common.saved") : ""}
                   secret
                   onChange={(v) => saveApiSecret("igdb_client_secret", "IGDB Client Secret", v)}
                 />
                 <ActionRow
                   id="ob:igdb:help"
                   icon={HelpCircle}
-                  label="Como pegar as chaves da IGDB?"
-                  desc="Explica para que serve e abre o console da Twitch"
-                  hint="Ver guia"
+                  label={t("settings.accounts.howToIgdb")}
+                  desc={t("onboarding.igdbHelpDesc")}
+                  hint={t("common.viewGuide")}
                   onConfirm={showIgdbGuide}
                 />
               </FormSection>
               <FormSection title="RetroAchievements">
-                <TextRow id="ob:ra:user" label="Usuário" value={s.raUsername} onChange={(v) => void updateSettingsPatch({ raUsername: v.trim(), raEnabled: Boolean(v.trim()) })} />
+                <TextRow id="ob:ra:user" label={t("settings.accounts.username")} value={s.raUsername} onChange={(v) => void updateSettingsPatch({ raUsername: v.trim(), raEnabled: Boolean(v.trim()) })} />
                 <TextRow
                   id="ob:ra:key"
-                  label="Chave da Web API"
-                  placeholder="Não informada"
-                  value={hasSecret("ra_api_key") ? "salva" : ""}
+                  label={t("settings.accounts.webApiKey")}
+                  placeholder={t("common.notProvided")}
+                  value={hasSecret("ra_api_key") ? t("common.saved") : ""}
                   secret
-                  onChange={(v) => saveApiSecret("ra_api_key", "Chave do RetroAchievements", v)}
+                  onChange={(v) => saveApiSecret("ra_api_key", t("onboarding.raKey"), v)}
                 />
               </FormSection>
             </>
@@ -498,15 +512,15 @@ export function OnboardingScreen({ entry }: ScreenProps) {
         </div>
         <div class="ob-nav">
           {step === 0 ? (
-            <Button id="ob:skip" group="ob-nav" label="Pular" onConfirm={finish} />
+            <Button id="ob:skip" group="ob-nav" label={t("onboarding.skip")} onConfirm={finish} />
           ) : (
-            <Button id="ob:prev" group="ob-nav" label="Anterior" icon={ArrowLeft} disabled={testingPad} onConfirm={() => go(-1)} />
+            <Button id="ob:prev" group="ob-nav" label={t("common.previous")} icon={ArrowLeft} disabled={testingPad} onConfirm={() => go(-1)} />
           )}
           <Button
             id="ob:next"
             group="ob-nav"
-            label={step === STEPS.length - 1 ? "Começar" : "Próximo"}
-            icon={step === STEPS.length - 1 ? Check : ArrowRight}
+            label={step === STEP_KEYS.length - 1 ? t("onboarding.start") : t("common.next")}
+            icon={step === STEP_KEYS.length - 1 ? Check : ArrowRight}
             variant="primary"
             disabled={testingPad}
             onConfirm={() => go(1)}

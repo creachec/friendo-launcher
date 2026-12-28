@@ -1,3 +1,4 @@
+import { compareLocale, t } from "../i18n";
 import type { FriendEntry, NetplayRoom } from "../types";
 
 export interface PlayInvite {
@@ -32,28 +33,37 @@ export function inviteTargets(friends: FriendEntry[], me: string, inCall: Set<st
     .map((friend) => {
       const here = inCall.has(friend.id);
       const offline = friend.presence === "offline";
-      const status = here ? "Na chamada" : offline ? "Offline" : friend.playingGameTitle ? "Jogando" :
-        friend.presence === "online" ? "Online" : friend.presence === "away" ? "Ausente" : "Ocupado";
+      const status = here
+        ? t("netplay.target.inCall")
+        : offline
+          ? t("common.offline")
+          : friend.playingGameTitle
+            ? t("netplay.target.playing")
+            : friend.presence === "online"
+              ? t("common.online")
+              : friend.presence === "away"
+                ? t("common.away")
+                : t("common.busy");
       return { friend, status, rank: here ? 0 : offline ? 2 : 1 };
     })
-    .sort((a, b) => a.rank - b.rank || a.friend.displayName.localeCompare(b.friend.displayName, "pt-BR"));
+    .sort((a, b) => a.rank - b.rank || compareLocale(a.friend.displayName, b.friend.displayName));
 }
 
 /** Room creation is local; do not claim the emulator or the remote player is connected. */
 export function emulatorHint(room: NetplayRoom): string {
   switch (room.emulatorId.trim().toLowerCase()) {
     case "retroarch":
-      return "Usem o mesmo núcleo e a mesma versão do jogo no RetroArch.";
+      return t("netplay.emu.retroarch");
     case "ppsspp":
-      return "Se a partida não aparecer, confiram a rede Ad Hoc e a porta no PPSSPP.";
+      return t("netplay.emu.ppsspp");
     case "dolphin":
-      return "Confiram a conexão direta no NetPlay do Dolphin.";
+      return t("netplay.emu.dolphin");
     case "azahar":
     case "citra":
-      return `No menu Multiplayer do emulador, usem a conexão direta em ${room.hostVirtualIp}:${room.port}.`;
+      return t("netplay.emu.citra", { ip: room.hostVirtualIp, port: room.port });
     case "ryujinx":
-      return `Ativem o modo LDN no Ryujinx com a senha FRIENDO-${room.roomCode.replace("-", "")}.`;
+      return t("netplay.emu.ryujinx", { code: room.roomCode.replace("-", "") });
     default:
-      return "O launcher só abre este emulador. Configurem o modo online nele, se disponível.";
+      return t("netplay.emu.default");
   }
 }

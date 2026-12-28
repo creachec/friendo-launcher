@@ -185,20 +185,23 @@ impl SessionManager {
         let _launch_guard = {
             let guard = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(existing) = guard.as_ref() {
-                return Err(anyhow!(
-                    "Já existe uma sessão ativa em execução: {}",
-                    existing.game.title
-                ));
+                return Err(anyhow!(crate::i18n::msg_params(
+                    "err.session.already_active",
+                    serde_json::json!({ "title": existing.game.title })
+                )));
             }
             let mut ops = self.ops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ops.saving.contains(&game.id) {
-                return Err(anyhow!(
-                    "Os saves de {} estão sendo guardados ou restaurados agora. Espere terminar.",
-                    game.title
-                ));
+                return Err(anyhow!(crate::i18n::msg_params(
+                    "err.session.saves_busy",
+                    serde_json::json!({ "title": game.title })
+                )));
             }
             if !ops.launching.insert(game.id.clone()) {
-                return Err(anyhow!("{} já está abrindo.", game.title));
+                return Err(anyhow!(crate::i18n::msg_params(
+                    "session.err.already_opening",
+                    serde_json::json!({ "title": game.title })
+                )));
             }
             LaunchOpGuard { ops: &self.ops, game_id: game.id.clone() }
         };
@@ -418,9 +421,9 @@ impl SessionManager {
 
 fn initial_loading_note(provider: &GameProviderId) -> &'static str {
     if *provider == GameProviderId::Steam {
-        "Aguardando a Steam abrir o jogo…"
+        "@@i18n:session.loading.steam"
     } else {
-        "Iniciando o processo do jogo…"
+        "@@i18n:session.loading.default"
     }
 }
 
@@ -448,17 +451,17 @@ fn resolve_emulator_identity(
 
 fn format_exit_code(code: u32) -> String {
     if code >= 0x8000_0000 {
-        let detail = match code {
-            0xC000_0005 => " — falha de acesso à memória / crash",
-            0xC000_0135 => " — DLL ou biblioteca ausente",
-            0xC000_001D => " — instrução inválida",
-            0xC000_00FD => " — estouro de pilha",
-            0xC000_0409 => " — erro fatal de execução",
-            _ => " — exceção crítica do Windows",
+        let key = match code {
+            0xC000_0005 => "session.exit.access_violation",
+            0xC000_0135 => "session.exit.missing_dll",
+            0xC000_001D => "session.exit.illegal_instruction",
+            0xC000_00FD => "session.exit.stack_overflow",
+            0xC000_0409 => "session.exit.fatal_runtime",
+            _ => "session.exit.windows_exception",
         };
-        format!("0x{code:08X}{detail}")
+        crate::i18n::msg_params(key, serde_json::json!({ "hex": format!("{code:08X}") }))
     } else {
-        format!("código {code}")
+        crate::i18n::msg_params("session.exit.code", serde_json::json!({ "code": code }))
     }
 }
 
@@ -500,37 +503,40 @@ pub fn classify_session_exit(
         emulator_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("O emulador")
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::i18n::msg("session.actor.emulator"))
     } else if !game_title.trim().is_empty() {
-        game_title.trim()
+        game_title.trim().to_string()
     } else {
-        "O jogo"
+        crate::i18n::msg("session.actor.game")
     };
 
-    let secs = (duration_ms as f64 / 1000.0).max(0.1);
+    let secs = format!("{:.1}", (duration_ms as f64 / 1000.0).max(0.1));
     let reason = if never_started && exit_code.is_none() {
-        format!("{actor} não chegou a abrir.")
+        crate::i18n::msg_params("session.reason.never_started", serde_json::json!({ "actor": actor }))
     } else if let Some(code) = exit_code {
+        let detail = format_exit_code(code);
         if code >= 0x8000_0000 {
-            format!(
-                "{actor} fechou inesperadamente após {secs:.1}s ({}).",
-                format_exit_code(code)
+            crate::i18n::msg_params(
+                "session.reason.crashed",
+                serde_json::json!({ "actor": actor, "secs": secs, "detail": detail }),
             )
         } else {
-            format!(
-                "{actor} encerrou logo ao abrir ({secs:.1}s, {}).",
-                format_exit_code(code)
+            crate::i18n::msg_params(
+                "session.reason.closed_early",
+                serde_json::json!({ "actor": actor, "secs": secs, "detail": detail }),
             )
         }
     } else {
-        format!("{actor} fechou logo após iniciar.")
+        crate::i18n::msg_params("session.reason.closed_after_start", serde_json::json!({ "actor": actor }))
     };
 
     let mut hints: Vec<String> = Vec::new();
     if missing_rom {
         if let Some(p) = cleaned_rom {
-            hints.push(format!(
-                "O arquivo da ROM não foi encontrado em \"{p}\". Verifique se a pasta ou o disco mudou e reescaneie as pastas em Ajustes › Bibliotecas."
+            hints.push(crate::i18n::msg_params(
+                "session.hint.missing_rom",
+                serde_json::json!({ "path": p }),
             ));
         }
     }
@@ -538,21 +544,17 @@ pub fn classify_session_exit(
         let emu_label = emulator_name
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("o emulador");
-        hints.push(format!(
-            "Arquivos .nsz/.xcz são compactados e não são abertos diretamente por {emu_label} (que exige .nsp ou .xci). Descomprima a ROM para .nsp antes de jogar."
+            .map(str::to_string)
+            .unwrap_or_else(|| crate::i18n::msg("session.actor.emulator"));
+        hints.push(crate::i18n::msg_params(
+            "session.hint.nsz_compressed",
+            serde_json::json!({ "emulator": emu_label }),
         ));
     }
     if is_emulator {
-        hints.push(
-            "Confira as configurações do emulador, chaves/firmware e pastas de ROMs em Ajustes › Bibliotecas."
-                .into(),
-        );
+        hints.push(crate::i18n::msg("session.hint.check_emulator"));
     } else if hints.is_empty() {
-        hints.push(
-            "Verifique os arquivos do jogo e as opções de inicialização antes de tentar novamente."
-                .into(),
-        );
+        hints.push(crate::i18n::msg("session.hint.check_game_files"));
     }
 
     Some(SessionLaunchFailure {
@@ -643,15 +645,23 @@ impl SessionManager {
     /// Reserves `game` for a save backup or restore, preventing concurrent game launch and
     /// verifying that neither an active session nor an external game/emulator process is running.
     pub(crate) fn begin_save_op<'a>(&'a self, game: &GameRecord, db: &Database, verb: &str) -> Result<SaveOpGuard<'a>> {
+        let close_err = || {
+            let key = if verb == "restaurar" || verb == "restore" {
+                "err.saves.close_game_restore"
+            } else {
+                "err.saves.close_game_backup"
+            };
+            anyhow!(crate::i18n::msg(key))
+        };
         let active_info = {
             let active = self.active.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut ops = self.ops.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ops.launching.contains(&game.id) {
-                return Err(anyhow!("Feche o jogo antes de {verb} os saves."));
+                return Err(close_err());
             }
             let same_active = active.as_ref().filter(|st| st.game.id == game.id);
             if same_active.is_some() {
-                return Err(anyhow!("Feche o jogo antes de {verb} os saves."));
+                return Err(close_err());
             }
             ops.saving.insert(game.id.clone());
             active.as_ref().map(|st| (st.spawned_pid, st.xbox_pfn.clone()))
@@ -671,7 +681,7 @@ impl SessionManager {
             is_game_running_now(&sys, game, pid, pfn.as_deref())
         };
         if running {
-            return Err(anyhow!("Feche o jogo antes de {verb} os saves."));
+            return Err(close_err());
         }
         Ok(guard)
     }
@@ -1791,7 +1801,7 @@ mod tests {
             .launch_game(None, db.clone(), vault.clone(), game.clone(), ShellSettings::default(), None)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("guardados ou restaurados"), "{err}");
+        assert!(err.to_string().contains("err.session.saves_busy"), "{err}");
         drop(guard);
 
         // Emulator resolution picks the emulator executable name rather than the ROM filename.
@@ -1842,12 +1852,13 @@ mod tests {
         )
         .expect("0xC0000005 in Eden after 5s must be classified as launch failure");
         assert_eq!(eden_crash.exit_code, Some(0xC000_0005));
-        assert!(eden_crash.reason.contains("0xC0000005"), "{}", eden_crash.reason);
+        assert!(eden_crash.reason.contains("session.reason.crashed"), "{}", eden_crash.reason);
+        assert!(eden_crash.reason.contains("C0000005"), "{}", eden_crash.reason);
         assert!(eden_crash.is_nsz);
         assert!(eden_crash.missing_rom);
         let hint = eden_crash.hint.as_deref().unwrap_or("");
-        assert!(hint.contains(".nsz"), "{hint}");
-        assert!(hint.contains("Ajustes › Bibliotecas"), "{hint}");
+        assert!(hint.contains("session.hint.nsz_compressed"), "{hint}");
+        assert!(hint.contains("session.hint.check_emulator"), "{hint}");
 
         let normal_exit = classify_session_exit(
             &GameProviderId::Emulator,
@@ -1875,7 +1886,8 @@ mod tests {
         )
         .expect("exit code 1 in 2s must be classified as launch failure");
         assert_eq!(early_err.exit_code, Some(1));
-        assert!(early_err.reason.contains("código 1"), "{}", early_err.reason);
+        assert!(early_err.reason.contains("session.reason.closed_early"), "{}", early_err.reason);
+        assert!(early_err.reason.contains("session.exit.code"), "{}", early_err.reason);
 
         let late_nonzero = classify_session_exit(
             &GameProviderId::Manual,

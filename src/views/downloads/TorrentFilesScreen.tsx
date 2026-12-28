@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { CheckCheck, Download } from "lucide-preact";
 import * as api from "../../api/tauri";
+import { t } from "../../i18n";
 import { closeScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
 import { downloads, formatBytes } from "../../state/downloads";
@@ -53,17 +54,17 @@ export function TorrentFilesScreen({ entry }: ScreenProps) {
     }
   };
   return (
-    <Page class="cat-page" kicker="Arquivos do torrent" title={item?.title ?? "Torrent"} aside={<span class="t-num">{picked.size} de {files.length} · {formatBytes(total)}</span>}>
+    <Page class="cat-page" kicker={t("torrentFiles.kicker")} title={item?.title ?? t("torrentFiles.defaultTitle")} aside={<span class="t-num">{t("common.xOfY", { current: picked.size, total: files.length })} · {formatBytes(total)}</span>}>
       <div class="hero-actions">
-        <Button id="tf:save" icon={Download} variant="primary" autoFocus label={item?.status === "paused" ? "Salvar escolha" : "Baixar os marcados"} disabled={!picked.size || saving} onConfirm={() => void save()} />
-        <Button id="tf:all" icon={CheckCheck} label={picked.size === files.length ? "Desmarcar todos" : "Marcar todos"} onConfirm={() => setPicked(picked.size === files.length ? new Set() : new Set(files.keys()))} />
+        <Button id="tf:save" icon={Download} variant="primary" autoFocus label={item?.status === "paused" ? t("torrentFiles.saveChoice") : t("torrentFiles.downloadChecked")} disabled={!picked.size || saving} onConfirm={() => void save()} />
+        <Button id="tf:all" icon={CheckCheck} label={picked.size === files.length ? t("torrentFiles.uncheckAll") : t("torrentFiles.checkAll")} onConfirm={() => setPicked(picked.size === files.length ? new Set() : new Set(files.keys()))} />
       </div>
-      <FormSection title="Arquivos" desc="Alguns jogos precisam de todos. Costumam ser opcionais idiomas, trilha sonora e extras.">
-        {!choice && <p class="t-body" role="status">Lendo a lista…</p>}
+      <FormSection title={t("torrentFiles.section")} desc={t("torrentFiles.sectionDesc")}>
+        {!choice && <p class="t-body" role="status">{t("torrentFiles.readingList")}</p>}
         {files.slice(0, shown).map((f, i) => (
           <ToggleRow key={i} id={`tf:${i}`} label={f.path} desc={formatBytes(f.size)} value={picked.has(i)} onChange={(on) => toggle(i, on)} />
         ))}
-        {files.length > shown && <Button id="tf:more" label={`Mostrar mais ${Math.min(PAGE, files.length - shown)}`} onConfirm={() => setShown(shown + PAGE)} />}
+        {files.length > shown && <Button id="tf:more" label={t("torrentFiles.showMore", { count: Math.min(PAGE, files.length - shown) })} onConfirm={() => setShown(shown + PAGE)} />}
       </FormSection>
     </Page>
   );

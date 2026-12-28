@@ -19,17 +19,20 @@ import { Page, SplitPage } from "../../ui/Page";
 import { pushToast } from "../../ui/toast";
 import { openGameDetails, playGame } from "../games/gameActions";
 import { askConfirm } from "../system/ConfirmDialog";
+import { formatDate, formatNumber, localizeBackendText, localizeError, t } from "../../i18n";
 import { chooseDownload, mirrorIcon, mirrorLabel, openInBrowser, quietly, uploadedLabel } from "./downloadActions";
 import { Discover } from "./CatalogScreens";
 import "../../ui/downloads.css";
 
-const NAV = [
-  { id: "queue", label: "Meus downloads", icon: Download },
-  { id: "discover", label: "Descobrir", icon: Compass },
-  { id: "search", label: "Procurar", icon: Search },
-  { id: "sources", label: "Fontes", icon: Layers },
-  { id: "settings", label: "Pasta e fila", icon: Settings2 },
-];
+function navItems() {
+  return [
+    { id: "queue", label: t("downloads.nav.queue"), icon: Download },
+    { id: "discover", label: t("downloads.nav.discover"), icon: Compass },
+    { id: "search", label: t("downloads.nav.search"), icon: Search },
+    { id: "sources", label: t("downloads.nav.sources"), icon: Layers },
+    { id: "settings", label: t("downloads.nav.settings"), icon: Settings2 },
+  ];
+}
 
 /** Downloads: the queue, a search in the user's sources, the sources and the folder. */
 export function DownloadsScreen({ entry }: ScreenProps) {
@@ -45,10 +48,10 @@ export function DownloadsScreen({ entry }: ScreenProps) {
   const running = downloads.value.items.filter((i) => i.status !== "completed").length;
   return (
     <SplitPage
-      title="Downloads"
+      title={t("nav.downloads")}
       active={section}
       onSelect={setSection}
-      nav={NAV.map((n) => (n.id === "queue" && running ? { ...n, badge: running } : n))}
+      nav={navItems().map((n) => (n.id === "queue" && running ? { ...n, badge: running } : n))}
     >
       {section === "queue" && <Queue />}
       {section === "discover" && <Discover />}
@@ -63,9 +66,9 @@ async function linkInstalledExecutable(
   item: DownloadItem,
   opts?: { onLinked?: (game: GameRecord) => void; setBusy?: (v: boolean) => void },
 ): Promise<GameRecord | null> {
-  const chosen = await api.pickFile([{ name: "Executável", extensions: ["exe", "lnk"] }]);
+  const chosen = await api.pickFile([{ name: t("downloads.executableFilter"), extensions: ["exe", "lnk"] }]);
   if (!chosen) return null;
-  const title = (await askText({ title: "Nome na biblioteca", initial: item.title, maxLength: 200, submitLabel: "Vincular" }))?.trim();
+  const title = (await askText({ title: t("downloads.libraryNameTitle"), initial: item.title, maxLength: 200, submitLabel: t("downloads.linkBtn") }))?.trim();
   if (!title) return null;
   opts?.setBusy?.(true);
   let game: GameRecord;
@@ -75,8 +78,8 @@ async function linkInstalledExecutable(
     if (!api.isTauriRuntime()) {
       pushToast({
         kind: "error",
-        title: "Não foi possível vincular o jogo",
-        body: err instanceof Error ? err.message : String(err),
+        title: t("downloads.linkFailedTitle"),
+        body: localizeError(err),
       });
     }
     opts?.setBusy?.(false);
@@ -110,7 +113,7 @@ async function linkInstalledExecutable(
         items: snap.items.map((d) => (d.id === item.id ? { ...d, libraryGameId: game.id } : d)),
       };
     }
-    pushToast({ kind: "success", title: "Jogo vinculado à biblioteca", body: title });
+    pushToast({ kind: "success", title: t("downloads.linkedSuccessTitle"), body: title });
     opts?.onLinked?.(game);
     return game;
   } finally {
@@ -122,54 +125,54 @@ function openItemMenu(item: DownloadItem): void {
   const items: MenuItem[] = [];
   const control = (action: "pause" | "resume" | "remove") => quietly(api.controlDownload(item.id, action));
   if (item.status === "queued" || item.status === "downloading") {
-    items.push({ id: "pause", icon: Pause, label: "Pausar", onConfirm: () => control("pause") });
+    items.push({ id: "pause", icon: Pause, label: t("viewer.pause"), onConfirm: () => control("pause") });
   }
   if (item.fileCount > 1 && item.status !== "completed" && item.status !== "extracting") {
-    items.push({ id: "pick", icon: ListChecks, label: "Escolher arquivos", onConfirm: () => pushScreen("torrent-files", { downloadId: item.id }) });
+    items.push({ id: "pick", icon: ListChecks, label: t("downloads.chooseFiles"), onConfirm: () => pushScreen("torrent-files", { downloadId: item.id }) });
   }
   if (item.status === "failed" && item.pageUrl) {
-    items.push({ id: "page", icon: Globe, label: "Abrir no navegador", onConfirm: () => openInBrowser(item.pageUrl!, item.title) });
+    items.push({ id: "page", icon: Globe, label: t("downloads.openInBrowser"), onConfirm: () => openInBrowser(item.pageUrl!, item.title) });
   }
   if (item.status === "paused" || item.status === "failed") {
-    items.push({ id: "resume", icon: Play, label: item.status === "paused" ? "Continuar" : "Tentar de novo", onConfirm: () => control("resume") });
+    items.push({ id: "resume", icon: Play, label: item.status === "paused" ? t("common.continue") : t("common.retry"), onConfirm: () => control("resume") });
   }
   if (item.status === "completed") {
     const game = games.peek().find((g) => g.id === item.libraryGameId);
     if (game) {
-      items.push({ id: "play", icon: Play, label: "Jogar agora", onConfirm: () => void playGame(game) });
-      items.push({ id: "game", icon: Gamepad2, label: "Abrir ficha do jogo", onConfirm: () => openGameDetails(game) });
-      items.push({ id: "folder", icon: FolderOpen, label: "Abrir pasta", onConfirm: () => quietly(api.openDownloadFolder(item.id)) });
-      items.push({ id: "files", icon: PackageOpen, label: "Arquivos do download", onConfirm: () => pushScreen("download-files", { downloadId: item.id }) });
+      items.push({ id: "play", icon: Play, label: t("downloads.playNow"), onConfirm: () => void playGame(game) });
+      items.push({ id: "game", icon: Gamepad2, label: t("sessions.openGamePage"), onConfirm: () => openGameDetails(game) });
+      items.push({ id: "folder", icon: FolderOpen, label: t("common.openFolder"), onConfirm: () => quietly(api.openDownloadFolder(item.id)) });
+      items.push({ id: "files", icon: PackageOpen, label: t("downloads.downloadFiles"), onConfirm: () => pushScreen("download-files", { downloadId: item.id }) });
     } else {
-      items.push({ id: "files", icon: PackageOpen, label: "Adicionar à biblioteca", onConfirm: () => pushScreen("download-files", { downloadId: item.id }) });
+      items.push({ id: "files", icon: PackageOpen, label: t("downloads.addToLibrary"), onConfirm: () => pushScreen("download-files", { downloadId: item.id }) });
       items.push({
         id: "link-exe",
         icon: Link,
-        label: "Escolher executável instalado (.exe)",
+        label: t("downloads.pickInstalledExe"),
         onConfirm: () =>
           void linkInstalledExecutable(item, {
             onLinked: (linked) =>
               openMenu({
-                kicker: "Vinculado à biblioteca",
+                kicker: t("downloads.linkedKicker"),
                 title: linked.title,
                 items: [
-                  { id: "play", icon: Play, label: "Jogar agora", onConfirm: () => void playGame(linked) },
-                  { id: "game", icon: Gamepad2, label: "Abrir ficha do jogo", onConfirm: () => openGameDetails(linked) },
+                  { id: "play", icon: Play, label: t("downloads.playNow"), onConfirm: () => void playGame(linked) },
+                  { id: "game", icon: Gamepad2, label: t("sessions.openGamePage"), onConfirm: () => openGameDetails(linked) },
                 ],
               }),
           }),
       });
-      items.push({ id: "folder", icon: FolderOpen, label: "Abrir pasta", onConfirm: () => quietly(api.openDownloadFolder(item.id)) });
+      items.push({ id: "folder", icon: FolderOpen, label: t("common.openFolder"), onConfirm: () => quietly(api.openDownloadFolder(item.id)) });
     }
-    items.push({ id: "forget", icon: Trash2, label: "Tirar da lista (mantém os arquivos)", onConfirm: () => control("remove") });
+    items.push({ id: "forget", icon: Trash2, label: t("downloads.removeFromListKeepFiles"), onConfirm: () => control("remove") });
   } else if (item.status !== "extracting") {
     items.push({
       id: "cancel",
       icon: Trash2,
-      label: "Cancelar download",
+      label: t("downloads.cancelDownload"),
       danger: true,
       onConfirm: () =>
-        askConfirm({ title: "Cancelar o download?", body: `${item.title}\nO que já foi baixado será apagado.`, confirmLabel: "Cancelar download", onConfirm: () => control("remove") }),
+        askConfirm({ title: t("downloads.cancelConfirmTitle"), body: t("downloads.cancelConfirmBody", { title: item.title }), confirmLabel: t("downloads.cancelDownload"), onConfirm: () => control("remove") }),
     });
   }
   if (items.length) openMenu({ kicker: item.sourceName, title: item.title, items });
@@ -182,7 +185,7 @@ function QueueRow({ item }: { item: DownloadItem }) {
   const pct = downloadPercent(item);
   const Icon = item.status === "completed" ? Gamepad2 : item.status === "paused" ? Pause : mirrorIcon(item.kind);
   return (
-    <button ref={ref} {...props} type="button" class="form-row dl-row" data-status={item.status} data-hint-confirm="Opções">
+    <button ref={ref} {...props} type="button" class="form-row dl-row" data-status={item.status} data-hint-confirm={t("common.options")}>
       <Icon strokeWidth={iconStroke()} />
       <span class="form-text">
         <span class="form-label">{item.title}</span>
@@ -204,17 +207,17 @@ function Queue() {
   const done = items.filter((i) => i.status === "completed").reverse();
   return (
     <>
-      <FormSection title="Em andamento" desc="Continuam enquanto o launcher está aberto, também na bandeja e durante o jogo.">
+      <FormSection title={t("downloads.inProgress")} desc={t("downloads.inProgressDesc")}>
         {active.map((i) => <QueueRow key={i.id} item={i} />)}
         {!active.length && (
           <>
-            <p class="t-body">Nenhum download em andamento.</p>
-            <ActionRow id="dl:go-search" icon={Search} label="Procurar nas minhas fontes" onConfirm={() => focusById("nav:search")} />
+            <p class="t-body">{t("downloads.noneInProgress")}</p>
+            <ActionRow id="dl:go-search" icon={Search} label={t("downloads.searchMySources")} onConfirm={() => focusById("nav:search")} />
           </>
         )}
       </FormSection>
       {done.length > 0 && (
-        <FormSection title="Concluídos" desc="Adicione à biblioteca, extraia ou abra a pasta.">
+        <FormSection title={t("downloads.completedSection")} desc={t("downloads.completedSectionDesc")}>
           {done.map((i) => <QueueRow key={i.id} item={i} />)}
         </FormSection>
       )}
@@ -226,7 +229,7 @@ export function OptionRows(p: { options: DownloadOption[]; gameId: string | null
   return (
     <>
       {p.options.map((o, i) => {
-        const links = o.mirrors.slice(0, 3).map(mirrorLabel).join(", ") + (o.mirrors.length > 3 ? ` e mais ${o.mirrors.length - 3}` : "");
+        const links = o.mirrors.slice(0, 3).map(mirrorLabel).join(", ") + (o.mirrors.length > 3 ? ` ${t("common.andMore", { count: o.mirrors.length - 3 })}` : "");
         return (
           <ActionRow
             key={`${o.sourceId}:${o.index}`}
@@ -237,7 +240,7 @@ export function OptionRows(p: { options: DownloadOption[]; gameId: string | null
             label={o.title}
             desc={[o.sourceName, uploadedLabel(o.uploadedAt), o.platform?.toUpperCase(), links].filter(Boolean).join(" · ")}
             value={o.fileSize || undefined}
-            hint="Baixar"
+            hint={t("common.download")}
             onConfirm={() => chooseDownload(o, p.gameId)}
           />
         );
@@ -249,8 +252,8 @@ export function OptionRows(p: { options: DownloadOption[]; gameId: string | null
 function NoSources() {
   return (
     <>
-      <p class="t-body">Você ainda não adicionou nenhuma fonte.</p>
-      <ActionRow id="dl:first-source" icon={Plus} label="Adicionar uma fonte" onConfirm={() => void addSource()} />
+      <p class="t-body">{t("downloads.noSourcesYet")}</p>
+      <ActionRow id="dl:first-source" icon={Plus} label={t("downloads.addOneSource")} onConfirm={() => void addSource()} />
     </>
   );
 }
@@ -260,7 +263,7 @@ function SourceSearch() {
   const [result, setResult] = useState<{ query: string; options: DownloadOption[] } | null>(null);
   const latest = useRef("");
   const edit = async () => {
-    const next = (await askText({ title: "Procurar nas fontes", initial: query, placeholder: "Nome do jogo", submitLabel: "Procurar" }))?.trim();
+    const next = (await askText({ title: t("downloads.searchSourcesTitle"), initial: query, placeholder: t("playerHub.gameNamePlaceholder"), submitLabel: t("downloads.searchBtn") }))?.trim();
     if (!next) return;
     latest.current = next;
     setQuery(next);
@@ -269,12 +272,12 @@ function SourceSearch() {
   };
   const found = result?.query === query ? result.options : null;
   return (
-    <FormSection title="Procurar nas minhas fontes" desc="Mostra os downloads das fontes que você adicionou.">
+    <FormSection title={t("downloads.searchMySources")} desc={t("downloads.searchSourcesDesc")}>
       {!downloadSources.value.length ? <NoSources /> : (
         <>
-          <ActionRow id="dl:query" icon={Search} label={query || "Nome do jogo"} hint="Digitar" onConfirm={() => void edit()} />
-          {query && !found && <p class="t-body" role="status">Procurando…</p>}
-          {found && !found.length && <p class="t-body" role="status">Nada encontrado para “{query}”.</p>}
+          <ActionRow id="dl:query" icon={Search} label={query || t("playerHub.gameNamePlaceholder")} hint={t("common.type")} onConfirm={() => void edit()} />
+          {query && !found && <p class="t-body" role="status">{t("editMedia.searching")}</p>}
+          {found && !found.length && <p class="t-body" role="status">{t("search.noResults", { query })}</p>}
           {found && <OptionRows options={found} gameId={null} />}
         </>
       )}
@@ -283,20 +286,20 @@ function SourceSearch() {
 }
 
 async function addSource(): Promise<void> {
-  const url = (await askText({ title: "Endereço da fonte", placeholder: "https://…/fonte.json", maxLength: 2048, submitLabel: "Adicionar" }))?.trim();
+  const url = (await askText({ title: t("downloads.sourceUrlTitle"), placeholder: t("downloads.sourceUrlPlaceholder"), maxLength: 2048, submitLabel: t("common.add") }))?.trim();
   if (!url) return;
-  pushToast({ id: "dl-source", kind: "info", title: "Lendo a fonte" });
+  pushToast({ id: "dl-source", kind: "info", title: t("downloads.readingSource") });
   try {
     const added = await api.addDownloadSource(url);
     downloadSources.value = await api.listDownloadSources();
-    pushToast({ id: "dl-source", kind: "success", title: added.name, body: `${added.count.toLocaleString("pt-BR")} downloads disponíveis.` });
+    pushToast({ id: "dl-source", kind: "success", title: added.name, body: t("downloads.availableDownloads", { count: formatNumber(added.count) }) });
   } catch (err) {
     if (!api.isTauriRuntime()) {
       pushToast({
         id: "dl-source",
         kind: "error",
-        title: "Não foi possível adicionar a fonte",
-        body: err instanceof Error ? err.message : "Disponível só no aplicativo.",
+        title: t("downloads.addSourceFailed"),
+        body: err instanceof Error ? localizeError(err) : t("common.desktopOnly"),
       });
     }
   }
@@ -309,7 +312,11 @@ function SourceList() {
     try {
       downloadSources.value = await api.refreshDownloadSources(id);
       const failed = downloadSources.peek().find((s) => s.error && (!id || s.id === id));
-      pushToast(failed ? { kind: "error", title: `${failed.name} não atualizou`, body: failed.error ?? undefined } : { kind: "success", title: "Fontes atualizadas" });
+      pushToast(
+        failed
+          ? { kind: "error", title: t("downloads.sourceNotUpdated", { name: failed.name }), body: failed.error ? localizeBackendText(failed.error) : undefined }
+          : { kind: "success", title: t("downloads.sourcesUpdated") },
+      );
     } catch {
       // Keep the previous source list; the IPC layer already showed the error.
     } finally {
@@ -321,17 +328,17 @@ function SourceList() {
       kicker: new URL(s.url).host,
       title: s.name,
       items: [
-        { id: "refresh", icon: RefreshCw, label: "Atualizar", disabled: busy, onConfirm: () => void refresh(s.id) },
+        { id: "refresh", icon: RefreshCw, label: t("common.refresh"), disabled: busy, onConfirm: () => void refresh(s.id) },
         {
           id: "remove",
           icon: Trash2,
-          label: "Remover fonte",
+          label: t("downloads.removeSource"),
           danger: true,
           onConfirm: () =>
             askConfirm({
-              title: "Remover esta fonte?",
-              body: `${s.name}\nOs downloads já feitos continuam no PC.`,
-              confirmLabel: "Remover",
+              title: t("downloads.removeSourceTitle"),
+              body: t("downloads.removeSourceBody", { name: s.name }),
+              confirmLabel: t("common.remove"),
               onConfirm: async () => {
                 try {
                   downloadSources.value = await api.removeDownloadSource(s.id);
@@ -345,19 +352,19 @@ function SourceList() {
     });
   const sources = downloadSources.value;
   return (
-    <FormSection title="Minhas fontes" desc="Listas de downloads em JSON, no mesmo formato que o Hydra lê. As fontes ficam só neste PC.">
-      <p class="t-caption dl-note">O Friendo Launcher não oferece nem indica fontes. Você é responsável por ter o direito de baixar o que uma fonte oferece.</p>
-      <ActionRow id="dl:add" icon={Plus} label="Adicionar fonte" desc="Cole o endereço com Ctrl+V ou pelo botão Colar do teclado." onConfirm={() => void addSource()} />
-      {sources.length > 0 && <ActionRow id="dl:refresh" icon={RefreshCw} label={busy ? "Atualizando…" : "Atualizar todas"} disabled={busy} hint="Atualizar" onConfirm={() => void refresh(null)} />}
+    <FormSection title={t("downloads.mySources")} desc={t("downloads.mySourcesDesc")}>
+      <p class="t-caption dl-note">{t("downloads.sourcesDisclaimer")}</p>
+      <ActionRow id="dl:add" icon={Plus} label={t("downloads.addSource")} desc={t("downloads.addSourceDesc")} onConfirm={() => void addSource()} />
+      {sources.length > 0 && <ActionRow id="dl:refresh" icon={RefreshCw} label={busy ? t("playerHub.updating") : t("downloads.refreshAll")} disabled={busy} hint={t("common.refresh")} onConfirm={() => void refresh(null)} />}
       {sources.map((s) => (
         <ActionRow
           key={s.id}
           id={`dl:s:${s.id}`}
           icon={Link}
           label={s.name}
-          desc={s.error ? `Não atualizou: ${s.error}. A lista anterior continua valendo.` : `${new URL(s.url).host} · lida em ${new Date(s.updatedAt).toLocaleDateString("pt-BR")}`}
-          value={s.count.toLocaleString("pt-BR")}
-          hint="Opções"
+          desc={s.error ? t("downloads.sourceErrorDesc", { error: localizeBackendText(s.error) }) : t("downloads.sourceReadOn", { host: new URL(s.url).host, date: formatDate(s.updatedAt) })}
+          value={formatNumber(s.count)}
+          hint={t("common.options")}
           onConfirm={() => open(s)}
         />
       ))}
@@ -365,13 +372,12 @@ function SourceList() {
   );
 }
 
-const LIMITS = [
-  { id: "0", label: "Sem limite" },
-  ...[1, 2, 5, 10, 25, 50].map((mb) => ({ id: String(mb * 1024), label: `${mb} MB/s` })),
-];
-
 function FolderAndQueue() {
   const d = downloads.value;
+  const limits = [
+    { id: "0", label: t("downloads.noLimit") },
+    ...[1, 2, 5, 10, 25, 50].map((mb) => ({ id: String(mb * 1024), label: `${mb} MB/s` })),
+  ];
   const save = async (folder: string, maxActive: number, limitKbps = d.limitKbps) => {
     try {
       downloads.value = await api.saveDownloadSettings(folder, maxActive, limitKbps);
@@ -380,14 +386,14 @@ function FolderAndQueue() {
     }
   };
   return (
-    <FormSection title="Pasta e fila" desc="Vale para os próximos downloads. Os que já começaram continuam onde estão.">
+    <FormSection title={t("downloads.nav.settings")} desc={t("downloads.folderQueueDesc")}>
       <ActionRow
         id="dl:folder"
         icon={HardDrive}
-        label="Pasta dos downloads"
+        label={t("downloads.downloadsFolder")}
         desc={d.folder}
-        value={d.freeBytes !== null ? `${formatBytes(d.freeBytes)} livres` : undefined}
-        hint="Escolher pasta"
+        value={d.freeBytes !== null ? t("downloads.freeSpace", { size: formatBytes(d.freeBytes) }) : undefined}
+        hint={t("common.chooseFolder")}
         onConfirm={() =>
           void api.pickFolder().then((folder) => {
             if (folder) return save(folder, d.maxActive);
@@ -397,7 +403,7 @@ function FolderAndQueue() {
       <PickerRow
         id="dl:max"
         icon={ListVideo}
-        label="Downloads ao mesmo tempo"
+        label={t("downloads.maxConcurrent")}
         value={String(d.maxActive)}
         options={["1", "2", "3"].map((id) => ({ id, label: id }))}
         onChange={(v) => void save(d.folder, Number(v))}
@@ -405,10 +411,10 @@ function FolderAndQueue() {
       <PickerRow
         id="dl:limit"
         icon={Gauge}
-        label="Limite de velocidade"
-        desc="Soma de todos os downloads. Bom para jogar online ou ver vídeo enquanto baixa."
+        label={t("downloads.speedLimit")}
+        desc={t("downloads.speedLimitDesc")}
         value={String(d.limitKbps)}
-        options={LIMITS.some((l) => l.id === String(d.limitKbps)) ? LIMITS : [...LIMITS, { id: String(d.limitKbps), label: `${d.limitKbps} KB/s` }]}
+        options={limits.some((l) => l.id === String(d.limitKbps)) ? limits : [...limits, { id: String(d.limitKbps), label: `${d.limitKbps} KB/s` }]}
         onChange={(v) => void save(d.folder, d.maxActive, Number(v))}
       />
     </FormSection>
@@ -429,10 +435,10 @@ export function DownloadOptionsScreen({ entry }: ScreenProps) {
     };
   }, [gameId]);
   return (
-    <Page kicker="Nas suas fontes" title={game?.title ?? "Downloads"}>
-      <FormSection title="Opções de download" desc="Encontradas pelo nome do jogo. Confira o título antes de baixar.">
-        {!options && <p class="t-body" role="status">Procurando…</p>}
-        {options && !options.length && <p class="t-body" role="status">Nenhuma das suas fontes tem este jogo.</p>}
+    <Page kicker={t("downloads.inYourSources")} title={game?.title ?? t("nav.downloads")}>
+      <FormSection title={t("downloads.optionsTitle")} desc={t("downloads.optionsDesc")}>
+        {!options && <p class="t-body" role="status">{t("editMedia.searching")}</p>}
+        {options && !options.length && <p class="t-body" role="status">{t("downloads.noSourceHasGame")}</p>}
         {options && <OptionRows options={options} gameId={gameId} autoFocus />}
       </FormSection>
     </Page>
@@ -464,8 +470,8 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
 
   if (!item) {
     return (
-      <Page title="Download">
-        <p class="t-body">Este download saiu da lista.</p>
+      <Page title={t("common.download")}>
+        <p class="t-body">{t("downloads.removedFromList")}</p>
       </Page>
     );
   }
@@ -473,13 +479,13 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   const linkedGame = item.libraryGameId ? games.value.find((g) => g.id === item.libraryGameId) ?? null : null;
 
   const add = async (path: string) => {
-    const title = (await askText({ title: "Nome na biblioteca", initial: item.title, maxLength: 200, submitLabel: "Adicionar" }))?.trim();
+    const title = (await askText({ title: t("downloads.libraryNameTitle"), initial: item.title, maxLength: 200, submitLabel: t("common.add") }))?.trim();
     if (!title) return;
     setAdding(true);
     try {
       const game = await api.addDownloadToLibrary(id, path, title);
       games.value = await api.listGames();
-      pushToast({ kind: "success", title: "Adicionado à biblioteca", body: title });
+      pushToast({ kind: "success", title: t("downloads.addedToLibrary"), body: title });
       closeScreen(entry.key);
       openGameDetails(game);
     } catch {
@@ -488,16 +494,16 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   };
   const runInstaller = (path: string) =>
     askConfirm({
-      title: "Executar este instalador?",
-      body: `${path}\nEle veio da fonte “${item.sourceName}”. O Friendo Launcher não verifica o conteúdo: só continue se confia nela.\nDepois de instalar, basta clicar em “Escolher executável já instalado no PC (.exe)” aqui mesmo para vincular o jogo à biblioteca.`,
-      confirmLabel: "Executar",
+      title: t("downloads.runInstallerTitle"),
+      body: t("downloads.runInstallerBody", { path, source: item.sourceName }),
+      confirmLabel: t("downloads.runBtn"),
       onConfirm: () => {
         void api.runDownloadInstaller(id, path).then(
           () => {
             pushToast({
               kind: "info",
-              title: "Instalador iniciado",
-              body: "Ao terminar a instalação, clique em “Escolher executável já instalado no PC (.exe)” aqui mesmo para vincular o jogo à biblioteca.",
+              title: t("downloads.installerStartedTitle"),
+              body: t("downloads.installerStartedBody"),
             });
           },
           () => {},
@@ -513,65 +519,65 @@ export function DownloadFilesScreen({ entry }: ScreenProps) {
   return (
     <Page kicker={item.sourceName} title={item.title}>
       {linkedGame && (
-        <FormSection title="Na sua biblioteca" desc="Este download já está vinculado a um jogo instalado.">
-          <ActionRow id="dlf:play" autoFocus icon={Play} label="Jogar agora" value={linkedGame.title} hint="Jogar" onConfirm={() => void playGame(linkedGame)} />
-          <ActionRow id="dlf:game" icon={Gamepad2} label="Abrir ficha do jogo" hint="Abrir" onConfirm={() => openGameDetails(linkedGame)} />
+        <FormSection title={t("downloads.inYourLibrary")} desc={t("downloads.alreadyLinkedDesc")}>
+          <ActionRow id="dlf:play" autoFocus icon={Play} label={t("downloads.playNow")} value={linkedGame.title} hint={t("common.play")} onConfirm={() => void playGame(linkedGame)} />
+          <ActionRow id="dlf:game" icon={Gamepad2} label={t("sessions.openGamePage")} hint={t("common.open")} onConfirm={() => openGameDetails(linkedGame)} />
         </FormSection>
       )}
-      {extracting && <p class="t-body" role="status">Extraindo os arquivos{item.extractPercent ? `: ${item.extractPercent}%` : ""}. Isto pode demorar em jogos grandes.</p>}
-      {!files && !extracting && <p class="t-body" role="status">Lendo a pasta…</p>}
-      {files === "error" && <p class="t-body" role="alert">Não deu para ler a pasta deste download.</p>}
+      {extracting && <p class="t-body" role="status">{t("downloads.extractingFiles", { pct: item.extractPercent ? `: ${item.extractPercent}%` : "" })}</p>}
+      {!files && !extracting && <p class="t-body" role="status">{t("downloads.readingFolder")}</p>}
+      {files === "error" && <p class="t-body" role="alert">{t("downloads.readFolderError")}</p>}
       {ready && !extracting && (
         <>
           <FormSection
-            title="Adicionar à biblioteca"
+            title={t("downloads.addToLibrary")}
             desc={
               programs.length > 0
-                ? "Escolha o programa que abre o jogo ou vincule um executável já instalado no PC. Nada é executado agora."
-                : "Já instalou este jogo no PC? Escolha o executável (.exe ou .lnk) instalado para vincular à biblioteca."
+                ? t("downloads.addLibraryDescWithPrograms")
+                : t("downloads.addLibraryDescNoPrograms")
             }
           >
             {programs.map((f, i) => (
-              <ActionRow key={f.path} id={`dlf:p:${f.path}`} autoFocus={!linkedGame && i === 0} icon={Library} label={f.path} desc={f.path === ready.suggested ? "Provavelmente é o jogo" : undefined} value={formatBytes(f.size)} hint="Adicionar" disabled={adding} onConfirm={() => void add(f.path)} />
+              <ActionRow key={f.path} id={`dlf:p:${f.path}`} autoFocus={!linkedGame && i === 0} icon={Library} label={f.path} desc={f.path === ready.suggested ? t("downloads.likelyTheGame") : undefined} value={formatBytes(f.size)} hint={t("common.add")} disabled={adding} onConfirm={() => void add(f.path)} />
             ))}
             <ActionRow
               id="dlf:link-exe"
               autoFocus={!linkedGame && programs.length === 0}
               icon={Link}
-              label="Escolher executável já instalado no PC (.exe)"
-              desc="Use após rodar um instalador (ex.: Arquivos de Programas) para vincular o jogo a este download."
-              hint="Escolher"
+              label={t("downloads.pickInstalledExeFull")}
+              desc={t("downloads.pickInstalledExeDesc")}
+              hint={t("common.choose")}
               disabled={adding}
               onConfirm={() => void linkInstalledExecutable(item, { setBusy: setAdding })}
             />
           </FormSection>
           {(ready.archives.length > 0 || ready.unfinished) && (
-            <FormSection title="Extrair" desc="Você escolhe entre 7-Zip e HatchZip. Os arquivos vão para uma pasta nova ao lado.">
+            <FormSection title={t("downloads.extractSection")} desc={t("downloads.extractSectionDesc")}>
               {ready.unfinished && (
                 <ActionRow
                   id="dlf:resume"
                   icon={Archive}
-                  label={`Continuar ${ready.unfinished}`}
-                  desc="Esta extração parou no meio. O HatchZip continua de onde parou."
-                  hint="Continuar"
+                  label={t("downloads.resumeExtract", { path: ready.unfinished })}
+                  desc={t("downloads.resumeExtractDesc")}
+                  hint={t("common.continue")}
                   onConfirm={() => quietly(api.extractDownload(id, ready.unfinished!, "hatchZip"))}
                 />
               )}
               {ready.archives.filter((f) => f.path !== ready.unfinished).map((f) => (
-                <ActionRow key={f.path} id={`dlf:z:${f.path}`} icon={Archive} label={f.path} value={formatBytes(f.size)} hint="Extrair" onConfirm={() => pushScreen("extract", { downloadId: id, path: f.path, size: f.size }, { overlay: true })} />
+                <ActionRow key={f.path} id={`dlf:z:${f.path}`} icon={Archive} label={f.path} value={formatBytes(f.size)} hint={t("extract.hint")} onConfirm={() => pushScreen("extract", { downloadId: id, path: f.path, size: f.size }, { overlay: true })} />
               ))}
             </FormSection>
           )}
           {installers.length > 0 && (
-            <FormSection title="Instaladores" desc="Depois de instalar, basta clicar em “Escolher executável já instalado no PC (.exe)” aqui mesmo para vincular o jogo à biblioteca.">
+            <FormSection title={t("downloads.installersSection")} desc={t("downloads.installersSectionDesc")}>
               {installers.map((f) => (
-                <ActionRow key={f.path} id={`dlf:i:${f.path}`} icon={PackageOpen} label={f.path} value={formatBytes(f.size)} hint="Executar" onConfirm={() => runInstaller(f.path)} />
+                <ActionRow key={f.path} id={`dlf:i:${f.path}`} icon={PackageOpen} label={f.path} value={formatBytes(f.size)} hint={t("downloads.runBtn")} onConfirm={() => runInstaller(f.path)} />
               ))}
             </FormSection>
           )}
-          <FormSection title="Pasta">
-            {item.password && <ActionRow id="dlf:pass" icon={KeyRound} label="Senha do arquivo" value={item.password} hint="Ver senha" onConfirm={() => pushToast({ kind: "info", title: "Senha informada pela fonte", body: item.password! })} />}
-            <ActionRow id="dlf:folder" icon={FolderOpen} label="Abrir pasta" desc={item.folder ?? undefined} onConfirm={() => quietly(api.openDownloadFolder(id))} />
+          <FormSection title={t("downloads.folderSection")}>
+            {item.password && <ActionRow id="dlf:pass" icon={KeyRound} label={t("downloads.archivePassword")} value={item.password} hint={t("downloads.viewPasswordHint")} onConfirm={() => pushToast({ kind: "info", title: t("downloads.sourcePasswordToast"), body: item.password! })} />}
+            <ActionRow id="dlf:folder" icon={FolderOpen} label={t("common.openFolder")} desc={item.folder ?? undefined} onConfirm={() => quietly(api.openDownloadFolder(id))} />
           </FormSection>
         </>
       )}

@@ -180,7 +180,7 @@ async fn preview_with_config(
         .semaphore
         .acquire()
         .await
-        .map_err(|_| anyhow!("fila de geração de prévias indisponível"))?;
+        .map_err(|_| anyhow!(crate::i18n::msg("err.previews.queue_unavailable")))?;
 
     let tools = config.tools.clone().unwrap_or_else(discover_tools);
 
@@ -242,15 +242,15 @@ async fn preview_with_config(
             }
             MediaKind::Video => {
                 if let Some(err) = ffmpeg_err {
-                    return Err(err.context("falha ao gerar prévia do vídeo via ffmpeg"));
+                    return Err(err.context(crate::i18n::msg("err.previews.ffmpeg_failed")));
                 }
-                bail!("ffmpeg não encontrado no PATH nem na instalação do Friendo Voice");
+                bail!("{}", crate::i18n::msg("err.previews.ffmpeg_missing"));
             }
         }
     }
 
     if !is_valid_jpeg_file(tmp_jpg.path()) {
-        bail!("a prévia gerada não é um JPEG válido");
+        bail!("{}", crate::i18n::msg("err.previews.invalid_jpeg"));
     }
 
     // Commit JPEG first, then metadata sidecar so partial crashes never look like cache hits.
@@ -314,7 +314,7 @@ fn validate_local_source_path(source: &Path) -> Result<()> {
     let raw = source.to_string_lossy();
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("caminho de mídia vazio");
+        bail!("{}", crate::i18n::msg("err.previews.empty_path"));
     }
     let lower = trimmed.to_ascii_lowercase();
     for scheme in [
@@ -322,7 +322,7 @@ fn validate_local_source_path(source: &Path) -> Result<()> {
         "concat:", "data:", "tcp://", "udp://",
     ] {
         if lower.starts_with(scheme) {
-            bail!("origem de rede ou protocolo externo não permitida: {trimmed}");
+            bail!("{}", crate::i18n::msg("err.previews.disallowed_origin"));
         }
     }
     Ok(())
@@ -339,7 +339,10 @@ fn classify_media(path: &Path) -> Result<MediaKind> {
     } else if VIDEO_EXTS.contains(&ext.as_str()) {
         Ok(MediaKind::Video)
     } else {
-        bail!("formato de mídia não suportado para prévia: .{}", ext);
+        bail!(
+            "{}",
+            crate::i18n::msg_params("err.previews.unsupported_format", serde_json::json!({ "ext": ext }))
+        );
     }
 }
 

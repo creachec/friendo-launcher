@@ -20,7 +20,7 @@ impl Resolve for PublicOnly {
             let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
             let public: Vec<_> = found.filter(|a| !link::is_private_ip(a.ip())).collect();
             if public.is_empty() {
-                return Err("endereço não permitido".into());
+                return Err(crate::i18n::msg("err.downloads.address_not_allowed").into());
             }
             Ok(Box::new(public.into_iter()) as Addrs)
         })
@@ -84,11 +84,11 @@ impl Net {
     fn build(local: bool) -> Result<Self> {
         let policy = redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= MAX_REDIRECTS {
-                attempt.error("redirecionamentos demais")
+                attempt.error(crate::i18n::msg("err.downloads.too_many_redirects"))
             } else if local || link::allowed_url(attempt.url()) {
                 attempt.follow()
             } else {
-                attempt.error("redirecionamento não permitido")
+                attempt.error(crate::i18n::msg("err.downloads.redirect_disallowed"))
             }
         });
         let mut builder = Client::builder()
@@ -107,19 +107,34 @@ impl Net {
         if self.local {
             return Ok(Url::parse(raw)?);
         }
-        link::file_url(raw).ok_or_else(|| anyhow!("link não permitido"))
+        link::file_url(raw).ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.link_not_allowed")))
     }
 
     /// A small file, whole in memory. Stops at `max` bytes whatever the server declares.
     pub async fn get_limited(&self, url: Url, max: usize) -> Result<Vec<u8>> {
-        let mut resp = self.client.get(url).send().await.context("o endereço não respondeu")?;
+        let mut resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .context(crate::i18n::msg("err.downloads.server_no_response"))?;
         if !resp.status().is_success() {
-            bail!("o endereço respondeu com erro {}", resp.status().as_u16());
+            bail!(
+                "{}",
+                crate::i18n::msg_params(
+                    "err.downloads.server_http_status",
+                    serde_json::json!({ "status": resp.status().as_u16() })
+                )
+            );
         }
         let mut out = Vec::new();
-        while let Some(chunk) = resp.chunk().await.context("a conexão caiu")? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .context(crate::i18n::msg("err.downloads.connection_dropped"))?
+        {
             if out.len() + chunk.len() > max {
-                bail!("o arquivo é grande demais");
+                bail!("{}", crate::i18n::msg("err.downloads.file_too_large"));
             }
             out.extend_from_slice(&chunk);
         }

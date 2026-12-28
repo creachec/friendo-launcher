@@ -7,7 +7,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemVolume {
-    /// 0.0 – 1.0
+    /// 0.0 â€“ 1.0
     pub level: f32,
     pub muted: bool,
 }
@@ -70,7 +70,7 @@ mod imp {
     use super::SystemVolume;
     use anyhow::{bail, Result};
     pub fn get() -> Result<SystemVolume> {
-        bail!("volume do sistema só no Windows")
+        bail!("{}", crate::i18n::msg("err.system.volume_windows_only"))
     }
     pub fn set_level(_: f32) -> Result<SystemVolume> {
         get()
@@ -122,7 +122,7 @@ pub fn get_app_volume(pids: &[u32]) -> Result<Option<SystemVolume>> {
     app::get(pids)
 }
 
-/// Sets every audio session of the game to `level` (0–1) and unmutes it.
+/// Sets every audio session of the game to `level` (0â€“1) and unmutes it.
 pub fn set_app_volume(pids: &[u32], level: f32) -> Result<Option<SystemVolume>> {
     app::set(pids, Some(level.clamp(0.0, 1.0)), None)
 }

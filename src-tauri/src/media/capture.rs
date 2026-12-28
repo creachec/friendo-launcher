@@ -236,13 +236,13 @@ pub fn scan_media_gallery_with_root(
 pub fn checked_capture(root: &Path, source: &Path) -> Result<PathBuf> {
     use std::path::{Component, Prefix};
     if !matches!(source.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))) {
-        bail!("Use um arquivo local da galeria");
+        bail!("{}", crate::i18n::msg("err.capture.local_only"));
     }
     let file = source.canonicalize()?;
     let ext = file.extension().and_then(|e|e.to_str()).unwrap_or_default().to_ascii_lowercase();
     if !file.starts_with(root.canonicalize()?) || !file.is_file()
         || !(PHOTO_EXTS.contains(&ext.as_str()) || CLIP_EXTS.contains(&ext.as_str())) {
-        bail!("Arquivo fora da galeria ou não suportado");
+        bail!("{}", crate::i18n::msg("err.capture.outside_gallery"));
     }
     Ok(file)
 }
@@ -696,7 +696,7 @@ fn capture_primary_screen_bgra() -> Result<(u32, u32, Vec<u8>)> {
 
 #[cfg(not(windows))]
 fn capture_primary_screen_bgra() -> Result<(u32, u32, Vec<u8>)> {
-    bail!("captura GDI disponível apenas no Windows");
+    bail!("{}", crate::i18n::msg("err.capture.windows_only"));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -817,7 +817,7 @@ pub async fn save_instant_replay(
 
     if !encoded {
         let _ = std::fs::remove_file(&out_path);
-        bail!("ffmpeg falhou ao gravar clipe (verifique se ffmpeg está instalado)");
+        bail!("{}", crate::i18n::msg("err.capture.ffmpeg_clip_failed"));
     }
 
     build_gallery_item(

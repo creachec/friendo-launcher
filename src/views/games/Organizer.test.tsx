@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting } from "../../i18n";
 import * as keyboard from "../../ui/keyboard";
 import { games, settings, filteredGames, gameSortMode } from "../../state/appStore";
 import { initRouter, topScreen } from "../../nav/router";
@@ -18,6 +19,7 @@ const game = (id:string,extra:Partial<GameRecord>={}) => ({
 const button = (id:string) => root.querySelector<HTMLButtonElement>('[data-focus-id="'+id+'"]')!;
 const click = async (id:string) => { await act(async()=>{button(id).click();}); };
 beforeEach(()=>{
+  applyLanguageSetting("pt-BR");
   document.body.append(root);
   initRouter("organizer");
   games.value=[game("a"),game("b"),game("c",{provider:"epic"})];

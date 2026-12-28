@@ -1,4 +1,5 @@
 import type { ComponentChildren, ComponentType } from "preact";
+import { t } from "../i18n";
 import { useFocusable } from "../nav/focus";
 import { useState } from "preact/hooks";
 
@@ -65,7 +66,7 @@ export function Chip(p: ChipProps) {
       type="button"
       class="chip"
       aria-pressed={p.pressed ? "true" : "false"}
-      data-hint-confirm={p.hint ?? "Filtrar"}
+      data-hint-confirm={p.hint ?? t("common.filter")}
     >
       {p.label}
       {p.count !== undefined && <span class="count">{p.count}</span>}
@@ -112,7 +113,7 @@ export function MenuRow(p: MenuRowProps) {
       {...props}
       type="button"
       class={`menu-row ${p.danger ? "danger" : ""}`}
-      data-hint-confirm={p.hint ?? "Escolher"}
+      data-hint-confirm={p.hint ?? t("common.select")}
     >
       {p.avatar ? <RowAvatar src={p.avatar.src} label={p.label} /> : Icon && <Icon strokeWidth={iconStroke()} />}
       <span>{p.label}</span>

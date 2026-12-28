@@ -506,7 +506,7 @@ pub fn launch_xbox_game(game: &GameRecord) -> Result<Option<u32>> {
                 .as_deref()
                 .and_then(|u| u.strip_prefix("shell:AppsFolder\\"))
         })
-        .ok_or_else(|| anyhow!("AUMID ausente para jogo Xbox: {}", game.title))?;
+        .ok_or_else(|| anyhow!("{}", crate::i18n::msg_params("err.provider.xbox_missing_aumid", serde_json::json!({ "title": game.title }))))?;
 
     #[cfg(windows)]
     {
@@ -523,7 +523,7 @@ pub fn launch_xbox_game(game: &GameRecord) -> Result<Option<u32>> {
     #[cfg(not(windows))]
     {
         let _ = aumid;
-        Err(anyhow!("Xbox launch só disponível no Windows"))
+        Err(anyhow!("{}", crate::i18n::msg("err.provider.xbox_windows_only")))
     }
 }
 
@@ -558,17 +558,34 @@ fn activate_via_com(aumid: &str) -> Result<u32> {
     }
 }
 
+/// Preferred DisplayCatalog `languages` query order for the active launcher locale.
+pub fn display_catalog_languages(locale: &str) -> &'static str {
+    if crate::i18n::is_english(locale) {
+        "en-US,pt-BR"
+    } else {
+        "pt-BR,en-US"
+    }
+}
+
+pub fn display_catalog_url(store_id: &str, locale: &str) -> String {
+    format!(
+        "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market=BR&languages={}",
+        win_util::url_encode_component(store_id.trim()),
+        display_catalog_languages(locale),
+    )
+}
+
 /// Queries the keyless Microsoft Store DisplayCatalog API for official Poster, SuperHeroArt,
 /// Logo, Screenshots, Synopsis, Genres, and Release Year!
-pub async fn fetch_display_catalog_metadata(store_id: &str) -> Result<Option<XboxStoreMetadata>> {
+pub async fn fetch_display_catalog_metadata(
+    store_id: &str,
+    locale: &str,
+) -> Result<Option<XboxStoreMetadata>> {
     let trimmed = store_id.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let url = format!(
-        "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds={}&market=BR&languages=pt-BR,en-US",
-        win_util::url_encode_component(trimmed)
-    );
+    let url = display_catalog_url(trimmed, locale);
     let client = reqwest::Client::builder()
         .user_agent("FriendoLauncher/1.0")
         .timeout(Duration::from_secs(12))
@@ -782,5 +799,16 @@ mod tests {
         assert_eq!(meta.poster_url.as_deref(), Some("https://store-images.s-microsoft.com/poster.jpg"));
         assert_eq!(meta.hero_url.as_deref(), Some("https://store-images.s-microsoft.com/hero.jpg"));
         assert_eq!(meta.release_year.as_deref(), Some("2025"));
+    }
+
+    #[test]
+    fn display_catalog_url_respects_locale_and_keeps_br_market() {
+        let pt_url = display_catalog_url("9NCJSXWZTP88", "pt-BR");
+        assert!(pt_url.contains("market=BR"), "{pt_url}");
+        assert!(pt_url.contains("languages=pt-BR,en-US"), "{pt_url}");
+
+        let en_url = display_catalog_url("9NCJSXWZTP88", "en");
+        assert!(en_url.contains("market=BR"), "{en_url}");
+        assert!(en_url.contains("languages=en-US,pt-BR"), "{en_url}");
     }
 }

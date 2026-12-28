@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { applyLanguageSetting } from "../../i18n";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { createDefaultShellSettings } from "../../api/tauri";
@@ -10,6 +11,10 @@ import { ButtonRemapSection } from "./ButtonRemapSection";
 
 describe("ButtonRemapSection & remapped Glyph", () => {
   let host: HTMLDivElement | null = null;
+
+  beforeEach(() => {
+    applyLanguageSetting("pt-BR");
+  });
 
   afterEach(() => {
     if (host) render(null, host);

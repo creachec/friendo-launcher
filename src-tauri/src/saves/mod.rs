@@ -75,29 +75,29 @@ impl Places {
     /// because restoring replaces everything in it.
     pub fn check(&self, folder: &Path, install: Option<&Path>, app_data: &Path) -> Result<(), &'static str> {
         if !folder.is_absolute() || folder.parent().is_none() || folder.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-            return Err("Escolha a pasta dos saves, não o disco inteiro.");
+            return Err("@@i18n:err.saves.whole_disk");
         }
         let my_games = self.documents.join("My Games");
         let shared = self.tokens(install).into_iter().map(|(_, p)| p).chain([my_games.as_path(), app_data]);
         let system: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramData", "SystemRoot"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
         // The folder itself or anything above it.
         if shared.chain(system.iter().map(PathBuf::as_path)).any(|p| !p.as_os_str().is_empty() && inside(p, folder).is_some()) {
-            return Err("Esta pasta tem mais do que os saves deste jogo. Escolha só a pasta dos saves.");
+            return Err("@@i18n:err.saves.too_broad");
         }
         if inside(folder, app_data).is_some() || std::env::var_os("SystemRoot").is_some_and(|w| inside(folder, Path::new(&w)).is_some()) {
-            return Err("Esta pasta é do Windows ou do próprio launcher.");
+            return Err("@@i18n:err.saves.system_folder");
         }
         if let Some(ud) = &self.steam_userdata {
             // Refuse Steam\userdata, its ancestors (e.g. Steam root), and per-account folders
             // (<userdata>\<account>) because they contain saves of many games; keep game-specific
             // paths like <userdata>\<account>\<appid>\remote.
             if inside(ud, folder).is_some() {
-                return Err("Esta pasta tem mais do que os saves deste jogo. Escolha só a pasta dos saves.");
+                return Err("@@i18n:err.saves.too_broad");
             }
             if let Some(rel) = inside(folder, ud) {
                 let depth = rel.split('\\').filter(|c| !c.is_empty()).count();
                 if depth < 2 {
-                    return Err("Esta pasta tem os saves de vários jogos da Steam. Escolha só a pasta deste jogo.");
+                    return Err("@@i18n:err.saves.steam_shared");
                 }
             }
         }

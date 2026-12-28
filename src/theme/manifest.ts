@@ -1,5 +1,6 @@
 import type { ThemePreset } from "../types";
 import type { SoundPack } from "../audio/soundEngine";
+import { isTranslationKey, t } from "../i18n";
 import { BUILTIN_THEME_PRESETS, hexToRgba } from "./presets";
 
 // ============================================================================
@@ -606,6 +607,24 @@ export const NUKE: ThemeManifest = {
   boot: "curtain",
 };
 export const FACTORY_THEMES: ThemeManifest[] = [CRISTAL, PALCO, ONDA, BOLHAS, CAPAS, FLIPERAMA, ORBITA, LUMEN, NUKE];
+
+/** Localized display name for a factory theme (falls back to raw `.name` for custom themes). */
+export function themeName(theme: Pick<ThemeManifest, "id" | "name">): string {
+  const key = `themes.${theme.id}.name`;
+  return isTranslationKey(key) ? t(key) : theme.name;
+}
+
+/** Localized description for a factory theme (falls back to raw `.description` for custom themes). */
+export function themeDescription(theme: Pick<ThemeManifest, "id" | "description">): string {
+  const key = `themes.${theme.id}.desc`;
+  return isTranslationKey(key) ? t(key) : theme.description;
+}
+
+/** Localized display name for a built-in theme palette (falls back to raw `.name` for custom/legacy themes). */
+export function paletteName(palette: Pick<ThemePalette, "id" | "name">): string {
+  const key = `palettes.${palette.id}`;
+  return isTranslationKey(key) ? t(key) : palette.name;
+}
 /** Picture that stands for a theme (theme cards, and Nuke until its scene is ready). */
 export const themePicture = (t: ThemeManifest, palette = t.defaultPalette): string | null =>
   t.background.kind === "wallpaper" ? `/themes/${t.id}.webp` : t.background.kind === "nuke" ? `/themes/${palette}.webp` : null;

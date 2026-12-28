@@ -27,6 +27,7 @@ import {
 import type { ComponentChildren } from "preact";
 import type { GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
+import { compareLocale, locale, t, type TranslationKey } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { activeScreenRoot, focusedId, focusById, rememberInGroup } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
@@ -59,7 +60,7 @@ import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameDetails, openGameOptions, playGame, scanLibraries } from "./gameActions";
 import { openGamePicker } from "./GamePickerSheet";
 import { activeDownloadsCount } from "../../state/downloads";
-import { FACTORY_THEMES } from "../../theme/manifest";
+import { FACTORY_THEMES, themeName } from "../../theme/manifest";
 import { AchievementsOverview } from "./Achievements";
 import { MediaSection } from "../media/MediaScreens";
 import { FriendsPlayingShelf, VoiceSection } from "../social/SocialScreens";
@@ -69,22 +70,30 @@ import { BubbleHome } from "./BubbleHome";
 import { NukeInicio } from "./NukeHome";
 import { achievementPct, lastPlayed, playTime } from "../../state/gameStats";
 
-export const HOME_SECTIONS: DockSection[] = [
-  { id: "inicio", label: "Início", icon: House },
-  { id: "biblioteca", label: "Biblioteca", icon: LibraryBig },
-  { id: "conquistas", label: "Conquistas", icon: Trophy },
-  { id: "voice", label: "Friendo Voice", icon: Headphones },
-  { id: "midia", label: "Mídia", icon: Images },
-  { id: "apps", label: "Apps", icon: AppWindow },
-  { id: "ajustes", label: "Ajustes", icon: Settings },
+const HOME_SECTION_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: typeof House }> = [
+  { id: "inicio", labelKey: "nav.home", icon: House },
+  { id: "biblioteca", labelKey: "nav.library", icon: LibraryBig },
+  { id: "conquistas", labelKey: "nav.achievements", icon: Trophy },
+  { id: "voice", labelKey: "nav.voice", icon: Headphones },
+  { id: "midia", labelKey: "nav.media", icon: Images },
+  { id: "apps", labelKey: "nav.apps", icon: AppWindow },
+  { id: "ajustes", labelKey: "nav.settings", icon: Settings },
 ];
+
+export const HOME_SECTIONS: DockSection[] = HOME_SECTION_DEFS.map((s) => ({
+  id: s.id,
+  icon: s.icon,
+  get label() {
+    return t(s.labelKey);
+  },
+}));
 
 /** Open dock section (module state so Guide / START can bring the user back to Início). */
 export const homeSection = signal<string>("inicio");
 
 function tileHandlers(game: GameRecord) {
   return {
-    hintConfirm: "Jogar",
+    hintConfirm: t("common.play"),
     onConfirm: () => void playGame(game),
     onOptions: () => openGameOptions(game),
     onSelect: () => openEditMedia(game),
@@ -109,16 +118,16 @@ function ContinueHero({ game }: { game: GameRecord }) {
     <section class="hero glass">
       {hero && <div class="hero-art" style={{ backgroundImage: `url("${hero}")` }} />}
       <div class="hero-text">
-        <span class="t-label">{played ? "Continuar jogando" : "Comece por aqui"}</span>
+        <span class="t-label">{played ? t("home.continuePlaying") : t("home.startHere")}</span>
         {logo ? <img class="hero-logo" src={logo} alt={game.title} /> : <h1 class="t-hero">{game.title}</h1>}
         <div class="hero-meta">
-          <span>{played ? `${formatPlayTime(playTime(game))} jogadas` : "Ainda não jogado"}</span>
-          {pct !== null && <span>{pct}% das conquistas</span>}
+          <span>{played ? t("home.playedTime", { time: formatPlayTime(playTime(game)) }) : t("home.notPlayedYet")}</span>
+          {pct !== null && <span>{t("home.achievementsPct", { pct })}</span>}
           <span>{game.platformLabel || providerDisplayName(game.provider)}</span>
         </div>
         <div class="hero-actions">
-          <Button id="hero:play" group="hero" label="Jogar" icon={Play} variant="primary" autoFocus onConfirm={() => void playGame(game)} onFocus={stage} />
-          <Button id="hero:details" group="hero" label="Detalhes" icon={Info} onConfirm={() => openGameDetails(game)} onFocus={stage} />
+          <Button id="hero:play" group="hero" label={t("common.play")} icon={Play} variant="primary" autoFocus onConfirm={() => void playGame(game)} onFocus={stage} />
+          <Button id="hero:details" group="hero" label={t("common.details")} icon={Info} onConfirm={() => openGameDetails(game)} onFocus={stage} />
         </div>
       </div>
     </section>
@@ -129,13 +138,13 @@ function EmptyLibrary() {
   return (
     <section class="empty glass">
       <LibraryBig class="big" strokeWidth={iconStroke()} />
-      <h1 class="t-section">{isScanning.value ? "Procurando seus jogos…" : "Nenhum jogo por aqui ainda"}</h1>
+      <h1 class="t-section">{isScanning.value ? t("home.scanningTitle") : t("home.emptyTitle")}</h1>
       <p class="t-body" style={{ margin: 0, color: "var(--text-dim)" }}>
-        O launcher encontra jogos da Steam, Epic, Xbox, GOG, EA, Ubisoft, Battle.net, emuladores e C:\Games.
+        {t("home.emptyBody")}
       </p>
       <div class="hero-actions">
-        <Button id="empty:scan" label="Procurar jogos" icon={RefreshCw} variant="primary" autoFocus onConfirm={() => void scanLibraries()} />
-        <Button id="empty:downloads" label="Downloads" icon={Download} onConfirm={() => pushScreen("downloads")} />
+        <Button id="empty:scan" label={t("home.scanGames")} icon={RefreshCw} variant="primary" autoFocus onConfirm={() => void scanLibraries()} />
+        <Button id="empty:downloads" label={t("nav.downloads")} icon={Download} onConfirm={() => pushScreen("downloads")} />
       </div>
     </section>
   );
@@ -162,18 +171,18 @@ function Inicio() {
       <ContinueHero game={cont} />
       <FriendsPlayingShelf />
       {recent.length > 1 && (
-        <Shelf title="Jogados recentemente">
+        <Shelf title={t("home.recentlyPlayed")}>
           {recent.slice(1).map((g) => (
             <Tile key={g.id} id={`rec:${g.id}`} group="shelf-recent" game={g} {...tileHandlers(g)} />
           ))}
         </Shelf>
       )}
-      <Shelf title="Favoritos" count={favorites.length || undefined} empty="Aperte X em um jogo e escolha Favoritar.">
+      <Shelf title={t("home.favorites")} count={favorites.length || undefined} empty={t("home.favoritesEmpty")}>
         {favorites.map((g) => (
           <Tile key={g.id} id={`fav:${g.id}`} group="shelf-fav" game={g} {...tileHandlers(g)} />
         ))}
       </Shelf>
-      <Shelf title="Adicionados recentemente">
+      <Shelf title={t("home.recentlyAdded")}>
         {added.map((g) => (
           <Tile key={g.id} id={`new:${g.id}`} group="shelf-new" game={g} {...tileHandlers(g)} />
         ))}
@@ -185,12 +194,12 @@ function Inicio() {
 // ---------------------------------------------------------------------------
 // Biblioteca
 // ---------------------------------------------------------------------------
-const SORTS: Array<{ id: GameSortMode; label: string }> = [
-  { id: "recent", label: "Recentes" },
-  { id: "title", label: "A–Z" },
-  { id: "playtime", label: "Tempo de jogo" },
-  { id: "achievements", label: "Conquistas" },
-  { id: "rating", label: "Minha nota" },
+const SORT_DEFS: Array<{ id: GameSortMode; labelKey: TranslationKey }> = [
+  { id: "recent", labelKey: "library.sort.recent" },
+  { id: "title", labelKey: "library.sort.title" },
+  { id: "playtime", labelKey: "library.sort.playtime" },
+  { id: "achievements", labelKey: "library.sort.achievements" },
+  { id: "rating", labelKey: "library.sort.rating" },
 ];
 
 type Collection = "all" | "favorites" | "played";
@@ -202,11 +211,12 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
   const games = libraryGames.value;
   const sources = useMemo(() => ["all" as const, ...new Set(games.map(g => g.provider))], [games]);
   const source = selectedProviderFilter.value;
-  const sort = SORTS.find(s => s.id === gameSortMode.value) ?? SORTS[0];
+  const sortDef = SORT_DEFS.find(s => s.id === gameSortMode.value) ?? SORT_DEFS[0];
+  const sortLabel = t(sortDef.labelKey);
   const groups = [
-    { id:"all", label:lumen ? "Sua coleção" : "Todos os jogos", icon:Gamepad2, count:games.length },
-    { id:"favorites", label:"Favoritos", icon:Star, count:games.filter(g => g.favorite).length },
-    { id:"played", label:"Histórico", icon:Clock3, count:games.filter(g => lastPlayed(g) || playTime(g)).length },
+    { id:"all", label:lumen ? t("library.collection.yours") : t("library.collection.all"), icon:Gamepad2, count:games.length },
+    { id:"favorites", label:t("library.collection.favorites"), icon:Star, count:games.filter(g => g.favorite).length },
+    { id:"played", label:t("library.collection.played"), icon:Clock3, count:games.filter(g => lastPlayed(g) || playTime(g)).length },
   ] as const;
   const selection = useMemo(() => {
     if (collection === "all") return filteredGames;
@@ -214,11 +224,11 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
       collection === "favorites" ? g.favorite : lastPlayed(g) || playTime(g)));
   }, [collection]);
   const list = selection.value;
-  const store = source === "all" ? "Todas as lojas" : providerDisplayName(source);
+  const store = source === "all" ? t("library.allStores") : providerDisplayName(source);
   const activeDownloads = activeDownloadsCount.value;
   useLayoutEffect(() => {
     if (grid.current) grid.current.scrollTop = 0;
-  }, [source, sort.id, collection, compact]);
+  }, [source, sortDef.id, collection, compact]);
   useScreenActions((direction) => {
     if (direction !== "left" && direction !== "right" && direction !== "up" && direction !== "down") return;
     const el = activeScreenRoot()?.querySelector<HTMLElement>("[data-focused]");
@@ -245,7 +255,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
     }
   });
   if (!games.length) return <EmptyLibrary />;
-  const tabs = <nav class="collection-tabs" aria-label="Coleções" data-focus-region="collections">
+  const tabs = <nav class="collection-tabs" aria-label={t("nav.collections")} data-focus-region="collections">
     {groups.map(({id,label,icon:Icon,count}) =>
       <Action key={id} id={`collection:${id}`} current={collection === id} name={label} run={() => {
         setCollection(id);
@@ -254,38 +264,38 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
         {!lumen && <Icon />}<span>{label}</span>{!lumen && <small>{count}</small>}
       </Action>)}
     {!lumen && <>
-      <Action id="collection:apps" name="Aplicativos" run={() => openSection("apps")}><AppWindow />Aplicativos<small>{appEntries.value.length}</small></Action>
-      <Action id="collection:manage" name="Gerenciar biblioteca" run={() => pushScreen("settings",{section:"bibliotecas"})}><Settings />Gerenciar</Action>
+      <Action id="collection:apps" name={t("nav.applications")} run={() => openSection("apps")}><AppWindow />{t("nav.applications")}<small>{appEntries.value.length}</small></Action>
+      <Action id="collection:manage" name={t("library.manageLibrary")} run={() => pushScreen("settings",{section:"bibliotecas"})}><Settings />{t("library.manage")}</Action>
     </>}
   </nav>;
   const actions = <div class="collection-actions" data-focus-region="tools">
-    <Action id="flt:source" name={`Loja, ${store}`} run={() => {
+    <Action id="flt:source" name={t("library.storeFilter", { store })} run={() => {
       selectedProviderFilter.value = sources[(sources.indexOf(source) + 1) % sources.length];
     }}><ListFilter /><span>{store}</span></Action>
-    <Action id="flt:sort" name={`Ordenar por ${sort.label}`} run={() => {
-      gameSortMode.value = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length].id;
-    }}><ArrowDownAZ /><span>{sort.label}</span></Action>
-    <Action id="flt:lists" name="Listas e armazenamento" run={() => pushScreen("organizer")}><LibraryBig /><span>Listas</span></Action>
-    <Action id="flt:downloads" name="Downloads" run={() => pushScreen("downloads")}><Download /><span>{activeDownloads ? `Downloads (${activeDownloads})` : "Downloads"}</span></Action>
-    {list.length > 0 && <Action id="flt:pick" name="Sortear jogo" run={() => openGamePicker(selection)}><Dices /><span>Sortear</span></Action>}
-    <Action id="flt:size" name={compact ? "Aumentar capas" : "Diminuir capas"} run={() => { compactLibrary.value = !compact; }}>
-      <Grid2X2 /><span>{compact ? "Compacta" : "Padrão"}</span>
+    <Action id="flt:sort" name={t("library.sortBy", { label: sortLabel })} run={() => {
+      gameSortMode.value = SORT_DEFS[(SORT_DEFS.indexOf(sortDef) + 1) % SORT_DEFS.length].id;
+    }}><ArrowDownAZ /><span>{sortLabel}</span></Action>
+    <Action id="flt:lists" name={t("library.listsAndStorage")} run={() => pushScreen("organizer")}><LibraryBig /><span>{t("library.lists")}</span></Action>
+    <Action id="flt:downloads" name={t("nav.downloads")} run={() => pushScreen("downloads")}><Download /><span>{activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads")}</span></Action>
+    {list.length > 0 && <Action id="flt:pick" name={t("library.pickRandomGame")} run={() => openGamePicker(selection)}><Dices /><span>{t("library.pickRandom")}</span></Action>}
+    <Action id="flt:size" name={compact ? t("library.largerCovers") : t("library.smallerCovers")} run={() => { compactLibrary.value = !compact; }}>
+      <Grid2X2 /><span>{compact ? t("library.compact") : t("library.standard")}</span>
     </Action>
   </div>;
   return <div class="console-library" data-compact={compact}>
     {tabs}
     <div class="collection-body">
       <div class="collection-heading" style={{ flexWrap: "wrap" }}>
-        <h1>{lumen ? "Biblioteca de jogos" : "Meus jogos"}</h1>
-        <span>{list.length} {list.length === 1 ? "jogo" : "jogos"}</span>
+        <h1>{lumen ? t("nav.gameLibrary") : t("nav.myGames")}</h1>
+        <span>{t("common.gamesCount", { count: list.length })}</span>
         {actions}
       </div>
       <div ref={grid} class="collection-grid" data-focus-region="games" data-scroll-pad-y="1rem">
         {list.map((g,i) => <Tile key={g.id} id={`lib:${g.id}`} group="lib-grid" autoFocus={i===0} game={g} {...tileHandlers(g)} />)}
         {!list.length && <div class="collection-empty">
-          <p>{source !== "all" ? `Nenhum jogo de ${store} nesta seleção.` : collection === "favorites"
-            ? "Abra as opções de um jogo e escolha Favoritar." : "Os jogos que você abrir aparecerão aqui."}</p>
-          <Button id="lib:reset" label="Mostrar todos" onConfirm={() => { setCollection("all"); selectedProviderFilter.value = "all"; }} />
+          <p>{source !== "all" ? t("library.emptyStore", { store }) : collection === "favorites"
+            ? t("library.emptyFavorites") : t("library.emptyPlayed")}</p>
+          <Button id="lib:reset" label={t("library.showAll")} onConfirm={() => { setCollection("all"); selectedProviderFilter.value = "all"; }} />
         </div>}
       </div>
     </div>
@@ -300,25 +310,26 @@ function Biblioteca() {
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   }, [visible]);
   const list = filteredGames.value;
-  const sort = SORTS.find((s) => s.id === gameSortMode.value) ?? SORTS[0];
+  const sortDef = SORT_DEFS.find((s) => s.id === gameSortMode.value) ?? SORT_DEFS[0];
+  const sortLabel = t(sortDef.labelKey);
   const activeDownloads = activeDownloadsCount.value;
 
   if (visible.length === 0) return <EmptyLibrary />;
   return (
     <>
       <div class="section-head">
-        <h1 class="t-section">Biblioteca</h1>
-        <Button id="lib:lists" icon={LibraryBig} label="Listas e armazenamento" onConfirm={() => pushScreen("organizer")} />
-        <Button id="lib:downloads" icon={Download} label={activeDownloads ? `Downloads (${activeDownloads})` : "Downloads"} onConfirm={() => pushScreen("downloads")} />
-        <Button id="lib:search" icon={Search} label="Buscar jogo" onConfirm={() => pushScreen("search")} />
-        {list.length > 0 && <Button id="lib:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(filteredGames)} />}
-        <span class="t-caption t-num">{list.length} jogos</span>
+        <h1 class="t-section">{t("nav.library")}</h1>
+        <Button id="lib:lists" icon={LibraryBig} label={t("library.listsAndStorage")} onConfirm={() => pushScreen("organizer")} />
+        <Button id="lib:downloads" icon={Download} label={activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads")} onConfirm={() => pushScreen("downloads")} />
+        <Button id="lib:search" icon={Search} label={t("library.searchGame")} onConfirm={() => pushScreen("search")} />
+        {list.length > 0 && <Button id="lib:pick" icon={Dices} label={t("library.pickForMe")} onConfirm={() => openGamePicker(filteredGames)} />}
+        <span class="t-caption t-num">{t("common.gamesCount", { count: list.length })}</span>
       </div>
-      <div class="section-head" role="toolbar" aria-label="Filtros">
+      <div class="section-head" role="toolbar" aria-label={t("library.filters")}>
         <Chip
           id="flt:all"
           group="lib-filters"
-          label="Todos"
+          label={t("common.all")}
           count={visible.length}
           pressed={selectedProviderFilter.value === "all"}
           onConfirm={() => {
@@ -341,11 +352,11 @@ function Biblioteca() {
         <Chip
           id="flt:sort"
           group="lib-filters"
-          label={`Ordenar: ${sort.label}`}
-          hint="Mudar ordem"
+          label={t("library.sortPrefix", { label: sortLabel })}
+          hint={t("library.changeSort")}
           onConfirm={() => {
-            const i = SORTS.findIndex((s) => s.id === sort.id);
-            gameSortMode.value = SORTS[(i + 1) % SORTS.length].id;
+            const i = SORT_DEFS.findIndex((s) => s.id === sortDef.id);
+            gameSortMode.value = SORT_DEFS[(i + 1) % SORT_DEFS.length].id;
           }}
         />
       </div>
@@ -393,22 +404,22 @@ function Apps() {
     return (
       <SectionCard
         icon={AppWindow}
-        title="Apps"
-        text="Discord, Spotify, navegadores e o app do Friendo Voice aparecem aqui quando estão instalados, separados dos jogos."
+        title={t("nav.apps")}
+        text={t("home.appsEmptyText")}
       >
-        <Button id="apps:scan" label="Procurar apps" icon={RefreshCw} variant="primary" onConfirm={() => void scanLibraries()} />
+        <Button id="apps:scan" label={t("home.scanApps")} icon={RefreshCw} variant="primary" onConfirm={() => void scanLibraries()} />
       </SectionCard>
     );
   }
   return (
     <>
       <div class="section-head">
-        <h1 class="t-section">Apps</h1>
+        <h1 class="t-section">{t("nav.apps")}</h1>
         <span class="t-caption t-num">{list.length}</span>
       </div>
       <div class="grid">
         {list.map((g) => (
-          <Tile key={g.id} id={`app:${g.id}`} group="apps-grid" game={g} {...tileHandlers(g)} hintConfirm="Abrir" />
+          <Tile key={g.id} id={`app:${g.id}`} group="apps-grid" game={g} {...tileHandlers(g)} hintConfirm={t("common.open")} />
         ))}
       </div>
     </>
@@ -416,23 +427,24 @@ function Apps() {
 }
 
 function Ajustes() {
-  const theme = FACTORY_THEMES.find((t) => t.id === settings.value.themeId)?.name ?? "Palco";
+  const themeManifest = FACTORY_THEMES.find((m) => m.id === settings.value.themeId);
+  const theme = themeManifest ? themeName(themeManifest) : t("themes.palco.name");
   const open = (section: string) => pushScreen("settings", { section });
   return (
     <div class="section-pad">
       <div class="section-head" style={{ padding: "1rem 0 0.5rem" }}>
-        <h1 class="t-section">Ajustes</h1>
+        <h1 class="t-section">{t("nav.settings")}</h1>
       </div>
       <div class="settings-grid">
-        <ActionRow id="cfg:aparencia" icon={Palette} label="Aparência" desc={`Tema ${theme}, cores e layout`} onConfirm={() => open("aparencia")} />
-        <ActionRow id="cfg:tela" icon={MonitorPlay} label="Tela" desc="Tela cheia, área segura da TV, descanso" onConfirm={() => open("tela")} />
-        <ActionRow id="cfg:som" icon={Volume2} label="Som" desc="Efeitos, música e volume" onConfirm={() => open("som")} />
-        <ActionRow id="cfg:controle" icon={Gamepad2} label="Controle" desc="Botões, troca A/B, Guide no jogo" onConfirm={() => open("controle")} />
-        <ActionRow id="cfg:bibliotecas" icon={LibraryBig} label="Bibliotecas" desc="Lojas, pastas de ROMs e emuladores" onConfirm={() => open("bibliotecas")} />
-        <ActionRow id="cfg:contas" icon={UserRound} label="Contas" desc="Friendo Voice, RetroAchievements, Steam" onConfirm={() => open("contas")} />
-        <ActionRow id="cfg:notificacoes" icon={Bell} label="Notificações" desc="Avisos e não perturbe" onConfirm={() => open("notificacoes")} />
-        <ActionRow id="cfg:sistema" icon={Wrench} label="Sistema" desc="Modo Gamer, backup e atualizações" onConfirm={() => open("sistema")} />
-        <ActionRow id="cfg:dicas" icon={BookOpen} label="Dicas" desc="Como o launcher funciona" onConfirm={() => open("dicas")} />
+        <ActionRow id="cfg:aparencia" icon={Palette} label={t("settings.section.aparencia")} desc={t("home.settingsAppearanceWithTheme", { theme })} onConfirm={() => open("aparencia")} />
+        <ActionRow id="cfg:tela" icon={MonitorPlay} label={t("settings.section.tela")} desc={t("home.settingsDisplayMeta")} onConfirm={() => open("tela")} />
+        <ActionRow id="cfg:som" icon={Volume2} label={t("settings.section.som")} desc={t("home.settingsSoundMeta")} onConfirm={() => open("som")} />
+        <ActionRow id="cfg:controle" icon={Gamepad2} label={t("settings.section.controle")} desc={t("home.settingsControllerMeta")} onConfirm={() => open("controle")} />
+        <ActionRow id="cfg:bibliotecas" icon={LibraryBig} label={t("settings.section.bibliotecas")} desc={t("home.settingsLibrariesMeta")} onConfirm={() => open("bibliotecas")} />
+        <ActionRow id="cfg:contas" icon={UserRound} label={t("settings.section.contas")} desc={t("home.settingsAccountsMeta")} onConfirm={() => open("contas")} />
+        <ActionRow id="cfg:notificacoes" icon={Bell} label={t("settings.section.notificacoes")} desc={t("home.settingsNotifsMeta")} onConfirm={() => open("notificacoes")} />
+        <ActionRow id="cfg:sistema" icon={Wrench} label={t("settings.section.sistema")} desc={t("home.settingsSystemMeta")} onConfirm={() => open("sistema")} />
+        <ActionRow id="cfg:dicas" icon={BookOpen} label={t("settings.section.dicas")} desc={t("home.settingsHintsMeta")} onConfirm={() => open("dicas")} />
       </div>
     </div>
   );
@@ -440,9 +452,10 @@ function Ajustes() {
 
 /** Capas (iiSU): one big row of portrait covers; the focused one grows and its art fills the back. */
 function CoverInicio() {
+  const lang = locale.value;
   const list = useMemo(
-    () => [...libraryGames.value].sort((a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || a.sortKey.localeCompare(b.sortKey)),
-    [libraryGames.value],
+    () => [...libraryGames.value].sort((a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || compareLocale(a.sortKey, b.sortKey)),
+    [libraryGames.value, lang],
   );
   const staged = list.find((g) => g.id === stageGameId.value) ?? list[0];
   useEffect(() => {
@@ -457,8 +470,8 @@ function CoverInicio() {
         <span class="t-label">{staged.platformLabel || providerDisplayName(staged.provider)}</span>
         <h1 class="t-hero cover-title">{staged.title}</h1>
         <div class="hero-meta">
-          <span>{time > 0 ? `${formatPlayTime(time)} jogadas` : "Ainda não jogado"}</span>
-          {pct !== null && <span>{pct}% das conquistas</span>}
+          <span>{time > 0 ? t("home.playedTime", { time: formatPlayTime(time) }) : t("home.notPlayedYet")}</span>
+          {pct !== null && <span>{t("home.achievementsPct", { pct })}</span>}
           {staged.genres[0] && <span>{staged.genres[0]}</span>}
         </div>
       </section>
@@ -584,10 +597,10 @@ function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
   const inSubpage = lumen && consoleTab(true,section) === "welcome" &&
     !focusedId.value?.startsWith("more:") && !focusedId.value?.startsWith("dock:");
   useHints(consoleLayout && section !== "inicio" ? [
-    { action:"back", label:inSubpage ? "Mais" : "Início" }, { action:"start", label:"Menu" },
+    { action:"back", label:inSubpage ? t("nav.more") : t("nav.home") }, { action:"start", label:t("common.menu") },
   ] : [
-    { action: "search", label: "Buscar" },
-    { action: "start", label: "Menu" },
+    { action: "search", label: t("common.search") },
+    { action: "start", label: t("common.menu") },
   ]);
 
   if (consoleLayout) {

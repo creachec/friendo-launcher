@@ -2,6 +2,7 @@ import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { RotateCcw } from "lucide-preact";
 import { soundEngine } from "../../audio/soundEngine";
+import { t } from "../../i18n";
 import { isDirection } from "../../nav/actions";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
@@ -46,34 +47,37 @@ const VERIFY_MS = 10000;
 /** Ignore the tail of the press that opened the capture. */
 const ARM_MS = 180;
 
-const FN_TEXT: Record<RemapFn, { label: string; desc: string }> = {
-  confirm: { label: "Confirmar", desc: "Abre e escolhe" },
-  back: { label: "Voltar", desc: "Fecha e volta uma tela" },
-  options: { label: "Opções do jogo", desc: "Menu do item em foco" },
-  search: { label: "Buscar", desc: "Teclado de busca" },
-  lb: { label: "Aba anterior", desc: "Seção anterior do dock" },
-  rb: { label: "Próxima aba", desc: "Próxima seção do dock" },
-  lt: { label: "Amigos / Voz", desc: "Friendo Voice e amigos" },
-  rt: { label: "Perfil / Notificações", desc: "Seu perfil e avisos" },
-  start: { label: "Menu rápido", desc: "Energia e atalhos" },
-  select: { label: "Editar mídia", desc: "Capa e artes do jogo em foco" },
+function fnText(fn: RemapFn): { label: string; desc: string } {
+  return {
+    label: t(`remap.fn.${fn}.label`),
+    desc: t(`remap.fn.${fn}.desc`),
+  };
+}
+
+function chordText(fn: ChordFn): { label: string; desc: string } {
+  return {
+    label: t(`remap.chord.${fn}.label`),
+    desc: t(`remap.chord.${fn}.desc`),
+  };
+}
+
+const DPAD_GLYPH: Record<"up" | "down" | "left" | "right", string> = {
+  up: "↑",
+  down: "↓",
+  left: "←",
+  right: "→",
 };
 
-const CHORD_TEXT: Record<ChordFn, { label: string; desc: string }> = {
-  screenshot: { label: "Capturar tela", desc: "Salva uma captura do jogo" },
-  instantReplay: { label: "Salvar últimos minutos", desc: "Repetição instantânea" },
-  toggleMouse: { label: "Modo mouse", desc: "O analógico vira cursor" },
-  altTab: { label: "Alternar janelas", desc: "Alt+Tab · só Start ou Select, o direcional navega na lista" },
-};
+function dpadName(dir: "up" | "down" | "left" | "right"): string {
+  return t(`remap.dpad.${dir}`);
+}
 
-const DPAD: Record<"up" | "down" | "left" | "right", { label: string; name: string }> = {
-  up: { label: "↑", name: "direcional para cima" },
-  down: { label: "↓", name: "direcional para baixo" },
-  left: { label: "←", name: "direcional para a esquerda" },
-  right: { label: "→", name: "direcional para a direita" },
-};
-
-const PS_NAMES: Partial<Record<PadButton, string>> = { south: "Xis", east: "Bola", west: "Quadrado", north: "Triângulo" };
+function psName(b: PadButton): string | undefined {
+  if (b === "south" || b === "east" || b === "west" || b === "north") {
+    return t(`remap.ps.${b}`);
+  }
+  return undefined;
+}
 
 type Target = { block: "pad"; fn: RemapFn } | { block: "chord"; fn: ChordFn };
 
@@ -97,7 +101,7 @@ function padGlyph(b: PadButton): GlyphInfo {
 
 function chordGlyph(b: ChordButton): GlyphInfo {
   if (b === "start" || b === "select") return glyphFor(b, padDevice(), false);
-  return { label: DPAD[b].label, shape: "face" };
+  return { label: DPAD_GLYPH[b], shape: "face" };
 }
 
 function guideGlyph(): GlyphInfo {
@@ -105,11 +109,11 @@ function guideGlyph(): GlyphInfo {
 }
 
 function padName(b: PadButton): string {
-  return (padDevice() === "playstation" ? PS_NAMES[b] : undefined) ?? padGlyph(b).label;
+  return (padDevice() === "playstation" ? psName(b) : undefined) ?? padGlyph(b).label;
 }
 
 function chordName(b: ChordButton): string {
-  return b === "start" || b === "select" ? chordGlyph(b).label : DPAD[b].name;
+  return b === "start" || b === "select" ? chordGlyph(b).label : dpadName(b);
 }
 
 function PadGlyph({ info, big }: { info: GlyphInfo; big?: boolean }) {
@@ -148,16 +152,16 @@ function BindingRow(p: {
       type="button"
       class="form-row remap-row"
       data-custom={p.custom ? "" : undefined}
-      data-hint-confirm="Trocar botão"
-      data-hint-options={p.custom ? "Padrão" : undefined}
-      aria-label={`${p.label}: ${p.spoken}${p.custom ? ", personalizado" : ""}`}
+      data-hint-confirm={t("remap.changeButtonHint")}
+      data-hint-options={p.custom ? t("common.default") : undefined}
+      aria-label={t("remap.rowAria", { label: p.label, spoken: p.spoken, custom: p.custom ? t("remap.customSuffix") : "" })}
     >
       <span class="form-text">
         <span class="form-label">{p.label}</span>
         <span class="form-desc">{p.desc}</span>
       </span>
       <span class="remap-binding" aria-hidden="true">
-        {p.custom && <span class="remap-badge">Personalizado</span>}
+        {p.custom && <span class="remap-badge">{t("common.custom")}</span>}
         {p.glyphs.map((g, i) => (
           <Fragment key={i}>
             {i > 0 && <span class="remap-plus">+</span>}
@@ -233,14 +237,14 @@ export function ButtonRemapSection() {
       soundEngine.playBack();
       setMode({ kind: "idle" });
     }
-    if (mode.kind === "verify" && now >= mode.deadline) revert("O tempo acabou, os botões voltaram como estavam.");
+    if (mode.kind === "verify" && now >= mode.deadline) revert(t("remap.timeoutReverted"));
   }, [now]);
 
   const startCapture = (target: Target) => {
     soundEngine.playOpen();
-    const t = Date.now();
-    setNow(t);
-    setMode({ kind: "capture", target, startedAt: t, deadline: t + CAPTURE_MS, error: null });
+    const ts = Date.now();
+    setNow(ts);
+    setMode({ kind: "capture", target, startedAt: ts, deadline: ts + CAPTURE_MS, error: null });
   };
 
   const cancel = () => {
@@ -251,15 +255,15 @@ export function ButtonRemapSection() {
   const captureError = (error: string) => {
     if (mode.kind !== "capture") return;
     soundEngine.playError();
-    const t = Date.now();
-    setNow(t);
-    setMode({ ...mode, error, deadline: t + CAPTURE_MS });
+    const ts = Date.now();
+    setNow(ts);
+    setMode({ ...mode, error, deadline: ts + CAPTURE_MS });
   };
 
   const keep = () => {
     soundEngine.playConfirm();
     setMode({ kind: "idle" });
-    pushToast({ kind: "success", title: "Botões salvos" });
+    pushToast({ kind: "success", title: t("remap.savedToast") });
   };
 
   function revert(body: string) {
@@ -267,14 +271,14 @@ export function ButtonRemapSection() {
     restoreButtons(mode.previous, mode.previousChords);
     soundEngine.playBack();
     setMode({ kind: "idle" });
-    pushToast({ kind: "info", title: "Mudança desfeita", body });
+    pushToast({ kind: "info", title: t("remap.revertedTitle"), body });
   }
 
   const commitPad = (fn: RemapFn, button: PadButton) => {
     const r = assignButton(bindings, fn, button);
     if (!r.ok) {
       const faces = (["south", "east", "west", "north"] as const).map((b) => padGlyph(b).label).join(", ");
-      captureError(`${FN_TEXT[fn].label} precisa de um botão frontal (${faces}).`);
+      captureError(t("remap.needsFaceButton", { label: fnText(fn).label, faces }));
       return;
     }
     if (r.bindings === bindings) {
@@ -287,16 +291,16 @@ export function ButtonRemapSection() {
     if (r.moved.length) {
       pushToast({
         kind: "info",
-        title: `${FN_TEXT[fn].label} agora é ${padName(button)}`,
-        body: r.moved.map((f) => `${FN_TEXT[f].label} foi para ${padName(r.bindings[f])}`).join(" · "),
+        title: t("remap.reassignedTitle", { label: fnText(fn).label, button: padName(button) }),
+        body: r.moved.map((f) => t("remap.movedBody", { label: fnText(f).label, button: padName(r.bindings[f]) })).join(" · "),
       });
     }
     const touchesCritical = r.bindings.confirm !== bindings.confirm || r.bindings.back !== bindings.back;
     if (touchesCritical) {
       soundEngine.playOpen();
-      const t = Date.now();
-      setNow(t);
-      setMode({ kind: "verify", previous, deadline: t + VERIFY_MS });
+      const ts = Date.now();
+      setNow(ts);
+      setMode({ kind: "verify", previous, deadline: ts + VERIFY_MS });
     } else {
       soundEngine.playConfirm();
       setMode({ kind: "idle" });
@@ -306,7 +310,7 @@ export function ButtonRemapSection() {
   const commitChord = (fn: ChordFn, button: ChordButton) => {
     const r = assignChord(chords, fn, button);
     if (!r.ok) {
-      captureError(`Alternar janelas usa ${chordName("start")} ou ${chordName("select")}: o direcional navega entre as janelas.`);
+      captureError(t("remap.altTabRule", { start: chordName("start"), select: chordName("select") }));
       return;
     }
     soundEngine.playConfirm();
@@ -316,8 +320,8 @@ export function ButtonRemapSection() {
     if (r.moved.length) {
       pushToast({
         kind: "info",
-        title: `${CHORD_TEXT[fn].label}: Guide + ${chordName(button)}`,
-        body: r.moved.map((f) => `${CHORD_TEXT[f].label} foi para Guide + ${chordName(r.chords[f])}`).join(" · "),
+        title: t("remap.chordAssignedTitle", { label: chordText(fn).label, button: chordName(button) }),
+        body: r.moved.map((f) => t("remap.chordMovedBody", { label: chordText(f).label, button: chordName(r.chords[f]) })).join(" · "),
       });
     }
   };
@@ -329,9 +333,9 @@ export function ButtonRemapSection() {
 
   const restoreAll = () =>
     askConfirm({
-      title: "Restaurar padrões?",
-      body: "Todos os botões e atalhos com o Guide voltam ao padrão.\nO ajuste Trocar A e B continua como está.",
-      confirmLabel: "Restaurar",
+      title: t("remap.restoreAllTitle"),
+      body: t("remap.restoreAllBody"),
+      confirmLabel: t("common.restore"),
       onConfirm: () => {
         const previous = toRemap(bindings, swap);
         const previousChords = toChordRemap(chords);
@@ -339,11 +343,11 @@ export function ButtonRemapSection() {
         void updateSettingsPatch({ buttonRemap: {}, guideChordRemap: {} });
         if (touchesCritical) {
           soundEngine.playOpen();
-          const t = Date.now();
-          setNow(t);
-          setMode({ kind: "verify", previous, previousChords, deadline: t + VERIFY_MS });
+          const ts = Date.now();
+          setNow(ts);
+          setMode({ kind: "verify", previous, previousChords, deadline: ts + VERIFY_MS });
         } else {
-          pushToast({ kind: "success", title: "Botões no padrão" });
+          pushToast({ kind: "success", title: t("remap.restoredToast") });
         }
       },
     });
@@ -355,7 +359,7 @@ export function ButtonRemapSection() {
     if (mode.kind === "verify") {
       // Input is already remapped: "confirm" here is the NEW Confirm button.
       if (action === "confirm") keep();
-      else if (action === "back") revert("Você escolheu desfazer.");
+      else if (action === "back") revert(t("remap.userUndid"));
       return true;
     }
 
@@ -363,7 +367,7 @@ export function ButtonRemapSection() {
     const source = inputSource.value;
     if (source === "keyboard") {
       if (action === "back") cancel();
-      else captureError("Use o controle para escolher o botão. Esc cancela.");
+      else captureError(t("remap.useControllerError"));
       return true;
     }
     if (source !== "gamepad") return true;
@@ -388,7 +392,7 @@ export function ButtonRemapSection() {
       const physical = bindings[action];
       if (physical === "start" || physical === "select") commitChord(target.fn, physical);
       else if (action === "back") cancel();
-      else captureError(`Use o direcional, ${chordName("start")} ou ${chordName("select")}.`);
+      else captureError(t("remap.chordAllowedError", { start: chordName("start"), select: chordName("select") }));
     }
     return true;
   });
@@ -399,17 +403,18 @@ export function ButtonRemapSection() {
 
   return (
     <>
-      <FormSection title="Remapear botões" desc="Escolha o botão de cada função. Vale para o controle; o teclado continua igual.">
+      <FormSection title={t("remap.sectionTitle")} desc={t("remap.sectionDesc")}>
         {REMAP_FNS.map((fn) => {
           const b = bindings[fn];
+          const text = fnText(fn);
           return (
             <BindingRow
               key={fn}
               id={`ct:remap:${fn}`}
-              label={FN_TEXT[fn].label}
-              desc={FN_TEXT[fn].desc}
+              label={text.label}
+              desc={text.desc}
               glyphs={[padGlyph(b)]}
-              spoken={`botão ${padName(b)}`}
+              spoken={t("remap.spokenButton", { name: padName(b) })}
               custom={b !== defaults[fn]}
               onConfirm={() => startCapture({ block: "pad", fn })}
               onReset={() => resetPad(fn)}
@@ -418,17 +423,18 @@ export function ButtonRemapSection() {
         })}
       </FormSection>
 
-      <FormSection title="Atalhos com o Guide" desc="Segure o Guide e aperte o outro botão. Funcionam também durante o jogo.">
+      <FormSection title={t("remap.chordsSectionTitle")} desc={t("remap.chordsSectionDesc")}>
         {CHORD_FNS.map((fn) => {
           const b = chords[fn];
+          const text = chordText(fn);
           return (
             <BindingRow
               key={fn}
               id={`ct:guide:${fn}`}
-              label={CHORD_TEXT[fn].label}
-              desc={CHORD_TEXT[fn].desc}
+              label={text.label}
+              desc={text.desc}
               glyphs={[guideGlyph(), chordGlyph(b)]}
-              spoken={`Guide mais ${chordName(b)}`}
+              spoken={t("remap.spokenChord", { name: chordName(b) })}
               custom={b !== chordDefaults[fn]}
               onConfirm={() => startCapture({ block: "chord", fn })}
               onReset={() => resetChord(fn)}
@@ -437,13 +443,13 @@ export function ButtonRemapSection() {
         })}
       </FormSection>
 
-      <FormSection title="Padrões">
+      <FormSection title={t("remap.defaultsSection")}>
         <ActionRow
           id="ct:remap:reset"
           icon={RotateCcw}
-          label="Restaurar padrões"
-          desc={custom ? `${custom} ${custom === 1 ? "ajuste personalizado" : "ajustes personalizados"}` : "Tudo no padrão"}
-          hint="Restaurar"
+          label={t("remap.restoreDefaults")}
+          desc={custom ? t("remap.customCount", { count: custom }) : t("remap.allDefault")}
+          hint={t("common.restore")}
           disabled={custom === 0}
           onConfirm={restoreAll}
         />
@@ -452,9 +458,9 @@ export function ButtonRemapSection() {
       {mode.kind === "capture" && (
         <div class="remap-layer" onClick={(e) => e.target === e.currentTarget && cancel()}>
           <div class="remap-card panel-strong" role="dialog" aria-modal="true" aria-labelledby="remap-title" aria-describedby="remap-prompt">
-            <p class="t-label remap-kicker">{mode.target.block === "pad" ? "Remapear botão" : "Atalho com o Guide"}</p>
+            <p class="t-label remap-kicker">{mode.target.block === "pad" ? t("remap.captureButtonKicker") : t("remap.captureChordKicker")}</p>
             <h2 id="remap-title" class="t-title">
-              {mode.target.block === "pad" ? FN_TEXT[mode.target.fn].label : CHORD_TEXT[mode.target.fn].label}
+              {mode.target.block === "pad" ? fnText(mode.target.fn).label : chordText(mode.target.fn).label}
             </h2>
             <div class="remap-stage" aria-hidden="true">
               {mode.target.block === "chord" && (
@@ -469,10 +475,10 @@ export function ButtonRemapSection() {
               </span>
             </div>
             <p id="remap-prompt" class="t-body remap-prompt" aria-live="assertive">
-              {mode.target.block === "pad" ? "Aperte o novo botão no controle" : "Aperte o botão que vai junto com o Guide"}
+              {mode.target.block === "pad" ? t("remap.pressNewButton") : t("remap.pressChordButton")}
             </p>
             <p class="t-caption remap-current">
-              Atual:{" "}
+              {t("remap.currentLabel")}{" "}
               {mode.target.block === "pad" ? (
                 <PadGlyph info={padGlyph(bindings[mode.target.fn])} />
               ) : (
@@ -493,10 +499,10 @@ export function ButtonRemapSection() {
                 <span class="remap-timer-fill" style={{ transform: `scaleX(${frac})` }} />
               </span>
               <span class="t-caption remap-foot-text">
-                {mode.target.block === "pad" ? "Direcional, Guide ou Esc cancelam" : "Voltar, Guide ou Esc cancelam"} · {secondsLeft} s
+                {mode.target.block === "pad" ? t("remap.padCancelHint") : t("remap.chordCancelHint")} · {t("common.secondsShort", { count: secondsLeft })}
               </span>
               <button type="button" class="btn" onClick={cancel}>
-                Cancelar
+                {t("common.cancel")}
               </button>
             </div>
           </div>
@@ -506,28 +512,28 @@ export function ButtonRemapSection() {
       {mode.kind === "verify" && (
         <div class="remap-layer">
           <div class="remap-card panel-strong" role="alertdialog" aria-modal="true" aria-labelledby="remap-title" aria-describedby="remap-prompt">
-            <p class="t-label remap-kicker">Confirmar mudança</p>
+            <p class="t-label remap-kicker">{t("remap.verifyKicker")}</p>
             <h2 id="remap-title" class="t-title">
-              Funcionou?
+              {t("remap.verifyTitle")}
             </h2>
             <div class="remap-stage" aria-hidden="true">
               <PadGlyph info={padGlyph(bindings.confirm)} big />
             </div>
             <p id="remap-prompt" class="t-body remap-prompt" aria-live="assertive">
-              Aperte {padName(bindings.confirm)} para manter. Sem resposta, os botões voltam como estavam.
+              {t("remap.verifyPrompt", { button: padName(bindings.confirm) })}
             </p>
             <div class="remap-foot">
               <span class="remap-timer" aria-hidden="true">
                 <span class="remap-timer-fill" style={{ transform: `scaleX(${frac})` }} />
               </span>
               <span class="t-caption remap-foot-text">
-                Volta sozinho em {secondsLeft} s
+                {t("remap.verifyCountdown", { seconds: secondsLeft })}
               </span>
-              <button type="button" class="btn" onClick={() => revert("Você escolheu desfazer.")}>
-                Desfazer
+              <button type="button" class="btn" onClick={() => revert(t("remap.userUndid"))}>
+                {t("remap.undo")}
               </button>
               <button type="button" class="btn btn-primary" onClick={keep}>
-                Manter
+                {t("remap.keep")}
               </button>
             </div>
           </div>

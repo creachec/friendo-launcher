@@ -1,5 +1,6 @@
 import type { ComponentChildren, ComponentType, Ref } from "preact";
 import { useRef } from "preact/hooks";
+import { t } from "../i18n";
 import { useScreenActions } from "../nav/dispatch";
 import { focusById, focusedId, useFocusable } from "../nav/focus";
 import { iconStroke } from "./controls";
@@ -50,7 +51,7 @@ function NavItem(p: { item: NavEntry; active: boolean; group: string; onFocus: (
   });
   const I = p.item.icon;
   return (
-    <button ref={ref} {...props} type="button" class="nav-item" aria-current={p.active ? "page" : undefined} data-hint-confirm="Entrar">
+    <button ref={ref} {...props} type="button" class="nav-item" aria-current={p.active ? "page" : undefined} data-hint-confirm={t("common.enter")}>
       {I && <I strokeWidth={iconStroke()} />}
       <span>{p.item.label}</span>
       {p.item.badge !== undefined && <span class="nav-badge">{p.item.badge}</span>}
@@ -99,7 +100,7 @@ export function SplitPage(p: {
         {p.aside && <div class="page-aside">{p.aside}</div>}
       </header>
       <div class="split">
-        <nav class="split-nav" data-focus-region="nav" aria-label="Seções">
+        <nav class="split-nav" data-focus-region="nav" aria-label={t("common.sections")}>
           {p.nav.map((n) => (
             <NavItem
               key={n.id}

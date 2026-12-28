@@ -386,7 +386,13 @@ fn scan_with_exclusions(folders: &[PathBuf], exclusions: &[String]) -> Result<Sc
             continue;
         }
         if fs::symlink_metadata(root)?.file_type().is_symlink() {
-            bail!("A pasta {} é um atalho para outra. Escolha a pasta verdadeira.", root.display());
+            bail!(
+                "{}",
+                crate::i18n::msg_params(
+                    "err.saves.symlink_root",
+                    serde_json::json!({ "path": root.display().to_string() })
+                )
+            );
         }
         let mut seen_dirs: Vec<String> = vec![];
         let mut included_rel_files: Vec<String> = vec![];
@@ -442,13 +448,25 @@ fn scan_with_exclusions(folders: &[PathBuf], exclusions: &[String]) -> Result<Sc
                 }
             }
 
-            let relative = relative.ok_or_else(|| anyhow!("um arquivo tem um nome que não dá para guardar"))?;
+            let relative = relative.ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.invalid_filename")))?;
             if safe_relative(relative.split('/')).is_none() {
                 // Restoring would refuse it, so better to say it now.
-                bail!("O arquivo {relative} tem um nome que não dá para guardar.");
+                bail!(
+                    "{}",
+                    crate::i18n::msg_params(
+                        "err.saves.invalid_filename_path",
+                        serde_json::json!({ "path": relative })
+                    )
+                );
             }
             if is_symlink {
-                bail!("A pasta tem um atalho para outra pasta ({relative}), e restaurar o apagaria.");
+                bail!(
+                    "{}",
+                    crate::i18n::msg_params(
+                        "err.saves.nested_symlink",
+                        serde_json::json!({ "path": relative })
+                    )
+                );
             } else if is_dir {
                 seen_dirs.push(relative);
             } else {
@@ -464,7 +482,7 @@ fn scan_with_exclusions(folders: &[PathBuf], exclusions: &[String]) -> Result<Sc
                 files.push(Found { folder, path: entry.into_path(), relative, size: meta.len(), modified });
             }
             if stats.files > MAX_FILES || stats.bytes > MAX_BYTES {
-                bail!("A pasta passa de 2 GB ou de 20 mil arquivos. Escolha só a pasta dos saves.");
+                bail!("{}", crate::i18n::msg("err.saves.too_large"));
             }
         }
         // Compute empty directories over the filtered tree so removing an ignored temp file
@@ -522,15 +540,9 @@ pub fn preview_with_exclusions(folders: &[PathBuf], exclusions: &[String]) -> Re
     }
     let ignored_total = stats.ignored_cache_files + stats.ignored_custom_files;
     let (only_cache, warning) = if stats.files == 0 && ignored_total > 0 {
-        (
-            true,
-            Some("Esta pasta só contém arquivos de cache ou ignorados — nenhum arquivo real de progresso foi encontrado.".into()),
-        )
+        (true, Some(crate::i18n::msg("err.saves.warning_only_cache")))
     } else if stats.files > 0 && stats.likely_progress_files == 0 {
-        (
-            false,
-            Some("Nenhum arquivo típico de save/progresso foi identificado nesta pasta. Confira a lista antes de confirmar o backup.".into()),
-        )
+        (false, Some(crate::i18n::msg("err.saves.warning_no_typical")))
     } else {
         (false, None)
     };
@@ -611,9 +623,9 @@ pub fn create_with_exclusions(
     let (files, empty, stats) = scan_with_exclusions(folders, exclusions)?;
     if files.is_empty() {
         if stats.ignored_cache_files > 0 || stats.ignored_custom_files > 0 {
-            bail!("Esta pasta só contém arquivos de cache ou ignorados — nenhum arquivo real de progresso foi encontrado.");
+            bail!("{}", crate::i18n::msg("err.saves.only_cache"));
         }
-        bail!("Não há nenhum save nas pastas escolhidas.");
+        bail!("{}", crate::i18n::msg("err.saves.no_saves"));
     }
     fs::create_dir_all(store)?;
     let part = store.join(format!("{}.part", uuid::Uuid::new_v4()));
@@ -627,7 +639,7 @@ pub fn create_with_exclusions(
             let (size, sha256) = copy_hashing(&mut file, &mut zip)?;
             let now = f.path.metadata()?;
             if size != f.size || now.modified().map(ms).unwrap_or(0) != f.modified {
-                bail!("O jogo ainda está gravando os saves. Tente de novo daqui a pouco.");
+                bail!("{}", crate::i18n::msg("err.saves.game_still_writing"));
             }
             entries.push(Entry { folder: f.folder, path: f.relative.clone(), size, modified: f.modified, sha256 });
         }
@@ -675,19 +687,25 @@ pub fn read(file: &Path) -> Result<Backup> {
 }
 
 fn open(file: &Path) -> Result<zip::ZipArchive<File>> {
-    zip::ZipArchive::new(File::open(file).context("backup não encontrado")?).context("O backup está danificado.")
+    zip::ZipArchive::new(
+        File::open(file).context(crate::i18n::msg("err.saves.backup_not_found"))?,
+    )
+    .context(crate::i18n::msg("err.saves.backup_corrupted"))
 }
 
 fn manifest(zip: &mut zip::ZipArchive<File>) -> Result<Manifest> {
     let mut text = Vec::new();
-    zip.by_name(MANIFEST).context("Este arquivo não é um backup do Friendo Launcher.")?.take(32 * 1024 * 1024).read_to_end(&mut text)?;
-    let m: Manifest = serde_json::from_slice(&text).context("O backup está danificado.")?;
+    zip.by_name(MANIFEST)
+        .context(crate::i18n::msg("err.saves.not_friendo_backup"))?
+        .take(32 * 1024 * 1024)
+        .read_to_end(&mut text)?;
+    let m: Manifest = serde_json::from_slice(&text).context(crate::i18n::msg("err.saves.backup_corrupted"))?;
     if m.version != 1 {
-        bail!("Este backup é de uma versão mais nova do launcher.");
+        bail!("{}", crate::i18n::msg("err.saves.newer_launcher_version"));
     }
     let bytes = m.entries.iter().try_fold(0u64, |sum, e| sum.checked_add(e.size));
     if m.entries.len() > MAX_FILES || m.empty.len() > MAX_FILES || !bytes.is_some_and(|b| b <= MAX_BYTES) {
-        bail!("O backup é grande demais.");
+        bail!("{}", crate::i18n::msg("err.saves.backup_too_large"));
     }
     Ok(m)
 }
@@ -734,8 +752,11 @@ fn copy_dir_tree_preserving(src_dir: &Path, dst_dir: &Path) -> Result<()> {
         }
         if entry.file_type().is_symlink() {
             bail!(
-                "a pasta excluída {} contém um link simbólico que não pode ser preservado com segurança na restauração",
-                src_dir.display()
+                "{}",
+                crate::i18n::msg_params(
+                    "err.saves.excluded_symlink",
+                    serde_json::json!({ "path": src_dir.display().to_string() })
+                )
             );
         }
         let Ok(rel) = entry.path().strip_prefix(src_dir) else {
@@ -780,8 +801,11 @@ fn preserve_excluded_paths(target: &Path, new: &Path, exclusions: &[String]) -> 
                 || matches_custom_exclusion(&rel_str, true, exclusions)
             {
                 bail!(
-                    "item excluído {} é um link simbólico e não pode ser preservado com segurança na restauração",
-                    rel_str
+                    "{}",
+                    crate::i18n::msg_params(
+                        "err.saves.excluded_symlink",
+                        serde_json::json!({ "path": rel_str })
+                    )
                 );
             }
             continue;
@@ -811,11 +835,20 @@ pub fn restore_with_exclusions(file: &Path, targets: &[PathBuf], exclusions: &[S
     let mut zip = open(file)?;
     let m = manifest(&mut zip)?;
     if m.folders.len() != targets.len() {
-        bail!("O backup tem {} pastas e aqui há {}.", m.folders.len(), targets.len());
+        bail!(
+            "{}",
+            crate::i18n::msg_params(
+                "err.saves.folder_count_mismatch",
+                serde_json::json!({ "backup": m.folders.len(), "current": targets.len() })
+            )
+        );
     }
     let tag = uuid::Uuid::new_v4().simple().to_string();
     let beside = |target: &Path, what: &str| -> Result<PathBuf> {
-        let (parent, name) = target.parent().zip(target.file_name()).ok_or_else(|| anyhow!("pasta inválida"))?;
+        let (parent, name) = target
+            .parent()
+            .zip(target.file_name())
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.invalid_folder")))?;
         Ok(parent.join(format!("{}.{what}-{}", name.to_string_lossy(), &tag[..8])))
     };
     let mut plan = vec![];
@@ -829,11 +862,17 @@ pub fn restore_with_exclusions(file: &Path, targets: &[PathBuf], exclusions: &[S
     };
     let unpacked = (|| -> Result<()> {
         for (_, new, _) in &plan {
-            fs::create_dir_all(new).context("não deu para gravar ao lado da pasta dos saves")?;
+            fs::create_dir_all(new).context(crate::i18n::msg("err.saves.cannot_write_beside"))?;
         }
         let place = |folder: usize, relative: &str| -> Result<PathBuf> {
-            let new = &plan.get(folder).ok_or_else(|| anyhow!("O backup está danificado."))?.1;
-            Ok(new.join(safe_relative(relative.split('/')).ok_or_else(|| anyhow!("O backup tem um nome de arquivo não permitido."))?))
+            let new = &plan
+                .get(folder)
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.backup_corrupted")))?
+                .1;
+            Ok(new.join(
+                safe_relative(relative.split('/'))
+                    .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.backup_bad_entry")))?,
+            ))
         };
         for (folder, relative) in &m.empty {
             if !exclusions.is_empty() && matches_custom_exclusion(relative, true, exclusions) {
@@ -849,11 +888,13 @@ pub fn restore_with_exclusions(file: &Path, targets: &[PathBuf], exclusions: &[S
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let entry = zip.by_name(&format!("{}/{}", e.folder, e.path)).context("O backup está incompleto.")?;
+            let entry = zip
+                .by_name(&format!("{}/{}", e.folder, e.path))
+                .context(crate::i18n::msg("err.saves.backup_incomplete"))?;
             let mut out = File::create_new(&path)?;
             let (size, sha256) = copy_hashing(&mut entry.take(e.size + 1), &mut out)?;
             if size != e.size || sha256 != e.sha256 {
-                bail!("O backup está danificado. Os saves atuais não foram mexidos.");
+                bail!("{}", crate::i18n::msg("err.saves.backup_corrupted_untouched"));
             }
             let _ = out.set_modified(UNIX_EPOCH + Duration::from_millis(e.modified.max(0) as u64));
         }
@@ -886,7 +927,7 @@ pub fn restore_with_exclusions(file: &Path, targets: &[PathBuf], exclusions: &[S
                 }
             }
             clean();
-            return Err(anyhow!(e).context("A pasta dos saves está em uso. Feche o jogo e tente de novo. Nada foi trocado"));
+            return Err(anyhow!(e).context(crate::i18n::msg("err.saves.folder_in_use")));
         }
         done.push((target, old, had));
     }
@@ -1027,7 +1068,7 @@ mod tests {
         assert!(prev.sample_files.is_empty());
         assert_eq!(prev.ignored_cache_files, 3);
         assert!(prev.only_cache);
-        assert!(prev.warning.as_deref().is_some_and(|w| w.contains("cache")));
+        assert!(prev.warning.as_deref().is_some_and(|w| w.contains("only_cache")));
 
         let err = create_with_exclusions(
             &store,
@@ -1038,7 +1079,7 @@ mod tests {
             &[],
         )
         .unwrap_err();
-        assert!(err.to_string().contains("cache"), "{err}");
+        assert!(err.to_string().contains("only_cache"), "{err}");
         assert!(!store.exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -1118,7 +1159,7 @@ mod tests {
         assert_eq!(prev.files, 2);
         assert_eq!(prev.likely_progress_files, 0);
         assert!(!prev.only_cache);
-        assert!(prev.warning.as_deref().is_some_and(|w| w.contains("save/progresso")));
+        assert!(prev.warning.as_deref().is_some_and(|w| w.contains("warning_no_typical")));
         fs::remove_dir_all(dir).unwrap();
     }
 

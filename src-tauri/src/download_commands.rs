@@ -165,7 +165,7 @@ pub async fn control_download(state: State<'_, AppState>, download_id: String, a
         "pause" => manager.pause(&download_id),
         "resume" => manager.resume(&download_id),
         "remove" => manager.remove(&download_id).await,
-        other => Err(anyhow::anyhow!("Ação desconhecida: {other}")),
+        other => Err(anyhow::anyhow!("{}", crate::i18n::msg_params("err.downloads.unknown_action", serde_json::json!({ "action": other })))),
     }
     .map_err(err_str)
 }
@@ -226,18 +226,21 @@ pub async fn choose_torrent_files(state: State<'_, AppState>, download_id: Strin
 }
 
 #[tauri::command]
-pub async fn catalog_shelves() -> Result<Vec<Shelf>, String> {
-    catalog::shelves().await.map_err(err_str)
+pub async fn catalog_shelves(state: State<'_, AppState>) -> Result<Vec<Shelf>, String> {
+    let locale = crate::i18n::resolve_locale(&state.db.get_settings().language);
+    catalog::shelves(locale).await.map_err(err_str)
 }
 
 #[tauri::command]
-pub async fn catalog_search(query: String) -> Result<Vec<CatalogGame>, String> {
-    catalog::search(&query).await.map_err(err_str)
+pub async fn catalog_search(state: State<'_, AppState>, query: String) -> Result<Vec<CatalogGame>, String> {
+    let locale = crate::i18n::resolve_locale(&state.db.get_settings().language);
+    catalog::search(&query, locale).await.map_err(err_str)
 }
 
 #[tauri::command]
-pub async fn catalog_details(app_id: u32) -> Result<Option<CatalogDetails>, String> {
-    catalog::details(app_id).await.map_err(err_str)
+pub async fn catalog_details(state: State<'_, AppState>, app_id: u32) -> Result<Option<CatalogDetails>, String> {
+    let locale = crate::i18n::resolve_locale(&state.db.get_settings().language);
+    catalog::details(app_id, locale).await.map_err(err_str)
 }
 
 /// What the user's own sources have for a game of the catalogue.
@@ -253,7 +256,7 @@ pub async fn add_download_to_library(state: State<'_, AppState>, download_id: St
     let program = state.downloads.manager.program(&download_id, &path).map_err(err_str)?;
     let title: String = title.trim().chars().take(200).collect();
     if title.is_empty() {
-        return Err("escolha um nome para o jogo".into());
+        return Err(crate::i18n::msg("err.downloads.pick_name"));
     }
     let game = providers::add_manual_game(&state.db, title, program.to_string_lossy().into_owned(), None, None).map_err(err_str)?;
     state.downloads.manager.set_library_game(&download_id, &game.id);
@@ -263,14 +266,14 @@ pub async fn add_download_to_library(state: State<'_, AppState>, download_id: St
 fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String, Option<String>, String), String> {
     let trimmed = raw_path.trim();
     if trimmed.is_empty() {
-        return Err("escolha o executável (.exe ou .lnk) do jogo".into());
+        return Err(crate::i18n::msg("err.downloads.pick_executable"));
     }
     if trimmed.chars().any(char::is_control) {
-        return Err("caminho de executável inválido".into());
+        return Err(crate::i18n::msg("err.downloads.invalid_executable_path"));
     }
     let path = Path::new(trimmed);
     if !path.is_absolute() {
-        return Err("escolha o caminho completo de um executável neste PC".into());
+        return Err(crate::i18n::msg("err.downloads.full_executable_path"));
     }
     let ext = path
         .extension()
@@ -278,14 +281,14 @@ fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String
         .unwrap_or("")
         .to_ascii_lowercase();
     if ext != "exe" && ext != "lnk" {
-        return Err("escolha um executável (.exe) ou atalho (.lnk) do jogo".into());
+        return Err(crate::i18n::msg("err.downloads.exe_or_lnk_only"));
     }
     if !path.is_file() {
-        return Err("o executável escolhido não foi encontrado neste PC".into());
+        return Err(crate::i18n::msg("err.downloads.executable_not_found"));
     }
     let (resolved_exe, launch_args) = if ext == "lnk" {
         let Some((target, lnk_args)) = providers::win_util::parse_lnk_file(path) else {
-            return Err("atalho (.lnk) inválido ou sem destino executável".into());
+            return Err(crate::i18n::msg("err.downloads.invalid_shortcut"));
         };
         let expanded = providers::win_util::expand_env_vars(target.trim());
         let target_path = Path::new(&expanded);
@@ -302,7 +305,7 @@ fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String
             .unwrap_or("")
             .to_ascii_lowercase();
         if !resolved_target.is_absolute() || target_ext != "exe" || !resolved_target.is_file() {
-            return Err("o atalho (.lnk) precisa apontar para um executável (.exe) existente".into());
+            return Err(crate::i18n::msg("err.downloads.shortcut_target_missing"));
         }
         let cleaned_args = lnk_args.and_then(|a| {
             let t = a.trim();
@@ -314,7 +317,7 @@ fn validate_linked_executable(raw_path: &str, raw_title: &str) -> Result<(String
     };
     let clean_title: String = raw_title.trim().chars().take(200).collect();
     if clean_title.is_empty() {
-        return Err("escolha um nome para o jogo".into());
+        return Err(crate::i18n::msg("err.downloads.pick_name"));
     }
     let record_input = if ext == "lnk" {
         // Keep the `.lnk` path as the manual-game identity so distinct shortcuts targeting the

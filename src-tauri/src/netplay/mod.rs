@@ -70,7 +70,7 @@ pub fn normalize_room_code(raw: &str) -> Result<String> {
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
     if alnum.len() != 8 {
-        bail!("código de sala deve ter 8 caracteres (ex.: ABCD-1234)");
+        bail!("{}", crate::i18n::msg("err.netplay.room_code_format"));
     }
     Ok(format!("{}-{}", &alnum[..4], &alnum[4..]))
 }
@@ -568,8 +568,8 @@ pub async fn create_room(
     let ts = detect_tailscale_status().await;
     let ip = match (ts.running, ts.self_ip) {
         (true, Some(ip)) => ip,
-        (false, _) if ts.installed => bail!("O Tailscale está instalado mas desconectado. Entre no Tailscale e tente de novo."),
-        _ => bail!("Para jogar online é preciso o Tailscale (gratuito) conectado neste PC e no do seu amigo."),
+        (false, _) if ts.installed => bail!("{}", crate::i18n::msg("err.netplay.tailscale_disconnected")),
+        _ => bail!("{}", crate::i18n::msg("err.netplay.tailscale_required")),
     };
     let port = default_port_for_emulator(emulator_id);
     Ok(NetplayRoom {
@@ -608,10 +608,14 @@ pub fn parse_invite_code(raw: &str) -> Result<(String, Option<(String, u16)>)> {
     let code = normalize_room_code(code)?;
     let host = match host {
         Some(h) => {
-            let (ip, port) = h.rsplit_once(':').context("endereço do convite inválido")?;
-            let port: u16 = port.parse().context("porta do convite inválida")?;
+            let (ip, port) = h
+                .rsplit_once(':')
+                .context(crate::i18n::msg("err.netplay.invalid_invite"))?;
+            let port: u16 = port
+                .parse()
+                .context(crate::i18n::msg("err.netplay.invalid_invite"))?;
             if ip.parse::<std::net::IpAddr>().is_err() {
-                bail!("endereço do convite inválido");
+                bail!("{}", crate::i18n::msg("err.netplay.invalid_invite"));
             }
             Some((ip.to_string(), port))
         }

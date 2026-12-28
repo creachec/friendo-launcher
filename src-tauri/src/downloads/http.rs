@@ -29,7 +29,7 @@ pub struct Part {
 pub struct IsPage;
 impl std::fmt::Display for IsPage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Este link abre uma página, não o arquivo. Use “Abrir no navegador”.")
+        f.write_str("@@i18n:err.downloads.is_page")
     }
 }
 impl std::error::Error for IsPage {}
@@ -130,7 +130,9 @@ async fn on_disk(folder: &Path, part: &Part) -> u64 {
 
 /// Runs until every part is on disk, or until `stop`: what was written stays for next time.
 pub async fn download(net: &Net, folder: &Path, parts: &mut [Part], progress: &dyn Progress, stop: &CancellationToken) -> Result<()> {
-    tokio::fs::create_dir_all(folder).await.context("não deu para criar a pasta do download")?;
+    tokio::fs::create_dir_all(folder)
+        .await
+        .context(crate::i18n::msg("err.downloads.folder_create_failed"))?;
     for i in 0..parts.len() {
         if parts[i].done {
             let present = on_disk(folder, &parts[i]).await;
@@ -181,23 +183,29 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
     }
     let mut resp = tokio::select! {
         _ = stop.cancelled() => bail!(Stopped),
-        resp = req.send() => resp.context("o servidor não respondeu")?,
+        resp = req.send() => resp.context(crate::i18n::msg("err.downloads.server_no_response"))?,
     };
     let status = resp.status();
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
         parts[i].tag = None;
-        bail!("o servidor não continuou o arquivo");
+        bail!("{}", crate::i18n::msg("err.downloads.server_no_resume"));
     }
     if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS && status != StatusCode::REQUEST_TIMEOUT {
         let why = match status.as_u16() {
-            404 | 410 => "O arquivo não existe mais neste link.".to_string(),
-            401 | 403 => "O servidor não liberou este link.".to_string(),
-            n => format!("O servidor recusou o link (erro {n})."),
+            404 | 410 => crate::i18n::msg("err.downloads.file_gone"),
+            401 | 403 => crate::i18n::msg("err.downloads.link_forbidden"),
+            n => crate::i18n::msg_params("err.downloads.server_refused_status", serde_json::json!({ "status": n })),
         };
         bail!(Fatal(why));
     }
     if !status.is_success() {
-        bail!("o servidor respondeu com erro {}", status.as_u16());
+        bail!(
+            "{}",
+            crate::i18n::msg_params(
+                "err.downloads.server_http_status",
+                serde_json::json!({ "status": status.as_u16() })
+            )
+        );
     }
     let headers = resp.headers().clone();
     let is_html = header(&headers, CONTENT_TYPE).is_some_and(|t| t.to_ascii_lowercase().starts_with("text/html"));
@@ -211,9 +219,11 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
         Some((at, _)) if resume && at == have => have,
         Some(_) => {
             parts[i].tag = None;
-            bail!("o servidor devolveu outro trecho do arquivo");
+            bail!("{}", crate::i18n::msg("err.downloads.server_wrong_chunk"));
         }
-        None if status == StatusCode::PARTIAL_CONTENT => bail!("resposta inválida do servidor"),
+        None if status == StatusCode::PARTIAL_CONTENT => {
+            bail!("{}", crate::i18n::msg("err.downloads.server_invalid_response"));
+        }
         None => 0,
     };
     // Not `resp.content_length()`: it is about the body as decoded.
@@ -249,13 +259,20 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
         let dir = folder.to_path_buf();
         let free = tokio::task::spawn_blocking(move || files::free_space(&dir)).await.ok().flatten();
         if free.is_some_and(|free| free < missing) {
-            bail!(Fatal("Não há espaço no disco para este download.".into()));
+            bail!(Fatal(crate::i18n::msg("err.downloads.no_disk_space")));
         }
     }
 
     let known: u64 = parts[..i].iter().filter_map(|p| p.total).sum();
     let all: Option<u64> = parts.iter().map(|p| p.total).sum();
-    let mut file = tokio::fs::OpenOptions::new().create(true).write(true).append(start > 0).truncate(start == 0).open(&path).await.context("não deu para gravar no disco")?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(start > 0)
+        .truncate(start == 0)
+        .open(&path)
+        .await
+        .context(crate::i18n::msg("err.downloads.disk_write_failed"))?;
     let mut written = start;
     progress.bytes(known + written, all);
     let result = loop {
@@ -266,10 +283,10 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
         match chunk {
             Ok(Some(chunk)) => {
                 if total.is_some_and(|t| written + chunk.len() as u64 > t) {
-                    break Err(anyhow!("o servidor enviou dados demais"));
+                    break Err(anyhow!(crate::i18n::msg("err.downloads.server_too_much_data")));
                 }
                 if let Err(e) = file.write_all(&chunk).await {
-                    break Err(anyhow!(Fatal(format!("Não deu para gravar no disco: {e}"))));
+                    break Err(anyhow!(Fatal(format!("{}: {e}", crate::i18n::msg("err.downloads.disk_write_failed")))));
                 }
                 written += chunk.len() as u64;
                 progress.bytes(known + written, all);
@@ -279,7 +296,7 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
                 }
             }
             Ok(None) => break Ok(()),
-            Err(e) => break Err(anyhow!(e).context("a conexão caiu")),
+            Err(e) => break Err(anyhow!(e).context(crate::i18n::msg("err.downloads.connection_dropped"))),
         }
     };
     // Waits for the last write: the size on disk is where the next run continues.
@@ -287,7 +304,7 @@ async fn fetch_part(net: &Net, folder: &Path, parts: &mut [Part], i: usize, prog
     drop(file);
     result?;
     match total {
-        Some(t) if written < t => bail!("a conexão caiu antes do fim"),
+        Some(t) if written < t => bail!("{}", crate::i18n::msg("err.downloads.connection_dropped_early")),
         Some(_) => {}
         None => parts[i].total = Some(written),
     }
@@ -388,7 +405,7 @@ pub mod tests {
         let e = download(&net, &dir, &mut [part(format!("{base}/pagina"))], &Log::default(), &CancellationToken::new()).await.unwrap_err();
         assert!(e.is::<IsPage>());
         let e = download(&net, &dir, &mut [part(format!("{base}/sumiu"))], &Log::default(), &CancellationToken::new()).await.unwrap_err();
-        assert!(e.to_string().contains("não existe mais"));
+        assert!(e.to_string().contains("err.downloads.file_gone"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

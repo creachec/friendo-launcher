@@ -3,6 +3,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as keyboard from "../../ui/keyboard";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting } from "../../i18n";
 import { profile, games } from "../../state/appStore";
 import { cachedVoice, loadPlayer, type PlayerSnapshot } from "../../state/player";
 import { initRouter, topScreen } from "../../nav/router";
@@ -61,6 +62,7 @@ describe("Troféus e perfil", () => {
     });
   };
   beforeEach(() => {
+    applyLanguageSetting("pt-BR");
     initRouter("home");
     document.body.append(root);
     profile.value = { ...initial, connectedFriendoVoice: true, userId: "17" };

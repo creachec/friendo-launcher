@@ -577,16 +577,21 @@ fn run_gamepad_loop(
                             for out in m.release() {
                                 inject::mouse(out);
                             }
-                            crate::system::toast_window::quick_toast(&app, "Modo mouse desligado", "O controle voltou a navegar.");
+                            crate::system::toast_window::quick_toast(
+                                &app,
+                                &crate::i18n::msg("toast.mouse.offTitle"),
+                                &crate::i18n::msg("toast.mouse.offBody"),
+                            );
                         } else {
                             pad_mouse = Some(super::pad_mouse::PadMouse::new(pad.w_buttons));
                             let mouse_btn = super::guide_chord::ChordMap::button_label(chord.map().toggle_mouse);
-                            let body = format!(
-                                "Analógico esquerdo move · A clica · B botão direito · Guide + {mouse_btn} desliga"
+                            let body = crate::i18n::msg_params(
+                                "toast.mouse.onBody",
+                                serde_json::json!({ "button": mouse_btn }),
                             );
                             crate::system::toast_window::quick_toast(
                                 &app,
-                                "Modo mouse ligado",
+                                &crate::i18n::msg("toast.mouse.onTitle"),
                                 &body,
                             );
                         }

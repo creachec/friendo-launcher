@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { t, type TranslationKey } from "../i18n";
 import { soundEngine } from "../audio/soundEngine";
 
 export interface BootSplashProps {
@@ -11,19 +12,20 @@ export interface BootSplashProps {
   onComplete: () => void;
 }
 
-const PROTOCOL_LINES = [
-  "INICIALIZANDO PROTOCOLO FRIENDO",
-  "DADOS DO USUÁRIO ENCONTRADOS",
-  "INICIANDO FRIENDO LAUNCHER...",
+const PROTOCOL_LINE_KEYS: TranslationKey[] = [
+  "boot.protocol.0",
+  "boot.protocol.1",
+  "boot.protocol.2",
 ];
 
 export function BootSplash({
   hydrated = true,
-  displayName = "Jogador",
+  displayName,
   welcomeVoiceCueEnabled = true,
   skipTick = 0,
   onComplete,
 }: BootSplashProps) {
+  const effectiveName = displayName || t("common.playerDefault");
   const [stepIdx, setStepIdx] = useState(0);
   const [fadingOut, setFadingOut] = useState(false);
   const completedRef = useRef(false);
@@ -174,7 +176,7 @@ export function BootSplash({
               color: "#e2cca8",
             }}
           >
-            FRIENDO VOICE • SALA &amp; PALCO
+            {t("boot.subtitle")}
           </p>
           <h1
             class="fl-serif"
@@ -207,12 +209,12 @@ export function BootSplash({
               color: stepIdx >= 1 ? "#f3e6d1" : "#aeb3a2",
             }}
           >
-            {PROTOCOL_LINES[stepIdx]}
+            {t(PROTOCOL_LINE_KEYS[stepIdx])}
           </div>
 
           {hydrated && stepIdx >= 1 && (
             <div style={{ fontSize: "13px", color: "#a6a9b1" }}>
-              Perfil ativo: <strong style={{ color: "#f3e6d1" }}>{displayName}</strong>
+              {t("boot.activeProfile")} <strong style={{ color: "#f3e6d1" }}>{effectiveName}</strong>
             </div>
           )}
         </div>
@@ -258,7 +260,7 @@ export function BootSplash({
             cursor: "pointer",
           }}
         >
-          Pressione qualquer tecla, botão ou clique para pular
+          {t("boot.skip")}
         </button>
       )}
     </div>

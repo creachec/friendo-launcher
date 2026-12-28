@@ -1,3 +1,4 @@
+import { t, type TranslationKey } from "../i18n";
 import type { GameRecord } from "../types";
 
 // ============================================================================
@@ -17,31 +18,55 @@ const MULTI: PlayModeTag[] = [
 
 export interface PlayModeFilter {
   id: string;
-  label: string;
+  labelKey: TranslationKey;
+  /** Resolved label in the current locale. */
+  readonly label: string;
   /** Any of these tags matches. Empty = "no information yet". */
   any: PlayModeTag[];
 }
 
+function makeFilter(id: string, labelKey: TranslationKey, any: PlayModeTag[]): PlayModeFilter {
+  return {
+    id,
+    labelKey,
+    get label() {
+      return t(labelKey);
+    },
+    any,
+  };
+}
+
 export const PLAY_MODE_FILTERS: PlayModeFilter[] = [
-  { id: "couch", label: "No sofá (local)", any: LOCAL },
-  { id: "coop_local", label: "Co-op no sofá", any: ["coop_local"] },
-  { id: "shared_screen", label: "Tela dividida ou compartilhada", any: ["shared_screen"] },
-  { id: "pvp_local", label: "Competitivo no sofá", any: ["pvp_local"] },
-  { id: "coop_any", label: "Co-op (local ou online)", any: ["coop", "coop_local", "coop_online"] },
-  { id: "coop_online", label: "Co-op online", any: ["coop_online"] },
-  { id: "pvp_online", label: "Competitivo online", any: ["pvp_online", "pvp"] },
-  { id: "multiplayer", label: "Qualquer multijogador", any: MULTI },
-  { id: "remote_play", label: "Remote Play Together", any: ["remote_play"] },
-  { id: "single", label: "Para jogar sozinho", any: ["single"] },
-  { id: "unknown", label: "Sem informação de modo", any: [] },
+  makeFilter("couch", "playModes.filter.couch", LOCAL),
+  makeFilter("coop_local", "playModes.filter.coop_local", ["coop_local"]),
+  makeFilter("shared_screen", "playModes.filter.shared_screen", ["shared_screen"]),
+  makeFilter("pvp_local", "playModes.filter.pvp_local", ["pvp_local"]),
+  makeFilter("coop_any", "playModes.filter.coop_any", ["coop", "coop_local", "coop_online"]),
+  makeFilter("coop_online", "playModes.filter.coop_online", ["coop_online"]),
+  makeFilter("pvp_online", "playModes.filter.pvp_online", ["pvp_online", "pvp"]),
+  makeFilter("multiplayer", "playModes.filter.multiplayer", MULTI),
+  makeFilter("remote_play", "playModes.filter.remote_play", ["remote_play"]),
+  makeFilter("single", "playModes.filter.single", ["single"]),
+  makeFilter("unknown", "playModes.filter.unknown", []),
 ];
 
-export const PLAYER_OPTIONS = [
-  { id: "0", label: "Qualquer número" },
-  { id: "2", label: "2 ou mais no sofá" },
-  { id: "3", label: "3 ou mais no sofá" },
-  { id: "4", label: "4 ou mais no sofá" },
+const PLAYER_OPTION_KEYS: Array<{ id: string; key: TranslationKey }> = [
+  { id: "0", key: "playModes.players.0" },
+  { id: "2", key: "playModes.players.2" },
+  { id: "3", key: "playModes.players.3" },
+  { id: "4", key: "playModes.players.4" },
 ];
+
+export function playerOptions(): Array<{ id: string; label: string }> {
+  return PLAYER_OPTION_KEYS.map((o) => ({ id: o.id, label: t(o.key) }));
+}
+
+export const PLAYER_OPTIONS = PLAYER_OPTION_KEYS.map((o) => ({
+  id: o.id,
+  get label() {
+    return t(o.key);
+  },
+}));
 
 export function playModes(g: GameRecord): string[] {
   return g.playModes ?? [];
@@ -75,17 +100,17 @@ export function hasControllerSupport(g: GameRecord): boolean {
 export function playModeBadges(g: GameRecord, limit = 3): string[] {
   const tags = playModes(g);
   const max = g.maxLocalPlayers;
-  const upTo = max && max > 1 ? ` · até ${max}` : "";
+  const upTo = max && max > 1 ? t("playModes.badge.upTo", { max }) : "";
   const out: string[] = [];
-  if (tags.includes("coop_local")) out.push(`Co-op no sofá${upTo}`);
-  else if (tags.includes("shared_screen")) out.push(`Tela compartilhada${upTo}`);
-  if (tags.includes("pvp_local")) out.push(out.length ? "Competitivo no sofá" : `Competitivo no sofá${upTo}`);
-  if (tags.includes("coop_online")) out.push("Co-op online");
-  else if (tags.includes("coop") && !tags.includes("coop_local")) out.push("Co-op");
-  if (tags.includes("pvp_online")) out.push("Competitivo online");
-  if (tags.includes("mmo")) out.push("MMO");
-  if (tags.includes("remote_play")) out.push("Remote Play Together");
-  if (!out.length && tags.includes("single")) out.push("Um jogador");
-  if (tags.includes("controller")) out.push("Controle completo");
+  if (tags.includes("coop_local")) out.push(`${t("playModes.badge.coopLocal")}${upTo}`);
+  else if (tags.includes("shared_screen")) out.push(`${t("playModes.badge.sharedScreen")}${upTo}`);
+  if (tags.includes("pvp_local")) out.push(out.length ? t("playModes.badge.pvpLocal") : `${t("playModes.badge.pvpLocal")}${upTo}`);
+  if (tags.includes("coop_online")) out.push(t("playModes.badge.coopOnline"));
+  else if (tags.includes("coop") && !tags.includes("coop_local")) out.push(t("playModes.badge.coop"));
+  if (tags.includes("pvp_online")) out.push(t("playModes.badge.pvpOnline"));
+  if (tags.includes("mmo")) out.push(t("playModes.badge.mmo"));
+  if (tags.includes("remote_play")) out.push(t("playModes.badge.remotePlay"));
+  if (!out.length && tags.includes("single")) out.push(t("playModes.badge.single"));
+  if (tags.includes("controller")) out.push(t("playModes.badge.controller"));
   return out.slice(0, limit);
 }

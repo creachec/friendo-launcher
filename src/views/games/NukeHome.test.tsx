@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import type { GameRecord } from "../../types";
+import { applyLanguageSetting } from "../../i18n";
 import { games, launchedAt, settings } from "../../state/appStore";
 import { stageGameId } from "../../shell/stage";
 import { Outlet } from "../../shell/Outlet";
@@ -17,6 +18,7 @@ describe("início do tema Nuke", () => {
   const press = (action: Parameters<typeof dispatchAction>[0]) => act(() => { dispatchAction(action); });
 
   beforeEach(() => {
+    applyLanguageSetting("pt-BR");
     vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
     games.value = Array.from({ length: 400 }, (_, i) => ({
       id: String(i), provider: "steam", title: `Jogo ${i}`, sortKey: String(i), genres: [], lastPlayedAt: 1000 - i, playTimeMs: 500,

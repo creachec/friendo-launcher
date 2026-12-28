@@ -10,7 +10,7 @@ const MAX_READ_BYTES: usize = 64 * 1024 * 1024; // 64 MiB safe ceiling for huge 
 /// unpacking `.zip` archives and applying console-specific header/endian rules).
 pub fn hash_rom_for_platform(path: &Path, platform_id: &str) -> Result<String> {
     if !path.is_file() {
-        return Err(anyhow!("Arquivo ROM não encontrado: {}", path.display()));
+        return Err(anyhow!(crate::i18n::msg("err.achievements.rom_not_found")));
     }
 
     let ext = path
@@ -53,7 +53,7 @@ pub fn hash_rom_for_platform(path: &Path, platform_id: &str) -> Result<String> {
                 .read_to_end(&mut buf)?;
             return Ok(hash_rom_bytes(&buf, platform_id));
         }
-        return Err(anyhow!("Arquivo ZIP não contém ROM válida: {}", path.display()));
+        return Err(anyhow!(crate::i18n::msg("err.achievements.zip_no_rom")));
     }
 
     let mut file = File::open(path)?;

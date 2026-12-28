@@ -110,10 +110,16 @@ impl Sources {
     async fn add_normalized(&self, url: String) -> Result<SourceInfo> {
         let refuse = |list: &[SourceInfo]| {
             if list.iter().any(|s| s.url == url) {
-                bail!("esta fonte já foi adicionada");
+                bail!("{}", crate::i18n::msg("err.downloads.source_already_added"));
             }
             if list.len() >= MAX_SOURCES {
-                bail!("o limite é de {MAX_SOURCES} fontes");
+                bail!(
+                    "{}",
+                    crate::i18n::msg_params(
+                        "err.downloads.source_limit",
+                        serde_json::json!({ "max": MAX_SOURCES })
+                    )
+                );
             }
             Ok(())
         };
@@ -240,10 +246,24 @@ impl Sources {
 
     /// The entry the user picked. The title is checked because a refresh can move entries.
     pub fn pick(&self, source_id: &str, index: usize, title: &str, mirror: usize) -> Result<(String, Entry, Mirror)> {
-        let info = self.list().into_iter().find(|s| s.id == source_id).ok_or_else(|| anyhow!("esta fonte foi removida"))?;
-        let loaded = self.load(source_id).ok_or_else(|| anyhow!("atualize esta fonte e tente de novo"))?;
-        let entry = loaded.feed.entries.get(index).filter(|e| e.title == title).ok_or_else(|| anyhow!("a fonte mudou, abra as opções de novo"))?;
-        let mirror = entry.mirrors.get(mirror).ok_or_else(|| anyhow!("este link não existe mais"))?;
+        let info = self
+            .list()
+            .into_iter()
+            .find(|s| s.id == source_id)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.source_removed")))?;
+        let loaded = self
+            .load(source_id)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.source_refresh_first")))?;
+        let entry = loaded
+            .feed
+            .entries
+            .get(index)
+            .filter(|e| e.title == title)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.source_changed")))?;
+        let mirror = entry
+            .mirrors
+            .get(mirror)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.mirror_gone")))?;
         Ok((info.name, entry.clone(), mirror.clone()))
     }
 }

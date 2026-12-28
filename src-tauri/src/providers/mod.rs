@@ -46,12 +46,13 @@ pub async fn scan_all_providers(
     }
 
     // 4. Xbox / PC Game Pass + keyless HD DisplayCatalog artwork hydration
+    let active_locale = crate::i18n::resolve_locale(&settings.language);
     match xbox::scan_xbox_games() {
         Ok((mut g, w)) => {
             for game in &mut g {
                 if game.box_art_path.is_none() || game.hero_path.is_none() {
                     if let Some(ref store_id) = game.store_id {
-                        if let Ok(Some(meta)) = xbox::fetch_display_catalog_metadata(store_id).await {
+                        if let Ok(Some(meta)) = xbox::fetch_display_catalog_metadata(store_id, active_locale).await {
                             if game.box_art_path.is_none() {
                                 game.box_art_path = meta.poster_url.clone().or(meta.hero_url.clone());
                             }
@@ -519,14 +520,14 @@ pub fn link_duplicate_games(
     secondary_id: &str,
 ) -> Result<GameRecord> {
     if primary_id == secondary_id {
-        return Err(anyhow!("Não é possível vincular um jogo a si mesmo"));
+        return Err(anyhow!(crate::i18n::msg("err.provider.link_self")));
     }
     let mut primary = db
         .get_game(primary_id)?
-        .ok_or_else(|| anyhow!("Jogo primário não encontrado: {primary_id}"))?;
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.game_not_found")))?;
     let mut secondary = db
         .get_game(secondary_id)?
-        .ok_or_else(|| anyhow!("Jogo secundário não encontrado: {secondary_id}"))?;
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.game_not_found")))?;
 
     let group_id = primary
         .dedup_group_id
@@ -586,13 +587,11 @@ pub fn launch_configured_handle(
         || options.chars().any(char::is_control)
         || !options.matches('"').count().is_multiple_of(2)
     {
-        return Err(anyhow!(
-            "Revise as opções de inicialização. Confira as aspas e o limite de 512 bytes."
-        ));
+        return Err(anyhow!(crate::i18n::msg("err.provider.invalid_launch_options")));
     }
     if game.provider == GameProviderId::Steam && game.provider_game_id.parse::<u32>().is_ok() {
         let exe = steam::get_steam_path()
-            .ok_or_else(|| anyhow!("Steam não encontrada"))?
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.provider.steam_missing")))?
             .join("steam.exe");
         std::process::Command::new(exe)
             .arg("-applaunch")
@@ -647,7 +646,7 @@ mod configured_tests {
         let args: Vec<_> = cmd.get_args().map(|v| v.to_str().unwrap()).collect();
         assert_eq!(args, ["-store", "123", "-windowed", "-name", "Player One"]);
         assert_eq!(game.launch_args.as_deref(), Some("-store 123"));
-        assert!(launch_configured(&game, &[], "bad\\\"").unwrap_err().to_string().contains("aspas"));
+        assert!(launch_configured(&game, &[], "bad\\\"").unwrap_err().to_string().contains("err.provider.invalid_launch_options"));
     }
 
     #[test]

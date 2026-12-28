@@ -180,7 +180,8 @@ fn install_dir(game: &GameRecord) -> Option<PathBuf> {
 }
 
 fn places() -> Result<Places> {
-    Places::of_this_pc(providers::steam::get_steam_path()).ok_or_else(|| anyhow!("não deu para achar as pastas do Windows"))
+    Places::of_this_pc(providers::steam::get_steam_path())
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.windows_folders")))
 }
 
 fn pc_name() -> String {
@@ -228,7 +229,9 @@ impl Saves {
     }
 
     fn game(&self, id: &str) -> Result<GameRecord> {
-        self.db.get_game(id)?.ok_or_else(|| anyhow!("jogo não encontrado"))
+        self.db
+            .get_game(id)?
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.game_not_found")))
     }
 
     fn saves_of(&self, game: &GameRecord) -> Result<GameSaves> {
@@ -244,7 +247,7 @@ impl Saves {
         for (i, folder) in folders.iter().enumerate() {
             places.check(folder, install_dir(game).as_deref(), &self.app_data).map_err(|e| anyhow!(e))?;
             if folders[..i].iter().any(|f| overlap(f, folder)) {
-                bail!("Uma das pastas já está dentro da outra.");
+                bail!("{}", crate::i18n::msg("err.saves.folder_overlap"));
             }
         }
         Ok(())
@@ -254,7 +257,7 @@ impl Saves {
         let saves = self.saves_of(game)?;
         let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
         if folders.is_empty() {
-            bail!("Escolha primeiro a pasta dos saves.");
+            bail!("{}", crate::i18n::msg("err.saves.pick_folder_first"));
         }
         self.check(game, &folders)?;
         backup::preview_with_exclusions(&folders, &saves.exclusions)
@@ -262,7 +265,10 @@ impl Saves {
 
     fn set_folders_for(&self, game: &GameRecord, folders: Vec<String>, auto: bool) -> Result<()> {
         if folders.len() > MAX_FOLDERS {
-            bail!("São no máximo {MAX_FOLDERS} pastas por jogo.");
+            bail!(
+                "{}",
+                crate::i18n::msg_params("err.saves.max_folders", serde_json::json!({ "max": MAX_FOLDERS }))
+            );
         }
         let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
         self.check(game, &paths)?;
@@ -308,7 +314,7 @@ impl Saves {
 
     fn back_up_folders(&self, game: &GameRecord, folders: &[PathBuf], exclusions: &[String], reason: Reason) -> Result<bool> {
         if folders.is_empty() {
-            bail!("Escolha primeiro a pasta dos saves.");
+            bail!("{}", crate::i18n::msg("err.saves.pick_folder_first"));
         }
         self.check(game, folders)?;
         let (places, install) = (places()?, install_dir(game));
@@ -330,7 +336,9 @@ impl Saves {
         let folders: Vec<PathBuf> = saves.folders.into_iter().map(PathBuf::from).collect();
         if folders.is_empty() {
             let there: Option<Vec<PathBuf>> = chosen.folders.iter().map(|p| places.on_this_pc(p, install.as_deref())).collect();
-            let there = there.filter(|f| !f.is_empty() && self.check(game, f).is_ok()).ok_or_else(|| anyhow!("Escolha primeiro a pasta dos saves deste jogo neste PC."))?;
+            let there = there
+                .filter(|f| !f.is_empty() && self.check(game, f).is_ok())
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.pick_folder_pc")))?;
             return Ok(Restored::NeedsFolder { folders: there.iter().map(|f| f.to_string_lossy().into_owned()).collect() });
         }
         self.check(game, &folders)?;
@@ -339,7 +347,12 @@ impl Saves {
         } else {
             chosen.folders.iter().map(|p| folders.iter().find(|f| places.portable(f, install.as_deref()).eq_ignore_ascii_case(p)).cloned()).collect()
         };
-        let targets = targets.ok_or_else(|| anyhow!("As pastas escolhidas neste PC não são as do backup: {}.", chosen.folders.join(", ")))?;
+        let targets = targets.ok_or_else(|| {
+            anyhow!(crate::i18n::msg_params(
+                "err.saves.folder_mismatch",
+                serde_json::json!({ "folders": chosen.folders.join(", ") })
+            ))
+        })?;
         let now = backup::stats_with_exclusions(&targets, &exclusions)?;
         if now.files > 0 {
             if backup::current_hash_with_exclusions(&targets, &exclusions)? == chosen.hash {
@@ -626,13 +639,17 @@ pub async fn restore_saves(state: State<'_, AppState>, game_id: String, backup_i
     std::fs::create_dir_all(&saves.store).map_err(err_str)?;
     let ready = async {
         if cloud {
-            let who = saves.credentials()?.ok_or_else(|| anyhow!("O Google Drive não está conectado."))?;
+            let who = saves
+                .credentials()?
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.drive_not_connected")))?;
             return saves.noticed(&who.refresh_token, saves.drive.download(&who, &backup_id, &copy).await);
         }
         if !valid_id(backup_id.strip_suffix(".zip").unwrap_or_default()) {
-            bail!("backup inválido");
+            bail!("{}", crate::i18n::msg("err.saves.invalid_backup"));
         }
-        tokio::fs::copy(saves.store_of(&game).join(&backup_id), &copy).await.map_err(|_| anyhow!("backup não encontrado"))?;
+        tokio::fs::copy(saves.store_of(&game).join(&backup_id), &copy)
+            .await
+            .map_err(|_| anyhow!(crate::i18n::msg("err.saves.backup_not_found")))?;
         Ok(())
     };
     let result = match ready.await {
@@ -679,7 +696,7 @@ pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, St
     let use_broker = personal_id.is_empty() || personal_secret.is_empty();
     let mut who = if use_broker {
         let Some(broker) = saves.shared_broker_url() else {
-            return Err("Ative o serviço compartilhado de metadados ou informe sua própria chave do Google em Chave própria (avançado).".into());
+            return Err(crate::i18n::msg("err.saves.drive_needs_config"));
         };
         Credentials {
             client_id: String::new(),
@@ -695,20 +712,21 @@ pub async fn connect_drive(state: State<'_, AppState>) -> Result<DriveStatus, St
             broker_url: None,
         }
     };
+    let locale = crate::i18n::resolve_locale(&saves.db.get_settings().language);
     let my_gen = saves.login_gen.fetch_add(1, Ordering::SeqCst) + 1;
     saves.cancel_login.notify_waiters();
     let account = tokio::select! {
         r = async {
-            who.refresh_token = saves.drive.connect(&who, system::open::open_target).await?;
+            who.refresh_token = saves.drive.connect_with_locale(&who, locale, system::open::open_target).await?;
             // Also proves that the Drive API is on before saying "connected".
             saves.drive.account(&who).await
         } => r.map_err(err_str)?,
-        () = saves.cancel_login.notified() => return Err("Conexão cancelada.".into()),
+        () = saves.cancel_login.notified() => return Err(crate::i18n::msg("err.saves.login_canceled")),
     };
     {
         let _guard = saves.auth_lock.lock().unwrap_or_else(|e| e.into_inner());
         if saves.login_gen.load(Ordering::SeqCst) != my_gen {
-            return Err("Conexão cancelada.".into());
+            return Err(crate::i18n::msg("err.saves.login_canceled"));
         }
         saves.vault.set_secret(REFRESH_TOKEN, &who.refresh_token).map_err(err_str)?;
         saves.change(|c| {

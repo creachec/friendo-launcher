@@ -24,6 +24,7 @@ export type VisualStyle = "friendo" | "xora_wave" | "mizu_glass" | "flat_ui";
 export type PerformanceMode = "auto" | "quality" | "performance";
 export type PresenceMode = "online" | "away" | "busy" | "invisible";
 export type InputDeviceKind = "xbox" | "playstation" | "switch" | "keyboard";
+export type LanguageSetting = "auto" | "pt-BR" | "en";
 
 export interface SmartList {
   name: string;
@@ -550,6 +551,7 @@ export interface GameBarConflictStatus {
 }
 
 export interface ShellSettings {
+  language: LanguageSetting;
   themeId: string;
   visualStyle: VisualStyle;
   homeLanding: LayoutMode;

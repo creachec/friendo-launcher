@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Compass, Dices, Search } from "lucide-preact";
 import type { GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
+import { t } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
@@ -22,9 +23,9 @@ export { fold, searchGames } from "../../state/search";
 function SearchField(p: { query: string; onEdit: () => void }) {
   const { ref, props } = useFocusable<HTMLButtonElement>({ id: "search:field", group: "search-field", onConfirm: p.onEdit });
   return (
-    <button ref={ref} {...props} type="button" class="search-field" data-hint-confirm="Digitar">
+    <button ref={ref} {...props} type="button" class="search-field" data-hint-confirm={t("common.type")}>
       <Search />
-      {p.query ? <span>{p.query}</span> : <span class="form-placeholder">Jogo, sigla, loja ou gênero</span>}
+      {p.query ? <span>{p.query}</span> : <span class="form-placeholder">{t("search.placeholder")}</span>}
     </button>
   );
 }
@@ -39,7 +40,7 @@ export function SearchScreen({ entry }: ScreenProps) {
   const choices = term ? results : libraryGames;
 
   const edit = async () => {
-    const next = await askText({ title: "Buscar", initial: query, placeholder: "Digite o nome", submitLabel: "Buscar", onInput: setQuery });
+    const next = await askText({ title: t("common.search"), initial: query, placeholder: t("search.typeNamePlaceholder"), submitLabel: t("common.search"), onInput: setQuery });
     if (next === null) return;
     setQuery(next);
     window.requestAnimationFrame(() => {
@@ -65,10 +66,10 @@ export function SearchScreen({ entry }: ScreenProps) {
     }
     return false;
   });
-  useHints([{ action: "search", label: "Digitar" }]);
+  useHints([{ action: "search", label: t("common.type") }]);
 
   const handlers = (g: GameRecord) => ({
-    hintConfirm: "Jogar",
+    hintConfirm: t("common.play"),
     onConfirm: () => void playGame(g),
     onOptions: () => openGameOptions(g),
     onSelect: () => openEditMedia(g),
@@ -78,13 +79,13 @@ export function SearchScreen({ entry }: ScreenProps) {
   });
 
   return (
-    <Page title="Buscar" aside={term ? <span class="t-num">{games.length + apps.length} resultados</span> : undefined}>
+    <Page title={t("common.search")} aside={term ? <span class="t-num">{t("common.resultsCount", { count: games.length + apps.length })}</span> : undefined}>
       <SearchField query={term} onEdit={() => void edit()} />
-      {term && games.length === 0 && apps.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>Nada encontrado para “{term}”.</p>}
+      {term && games.length === 0 && apps.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>{t("search.noResults", { query: term })}</p>}
       <div class="hero-actions">
-        {choices.value.length > 0 && <Button id="search:pick" icon={Dices} label="Escolhe por mim" onConfirm={() => openGamePicker(choices)} />}
-        <Button id="search:catalog" icon={Compass} label="Descobrir jogos" onConfirm={() => pushScreen("downloads", { section: "discover" })} />
-        {!games.length && <Button id="search:scan" label="Procurar jogos instalados" onConfirm={() => void scanLibraries()} />}
+        {choices.value.length > 0 && <Button id="search:pick" icon={Dices} label={t("library.pickForMe")} onConfirm={() => openGamePicker(choices)} />}
+        <Button id="search:catalog" icon={Compass} label={t("search.discoverGames")} onConfirm={() => pushScreen("downloads", { section: "discover" })} />
+        {!games.length && <Button id="search:scan" label={t("search.scanInstalled")} onConfirm={() => void scanLibraries()} />}
       </div>
       {games.length > 0 && (
         <div class="grid flush">
@@ -96,11 +97,11 @@ export function SearchScreen({ entry }: ScreenProps) {
       {apps.length > 0 && (
         <>
           <h2 class="shelf-title" style={{ margin: "2rem 0 1rem" }}>
-            Apps
+            {t("nav.apps")}
           </h2>
           <div class="grid flush">
             {apps.map((g) => (
-              <Tile key={g.id} id={`sra:${g.id}`} group="search-apps" game={g} {...handlers(g)} hintConfirm="Abrir" />
+              <Tile key={g.id} id={`sra:${g.id}`} group="search-apps" game={g} {...handlers(g)} hintConfirm={t("common.open")} />
             ))}
           </div>
         </>

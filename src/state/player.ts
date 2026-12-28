@@ -1,6 +1,7 @@
 import { signal, effect, computed } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import * as api from "../api/tauri";
+import { compareLocale, formatDateTime, formatNumber, isTranslationKey, t } from "../i18n";
 import { profile, settings, sessionRecap } from "./appStore";
 import type { GameRecord, GameAchievementsSummary } from "../types";
 
@@ -81,6 +82,14 @@ export const platforms: Record<string, string> = {
   retroachievements: "RetroAchievements",
   epic: "Epic Games",
 };
+
+export function platformDisplayName(id: string): string {
+  if (id === "local") return t("provider.local");
+  if (id === "xbox") return "Xbox";
+  const key = `provider.${id}`;
+  if (isTranslationKey(key)) return t(key);
+  return platforms[id] || id;
+}
 const cache = signal<PlayerSnapshot | null>(null);
 export const cachedVoice = computed(() => cache.value?.voice ?? null);
 const pending = signal(false);
@@ -256,20 +265,25 @@ export function recentLines(games: GameRecord[], items: VoiceGame[], now = Date.
     } else if (date(line.last)) rows.set(line.key, line);
   }
   return [...rows.values()].filter(g => g.last > 0)
-    .sort((a,b) => b.last - a.last || a.name.localeCompare(b.name, "pt-BR"));
+    .sort((a,b) => b.last - a.last || compareLocale(a.name, b.name));
 }
 
 export function recentTime(line: GameLine) {
   if (!line.ms && line.remote && line.remote.total_ms == null) return "—";
-  if (line.ms > 0 && line.ms < 60000) return "< 1 min";
+  if (line.ms > 0 && line.ms < 60000) return t("common.lessThanOneMinShort");
   const minutes = Math.floor(line.ms / 60000);
   const hours = Math.floor(minutes / 60);
-  return [hours ? hours.toLocaleString("pt-BR") + " h" : "", minutes % 60 || !hours ? minutes % 60 + " min" : ""].filter(Boolean).join(" ");
+  return [
+    hours ? t("common.hoursSpaceShort", { value: formatNumber(hours) }) : "",
+    minutes % 60 || !hours ? t("common.minutesShort", { count: minutes % 60 }) : "",
+  ].filter(Boolean).join(" ");
 }
 
 export function recentInfo(line: GameLine) {
-  const platform = line.remote ? platforms[line.provider] || line.provider : line.local?.platformLabel || platforms[line.provider] || "Neste PC";
-  return platform + " · " + new Date(line.last).toLocaleString("pt-BR", { day:"2-digit", month:"2-digit", year:"2-digit", hour:"2-digit", minute:"2-digit" });
+  const platform = line.remote
+    ? platformDisplayName(line.provider)
+    : line.local?.platformLabel || (line.provider ? platformDisplayName(line.provider) : t("common.thisPc"));
+  return platform + " · " + formatDateTime(line.last, { day:"2-digit", month:"2-digit", year:"2-digit", hour:"2-digit", minute:"2-digit" });
 }
 
 export function summarize(lines: GameLine[]) {

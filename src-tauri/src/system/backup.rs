@@ -127,12 +127,13 @@ pub fn export_backup_zip(
 /// and root-entry allowlist validation (`friendo_launcher.db`, `themes/`, `captures/`, `custom_art/`).
 pub fn restore_backup_zip(zip_path: &Path, app_data_dir: &Path) -> Result<BackupSummary> {
     if !zip_path.is_file() {
-        bail!("arquivo de backup não encontrado: {}", zip_path.display());
+        bail!("{}", crate::i18n::msg("err.system.backup_not_found"));
     }
     std::fs::create_dir_all(app_data_dir)?;
 
     let file = std::fs::File::open(zip_path)?;
-    let mut archive = zip::ZipArchive::new(file).context("ZIP de backup inválido")?;
+    let mut archive = zip::ZipArchive::new(file)
+        .context(crate::i18n::msg("err.saves.backup_corrupted"))?;
 
     // The database is checked before anything is written: a zip with a broken
     // or fake database is refused whole.
@@ -150,7 +151,7 @@ pub fn restore_backup_zip(zip_path: &Path, app_data_dir: &Path) -> Result<Backup
         std::fs::write(&staging, bytes)?;
         if !crate::db::is_valid_sqlite(&staging) {
             let _ = std::fs::remove_file(&staging);
-            bail!("O banco de dados deste backup está danificado ou não é do Friendo Launcher. Nada foi restaurado.");
+            bail!("{}", crate::i18n::msg("err.system.backup_corrupted"));
         }
     }
 
@@ -236,7 +237,7 @@ mod tests {
         let bad_zip = src.join("bad.zip");
         export_backup_zip(&src, Some(&bad_zip), None).unwrap();
         let err = restore_backup_zip(&bad_zip, &dst).unwrap_err();
-        assert!(err.to_string().contains("danificado"), "{err}");
+        assert!(err.to_string().contains("err.system.backup_corrupted"), "{err}");
         assert!(!dst.join(PENDING_RESTORE).exists());
         assert!(!dst.join("themes").exists(), "nothing restored from a refused zip");
 

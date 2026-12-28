@@ -1,4 +1,5 @@
 import type { ComponentType } from "preact";
+import { t } from "../i18n";
 import { useFocusable } from "../nav/focus";
 import { iconStroke } from "./controls";
 import { Glyph } from "./Glyph";
@@ -27,7 +28,7 @@ function DockItem(p: { section: DockSection; active: boolean; onFocus: () => voi
       class="dock-item"
       aria-label={p.section.label}
       aria-current={p.active ? "page" : undefined}
-      data-hint-confirm="Entrar"
+      data-hint-confirm={t("common.enter")}
     >
       <span class="dock-bubble">
         <Icon strokeWidth={iconStroke()} />
@@ -48,7 +49,7 @@ export interface DockProps {
 
 export function Dock(p: DockProps) {
   return (
-    <nav class="dock-row" aria-label="Seções" data-focus-region="dock">
+    <nav class="dock-row" aria-label={t("common.sections")} data-focus-region="dock">
       <span class="dock-shoulder">
         <Glyph action="lb" />
       </span>

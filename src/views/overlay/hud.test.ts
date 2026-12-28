@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { applyLanguageSetting } from "../../i18n";
+
+beforeEach(() => {
+  applyLanguageSetting("pt-BR");
+});
 import type { GameStreamState } from "../../api/tauri";
 import type { DirectMessage, FriendEntry, GuildChannel, VoiceMember } from "../../types";
 import {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { Check, Minus } from "lucide-preact";
 import * as api from "../../api/tauri";
+import { t } from "../../i18n";
 import { useFocusable } from "../../nav/focus";
 import { closeScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
@@ -16,13 +17,13 @@ const SEVEN_ZIP_SITE = "https://www.7-zip.org/";
 function MethodCard(p: { id: string; name: string; tagline: string; pros: string[]; cons: string[]; autoFocus?: boolean; disabled?: boolean; onConfirm: () => void }) {
   const { ref, props } = useFocusable<HTMLButtonElement>({ id: p.id, group: "extract", autoFocus: p.autoFocus, disabled: p.disabled, onConfirm: p.onConfirm });
   return (
-    <button ref={ref} {...props} type="button" class="ex-card" data-hint-confirm="Extrair">
+    <button ref={ref} {...props} type="button" class="ex-card" data-hint-confirm={t("extract.hint")}>
       <span class="t-title">{p.name}</span>
       <span class="t-caption">{p.tagline}</span>
-      <span class="ex-kind">{p.pros.length > 1 ? "Vantagens" : "Vantagem"}</span>
-      {p.pros.map((t) => <span class="ex-point" key={t}><Check />{t}</span>)}
-      <span class="ex-kind">{p.cons.length > 1 ? "Desvantagens" : "Desvantagem"}</span>
-      {p.cons.map((t) => <span class="ex-point ex-con" key={t}><Minus />{t}</span>)}
+      <span class="ex-kind">{t("extract.pros", { count: p.pros.length })}</span>
+      {p.pros.map((line) => <span class="ex-point" key={line}><Check />{line}</span>)}
+      <span class="ex-kind">{t("extract.cons", { count: p.cons.length })}</span>
+      {p.cons.map((line) => <span class="ex-point ex-con" key={line}><Minus />{line}</span>)}
     </button>
   );
 }
@@ -55,21 +56,21 @@ export function ExtractDialog({ entry }: ScreenProps) {
   return (
     <>
       <div class="screen-overlay" onClick={() => closeScreen(entry.key)} />
-      <div class="dialog panel-strong ex-dialog" role="dialog" aria-label="Como extrair">
-        <h2 class="t-title">Como você quer extrair?</h2>
+      <div class="dialog panel-strong ex-dialog" role="dialog" aria-label={t("extract.ariaLabel")}>
+        <h2 class="t-title">{t("extract.title")}</h2>
         <p class="t-body ex-file">
           {path} · {formatBytes(size)}
-          {typeof free === "number" ? ` · ${formatBytes(free)} livres no disco` : ""}
+          {typeof free === "number" ? t("extract.freeDisk", { size: formatBytes(free) }) : ""}
         </p>
-        {!options ? <p class="t-body" role="status">Vendo o espaço no disco…</p> : (
+        {!options ? <p class="t-body" role="status">{t("extract.checkingSpace")}</p> : (
           <>
             <div class="ex-cards">
               <MethodCard
                 id="ex:7z"
-                name={options.sevenZip ? "7-Zip" : isZip ? "Extração simples" : "7-Zip"}
-                tagline={options.sevenZip ? "O jeito normal" : isZip ? "Sem 7-Zip neste PC" : "Não está instalado"}
-                pros={["O arquivo baixado continua inteiro. Se algo falhar, é só tentar de novo.", ...(options.sevenZip ? ["Programa conhecido, abre quase tudo."] : [])]}
-                cons={["Precisa de espaço para o arquivo e para o jogo ao mesmo tempo."]}
+                name={options.sevenZip ? "7-Zip" : isZip ? t("extract.simpleName") : "7-Zip"}
+                tagline={options.sevenZip ? t("extract.normalWay") : isZip ? t("extract.noSevenZip") : t("extract.notInstalled")}
+                pros={[t("extract.sevenZipPro1"), ...(options.sevenZip ? [t("extract.sevenZipPro2")] : [])]}
+                cons={[t("extract.sevenZipCon1")]}
                 autoFocus={!tight && (options.sevenZip || isZip)}
                 disabled={!options.sevenZip && !isZip}
                 onConfirm={() => run(options.sevenZip ? "sevenZip" : "simple")}
@@ -77,15 +78,15 @@ export function ExtractDialog({ entry }: ScreenProps) {
               <MethodCard
                 id="ex:hatch"
                 name="HatchZip"
-                tagline="Para disco quase cheio"
-                pros={["Apaga o arquivo aos poucos enquanto extrai. Só precisa de espaço para o jogo."]}
-                cons={["O arquivo baixado some. Se ele estiver com defeito, será preciso baixar de novo.", "Projeto novo, de 2026. Não extrai .rar do tipo sólido."]}
+                tagline={t("extract.hatchTagline")}
+                pros={[t("extract.hatchPro1")]}
+                cons={[t("extract.hatchCon1"), t("extract.hatchCon2")]}
                 autoFocus={tight || (!options.sevenZip && !isZip)}
                 onConfirm={() => run("hatchZip")}
               />
             </div>
-            {tight && <p class="t-caption">O disco está com pouco espaço para o 7-Zip. O HatchZip tem mais chance de caber.</p>}
-            {!options.sevenZip && <ActionRow id="ex:get" label="Instalar o 7-Zip" desc="Abre o site oficial no navegador. Depois de instalar, volte aqui." hint="Abrir site" onConfirm={() => void api.openExternalUrl(SEVEN_ZIP_SITE)} />}
+            {tight && <p class="t-caption">{t("extract.tightDiskNote")}</p>}
+            {!options.sevenZip && <ActionRow id="ex:get" label={t("extract.installSevenZip")} desc={t("extract.installSevenZipDesc")} hint={t("common.openSite")} onConfirm={() => void api.openExternalUrl(SEVEN_ZIP_SITE)} />}
           </>
         )}
       </div>

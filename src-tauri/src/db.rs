@@ -365,7 +365,7 @@ impl Database {
             .query_row("SELECT payload_json FROM games WHERE id = ?1", params![game_id], |r| r.get(0))
             .optional()?;
         let Some(raw) = raw else {
-            anyhow::bail!("Jogo não encontrado.");
+            anyhow::bail!("{}", crate::i18n::msg("err.saves.game_not_found"));
         };
         let mut game: GameRecord = serde_json::from_str(&raw)?;
         let (tags, max_local) = crate::scrapers::play_modes::apply_manual_couch(&game.play_modes, max_players);
