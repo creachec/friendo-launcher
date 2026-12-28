@@ -6,6 +6,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as dialogOpen, save as dialogSave } from "@tauri-apps/plugin-dialog";
 import { open as shellOpen } from "@tauri-apps/plugin-shell";
+import { detectBrowserLocale, normalizeLegacyLanguage } from "../i18n";
 import type {
   AchievementRecord,
   ActiveGameSession,
@@ -245,6 +246,7 @@ export const DEFAULT_RSS_FEEDS: RssFeed[] = [
 
 export function createDefaultShellSettings(): ShellSettings {
   return {
+    language: "auto",
     themeId: "friendo_sala_palco",
     visualStyle: "friendo",
     homeLanding: "xmb",
@@ -1576,8 +1578,25 @@ export function detectTailscale(): Promise<TailscaleStatus> {
 // ============================================================================
 // 8. Settings, Themes, Vault, Modo Gamer, Backup, Game Bar, Updater, OS Helpers
 // ============================================================================
-export function getSettings(): Promise<ShellSettings> {
-  return safeInvoke("get_settings", undefined, () => ({ ...memSettings }));
+export function getSystemLocale(): Promise<string> {
+  return safeInvoke("get_system_locale", undefined, () => detectBrowserLocale());
+}
+
+/**
+ * Ensures any legacy settings payload missing `language` stays in `"pt-BR"`
+ * while preserving all other fields intact.
+ */
+export function normalizeLoadedSettings(raw: Partial<ShellSettings> & Record<string, unknown>): ShellSettings {
+  return {
+    ...createDefaultShellSettings(),
+    ...raw,
+    language: normalizeLegacyLanguage(raw.language),
+  };
+}
+
+export async function getSettings(): Promise<ShellSettings> {
+  const loaded = await safeInvoke<ShellSettings>("get_settings", undefined, () => ({ ...memSettings }));
+  return normalizeLoadedSettings(loaded as Partial<ShellSettings> & Record<string, unknown>);
 }
 
 export function saveSettings(settings: ShellSettings): Promise<ShellSettings> {

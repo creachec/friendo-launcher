@@ -1,10 +1,11 @@
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { AppWindow, Camera, ChevronLeft, CircleDot, CircleStop, Clapperboard, Gamepad2, HeadphoneOff, Headphones, Home, Lock, MessageCircle, Mic, MicOff, Pause, Play, PhoneOff, Power, Radio, RefreshCw, SkipBack, SkipForward, Trophy, Users, Video, Volume2, VolumeX, Monitor, PenLine } from "lucide-preact";
-import type { AchievementRecord, ActiveGameSession, DashNotification, DirectMessage, FriendEntry, GuildChannel, GuildSummary, SocialProfile, VoiceCallState, VoiceMember } from "../../types";
+import type { AchievementRecord, ActiveGameSession, DashNotification, DirectMessage, FriendEntry, GuildChannel, GuildSummary, ShellSettings, SocialProfile, VoiceCallState, VoiceMember } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import { Outlet, type ScreenRegistry } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting, localizeBackendText, setSystemLocale } from "../../i18n";
 import { soundEngine } from "../../audio/soundEngine";
 import { dispatchAction, useScreenActions } from "../../nav/dispatch";
 import { focusById, onFocusMoved, setPointerModeProbe } from "../../nav/focus";
@@ -56,7 +57,8 @@ async function syncShown(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
-  const [s, sess, social, vol, med, rep, st] = await Promise.all([
+  const [osLocale, s, sess, social, vol, med, rep, st] = await Promise.all([
+    api.getSystemLocale().catch(() => ""),
     api.getSettings(),
     api.getActiveSession(),
     api.getSocialState(),
@@ -65,6 +67,8 @@ async function refresh(): Promise<void> {
     api.nvidiaStatus().catch(() => null),
     api.getGameStream().catch(() => null),
   ]);
+  if (osLocale) setSystemLocale(osLocale);
+  applyLanguageSetting(s.language, osLocale || undefined);
   settings.value = s;
   session.value = sess;
   call.value = social.voiceCall;
@@ -1071,6 +1075,7 @@ export function OverlayApp() {
   }, [shown.value]);
 
   useEffect(() => {
+    void api.getSystemLocale().then((loc) => { if (loc) setSystemLocale(loc); }).catch(() => {});
     setPointerModeProbe(() => inputSource.peek() === "pointer");
     const offInput = installInput({
       isTauri: api.isTauriRuntime(),
@@ -1090,6 +1095,11 @@ export function OverlayApp() {
       if (dir) soundEngine.playTick(0);
     });
     const unsubs: Array<Promise<() => void>> = [
+      api.subscribeEvent<ShellSettings>("settings-changed", (next) => {
+        const normalized = api.normalizeLoadedSettings(next as Partial<ShellSettings> & Record<string, unknown>);
+        settings.value = normalized;
+        applyLanguageSetting(normalized.language);
+      }),
       api.subscribeEvent<boolean>("overlay-toggled", (open) => {
         shown.value = open;
         if (!open) {
@@ -1119,11 +1129,11 @@ export function OverlayApp() {
       }),
       api.subscribeEvent<DashNotification>("dash-notification", (n) => {
         if (!shown.peek()) return;
-        pushToast({ id: n.id, kind: "info", title: n.title, body: n.body });
+        pushToast({ id: n.id, kind: "info", title: localizeBackendText(n.title), body: localizeBackendText(n.body) });
       }),
       api.subscribeEvent<DashNotification>("quick-toast", (n) => {
         if (!shown.peek()) return;
-        pushToast({ id: n.id, kind: n.isError ? "error" : "info", title: n.title, body: n.body || undefined });
+        pushToast({ id: n.id, kind: n.isError ? "error" : "info", title: localizeBackendText(n.title), body: localizeBackendText(n.body) || undefined });
       }),
     ];
     // Shown or hidden by a path that sends no event: the window gains or loses focus.

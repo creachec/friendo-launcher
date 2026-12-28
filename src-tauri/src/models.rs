@@ -752,11 +752,19 @@ pub struct SmartList {
     pub controller: bool,
 }
 
+fn default_legacy_language() -> String {
+    "pt-BR".into()
+}
+
 /// Persisted as one JSON blob: `#[serde(default)]` fills missing fields from `Default` and
 /// unknown (removed) fields are ignored, so a schema change no longer resets every setting.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ShellSettings {
+    /// "auto" | "pt-BR" | "en".
+    /// Legacy saved settings without this field stay in "pt-BR"; fresh installs default to "auto".
+    #[serde(default = "default_legacy_language")]
+    pub language: String,
     pub theme_id: String,
     pub visual_style: String,
     pub home_landing: String,
@@ -854,6 +862,7 @@ pub struct ShellSettings {
 impl Default for ShellSettings {
     fn default() -> Self {
         Self {
+            language: "auto".into(),
             theme_id: "friendo_sala_palco".into(),
             visual_style: "friendo".into(),
             home_landing: "xmb".into(),
@@ -953,9 +962,21 @@ mod schema_migration_tests {
         assert!((s.safe_area_percent - 5.0).abs() < f32::EPSILON);
         assert!(s.start_fullscreen);
         assert_eq!(s.glyph_style, "auto");
+        assert_eq!(s.language, "pt-BR", "legacy saved settings without language must stay in pt-BR");
+        assert_eq!(ShellSettings::default().language, "auto", "fresh installs default to auto");
         assert!(s.shared_metadata_proxy_enabled);
         assert!(s.button_remap.is_empty());
         assert!(s.guide_chord_remap.is_empty());
+
+        let with_en = r#"{"themeId":"palco","language":"en"}"#;
+        let parsed_en: ShellSettings = serde_json::from_str(with_en).expect("en language parses");
+        assert_eq!(parsed_en.language, "en");
+        assert_eq!(parsed_en.theme_id, "palco");
+
+        let with_auto = r#"{"themeId":"nuke","language":"auto"}"#;
+        let parsed_auto: ShellSettings = serde_json::from_str(with_auto).expect("auto language parses");
+        assert_eq!(parsed_auto.language, "auto");
+        assert_eq!(parsed_auto.theme_id, "nuke");
 
         let with_remap = r#"{"buttonRemap":{"search":"west","options":"north"},"guideChordRemap":{"screenshot":"left"}}"#;
         let parsed: ShellSettings = serde_json::from_str(with_remap).expect("remap settings parse");

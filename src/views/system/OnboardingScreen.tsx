@@ -5,6 +5,7 @@ import {
   Check,
   FolderPlus,
   Gamepad2,
+  Globe,
   HelpCircle,
   KeyRound,
   Link2,
@@ -16,6 +17,7 @@ import type { LibraryRoot } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import type { Action } from "../../nav/actions";
 import * as api from "../../api/tauri";
+import { languageOptions, t } from "../../i18n";
 import { soundEngine } from "../../audio/soundEngine";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
@@ -268,13 +270,21 @@ export function OnboardingScreen({ entry }: ScreenProps) {
               <h1 class="t-section">Bem-vindo ao Friendo Launcher</h1>
               <p class="t-body ob-lead">Seus jogos do PC, de todas as lojas e emuladores, num lugar feito para a TV e o controle.</p>
               <FormSection title="Perfil e tela">
+                <PickerRow
+                  id="ob:language"
+                  icon={Globe}
+                  label={t("settings.system.languageLabel")}
+                  value={s.language}
+                  options={languageOptions()}
+                  autoFocus
+                  onChange={(v) => void updateSettingsPatch({ language: v })}
+                />
                 <TextRow
                   id="ob:name"
                   icon={UserRound}
                   label="Como você quer ser chamado?"
                   placeholder="Jogador"
                   value={s.profileDisplayName}
-                  autoFocus
                   onChange={(v) => void updateSettingsPatch({ profileDisplayName: v.trim() || "Jogador" })}
                 />
                 <ToggleRow

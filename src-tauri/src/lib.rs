@@ -1,6 +1,7 @@
 pub mod achievements;
 pub mod db;
 mod download_commands;
+pub mod i18n;
 mod save_commands;
 pub mod saves;
 pub mod downloads;
@@ -32,7 +33,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, State};
 
@@ -2242,6 +2242,7 @@ fn apply_runtime_settings(app: &AppHandle, settings: &ShellSettings) {
             ));
         }
     }
+    i18n::update_tray_menu(app, i18n::resolve_locale(&settings.language));
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
@@ -2286,6 +2287,11 @@ fn apply_runtime_settings(app: &AppHandle, settings: &ShellSettings) {
 }
 
 #[tauri::command]
+fn get_system_locale() -> String {
+    i18n::detect_os_locale()
+}
+
+#[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> ShellSettings {
     state.db.get_settings()
 }
@@ -2307,6 +2313,7 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: ShellSett
         let _ = state.db.set_kv("art_fill_tried_v3", &empty);
     }
     apply_runtime_settings(&app, &settings);
+    let _ = app.emit("settings-changed", &settings);
     state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
     if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
         state.discord_rpc.set_browsing(&settings.profile_custom_status);
@@ -2890,13 +2897,11 @@ pub fn run() {
             }
 
             // 3. System Tray (keeps Friendo Launcher alive cleanly in Standby!)
-            let show_i = MenuItem::with_id(app, "show", "Abrir Friendo Launcher", true, None::<&str>)?;
-            let overlay_i = MenuItem::with_id(app, "overlay", "Menu sobre o jogo", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &overlay_i, &quit_i])?;
+            let initial_locale = i18n::resolve_locale(&db.get_settings().language);
+            let menu = i18n::build_tray_menu(&handle, initial_locale)?;
 
             if let Some(icon) = app.default_window_icon().cloned() {
-                let tray_res = TrayIconBuilder::new()
+                let tray_res = TrayIconBuilder::with_id(i18n::MAIN_TRAY_ID)
                     .icon(icon)
                     .tooltip("Friendo Launcher")
                     .menu(&menu)
@@ -3069,6 +3074,7 @@ pub fn run() {
             get_netplay_room,
             leave_netplay_room,
             detect_tailscale,
+            get_system_locale,
             get_settings,
             save_settings,
             set_secret,

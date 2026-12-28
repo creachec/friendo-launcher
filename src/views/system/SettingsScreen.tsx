@@ -8,6 +8,7 @@ import {
   Download,
   FolderPlus,
   Gamepad2,
+  Globe,
   HardDrive,
   HelpCircle,
   Image as ImageIcon,
@@ -32,6 +33,7 @@ import {
 import type { DriveStatus, EmulatorProfile, GameBarConflictStatus, LibraryRoot, ModoGamerPreview, ShellSettings } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { languageOptions, t } from "../../i18n";
 import { appUpdateState, checkForAppUpdate, installAppUpdate } from "../../system/autoUpdater";
 import { showGoogleDriveGuide, showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
 import { ButtonRemapSection } from "./ButtonRemapSection";
@@ -1063,6 +1065,16 @@ function Sistema() {
   };
   return (
     <>
+      <FormSection title={t("settings.system.languageSection")} desc={t("settings.system.languageDesc")}>
+        <PickerRow
+          id="sy:language"
+          icon={Globe}
+          label={t("settings.system.languageLabel")}
+          value={s.language}
+          options={languageOptions()}
+          onChange={(v) => set({ language: v })}
+        />
+      </FormSection>
       <FormSection title="Modo Gamer" desc="Pausa de forma reversível apenas apps de segundo plano escolhidos por você e restaura tudo ao sair do jogo.">
         <p
           class="t-caption"

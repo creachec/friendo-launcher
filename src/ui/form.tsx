@@ -1,5 +1,6 @@
 import type { ComponentChildren, ComponentType } from "preact";
 import { ChevronLeft, ChevronRight, ChevronRight as Go } from "lucide-preact";
+import { t } from "../i18n";
 import { useFocusable } from "../nav/focus";
 import { soundEngine } from "../audio/soundEngine";
 import { iconStroke } from "./controls";
@@ -55,7 +56,7 @@ export function ToggleRow(p: RowBase & { value: boolean; onChange: (next: boolea
     },
   });
   return (
-    <button ref={ref} {...props} type="button" class="form-row" role="switch" aria-checked={p.value} data-hint-confirm={p.value ? "Desligar" : "Ligar"}>
+    <button ref={ref} {...props} type="button" class="form-row" role="switch" aria-checked={p.value} data-hint-confirm={p.value ? t("common.turnOff") : t("common.turnOn")}>
       <RowText {...p} />
       <span class="switch" data-on={p.value ? "" : undefined} aria-hidden="true">
         <span class="switch-knob" />
@@ -97,7 +98,7 @@ export function SliderRow(
       aria-valuemin={p.min}
       aria-valuemax={p.max}
       aria-valuenow={p.value}
-      data-hint-confirm="Aumentar"
+      data-hint-confirm={t("common.increase")}
     >
       <RowText {...p} />
       <span class="slider" aria-hidden="true">
@@ -113,6 +114,7 @@ export function SliderRow(
 export interface PickOption<T extends string> {
   id: T;
   label: string;
+  lang?: string;
 }
 
 export function PickerRow<T extends string>(p: RowBase & { value: T; options: Array<PickOption<T>>; onChange: (next: T) => void }) {
@@ -138,12 +140,13 @@ export function PickerRow<T extends string>(p: RowBase & { value: T; options: Ar
       return true;
     },
   });
+  const current = p.options[idx];
   return (
-    <button ref={ref} {...props} type="button" class="form-row" data-hint-confirm="Próxima opção">
+    <button ref={ref} {...props} type="button" class="form-row" data-hint-confirm={t("common.nextOption")}>
       <RowText {...p} />
       <span class="picker" aria-hidden="true">
         <ChevronLeft />
-        <span class="form-value">{p.options[idx]?.label ?? "—"}</span>
+        <span class="form-value" lang={current?.lang}>{current?.label ?? "—"}</span>
         <ChevronRight />
       </span>
     </button>
@@ -160,7 +163,7 @@ export function ActionRow(p: RowBase & { value?: ComponentChildren; hint?: strin
     onConfirm: p.onConfirm,
   });
   return (
-    <button ref={ref} {...props} type="button" class={`form-row ${p.danger ? "danger" : ""}`} data-hint-confirm={p.hint ?? "Abrir"}>
+    <button ref={ref} {...props} type="button" class={`form-row ${p.danger ? "danger" : ""}`} data-hint-confirm={p.hint ?? t("common.open")}>
       <RowText {...p} />
       <span class="picker" aria-hidden="true">
         {p.value !== undefined && <span class="form-value">{p.value}</span>}
@@ -179,7 +182,7 @@ export function TextRow(
     if (next !== null) p.onChange(next);
   };
   const shown = p.secret ? (p.value ? "••••••••" : "") : p.value;
-  return <ActionRow {...p} value={shown || <span class="form-placeholder">{p.placeholder ?? "Vazio"}</span>} hint="Editar" onConfirm={() => void edit()} />;
+  return <ActionRow {...p} value={shown || <span class="form-placeholder">{p.placeholder ?? t("common.empty")}</span>} hint={t("common.edit")} onConfirm={() => void edit()} />;
 }
 
 export function FormSection(p: { title: string; desc?: string; children: ComponentChildren }) {

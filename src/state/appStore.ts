@@ -1,6 +1,7 @@
 import { searchGames } from "./search";
 import { computed, effect, signal } from "@preact/signals";
 import * as api from "../api/tauri";
+import { applyLanguageSetting, setSystemLocale } from "../i18n";
 import { pushToast } from "../ui/toast";
 import { soundEngine } from "../audio/soundEngine";
 import {
@@ -108,6 +109,7 @@ export const gameRatings = settingsSlice<Record<string, number>>((s) => s.gameRa
 export const playLaterIds = settingsSlice((s) => new Set(s.playLater), sameSet);
 export const completedIds = settingsSlice((s) => new Set(s.completedGames), sameSet);
 const showHiddenGames = settingsSlice((s) => s.showHiddenGames);
+const language = settingsSlice((s) => s.language);
 const themeId = settingsSlice((s) => s.themeId);
 const themeVariant = settingsSlice((s) => s.themeVariant);
 const layoutOverride = settingsSlice((s) => s.layoutOverride);
@@ -320,6 +322,9 @@ export const availablePlatforms = computed<{ id: string; label: string; count: n
 // ----------------------------------------------------------------------------
 // Reactive DOM & Audio Sync Effect
 // ----------------------------------------------------------------------------
+effect(() => {
+  applyLanguageSetting(language.value);
+});
 effect(() => {
   applyThemePreset(activeTheme.value, visualStyle.value, uiTextScale.value);
 });
@@ -635,12 +640,14 @@ export async function hydrateStoreFromBackend(): Promise<void> {
     });
 
   const [
+    osLocale,
     loadedSettings,
     loadedGames,
     loadedThemes,
     loadedNotifs,
     loadedSession,
   ] = await Promise.all([
+    api.getSystemLocale().catch(() => ""),
     api.getSettings(),
     api.listGames(),
     api.listCustomThemes(),
@@ -648,6 +655,8 @@ export async function hydrateStoreFromBackend(): Promise<void> {
     api.getActiveSession(),
   ]);
 
+  if (osLocale) setSystemLocale(osLocale);
+  applyLanguageSetting(loadedSettings.language, osLocale || undefined);
   settings.value = loadedSettings;
   customThemes.value = loadedThemes;
   games.value = loadedGames;

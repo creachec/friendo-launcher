@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting, locale, localizeBackendText, setSystemLocale, t } from "../../i18n";
 import { applyTheme, resolveTheme } from "../../theme/manifest";
-import type { DashNotification } from "../../types";
+import type { DashNotification, ShellSettings } from "../../types";
 
 /** How long each notification stays on screen over the game. */
 export const TOAST_MS = 5_000;
@@ -26,21 +27,34 @@ export function ToastWindowApp() {
   // The main window owns notification audio, even when this window is visible.
   const current = queue[0] ?? null;
 
+  // Subscribe to locale changes so open toasts re-render immediately when language switches.
+  void locale.value;
+
+  const applyWindowSettings = (s: ShellSettings, osLocale?: string) => {
+    applyLanguageSetting(s.language, osLocale);
+    const theme = resolveTheme(s.themeId, s.themeVariant, []);
+    applyTheme(theme, {
+      safeAreaPercent: 0,
+      reduceMotion: s.reduceMotion,
+      layoutOverride: s.layoutOverride,
+    });
+  };
+
   useLayoutEffect(() => {
     document.documentElement.dataset.window = "toast";
-    void api.getSettings().then((s) => {
-      const theme = resolveTheme(s.themeId, s.themeVariant, []);
-      applyTheme(theme, {
-        safeAreaPercent: 0,
-        reduceMotion: s.reduceMotion,
-        layoutOverride: s.layoutOverride,
-      });
+    void Promise.all([api.getSystemLocale().catch(() => ""), api.getSettings()]).then(([osLocale, s]) => {
+      if (osLocale) setSystemLocale(osLocale);
+      applyWindowSettings(s, osLocale || undefined);
     });
   }, []);
 
   useEffect(() => {
     const add = (n: DashNotification) => setQueue((q) => enqueueToast(q, n));
     const unsubs = [
+      api.subscribeEvent<ShellSettings>("settings-changed", (next) => {
+        const normalized = api.normalizeLoadedSettings(next as Partial<ShellSettings> & Record<string, unknown>);
+        applyWindowSettings(normalized);
+      }),
       api.subscribeEvent<DashNotification>("dash-notification", add),
       // The launcher's own short messages (Guide combos).
       api.subscribeEvent<DashNotification>("quick-toast", add),
@@ -70,6 +84,8 @@ export function ToastWindowApp() {
   }, [current?.id, current?.timestamp]);
 
   if (!current) return null;
+  const title = localizeBackendText(current.title);
+  const body = localizeBackendText(current.body);
   return (
     <div class="toastwin" data-error={current.isError ? "" : undefined} key={`${current.id}:${current.timestamp}`} role="status">
       {current.iconUrl ? (
@@ -78,9 +94,9 @@ export function ToastWindowApp() {
         <div class="toastwin-icon toastwin-initial">{(current.sourceApp ?? "F").slice(0, 1)}</div>
       )}
       <div class="toastwin-text">
-        <div class="toastwin-app">{current.sourceApp ?? "Friendo Launcher"}</div>
-        <div class="toastwin-title">{current.title}</div>
-        {current.body && <div class="toastwin-body">{current.body}</div>}
+        <div class="toastwin-app">{current.sourceApp ?? t("common.appName")}</div>
+        <div class="toastwin-title">{title}</div>
+        {body && <div class="toastwin-body">{body}</div>}
       </div>
       <div class="toastwin-bar" style={{ animationDuration: `${TOAST_MS}ms` }} />
     </div>

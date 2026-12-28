@@ -213,11 +213,11 @@ export function isTranslationKey(key: string): key is TranslationKey {
 }
 
 /** Language picker options: native language names are always shown in their own language. */
-export function languageOptions(): Array<{ id: LanguageSetting; label: string }> {
+export function languageOptions(): Array<{ id: LanguageSetting; label: string; lang?: string }> {
   return [
     { id: "auto", label: t("settings.system.languageAuto") },
-    { id: "pt-BR", label: "Português (Brasil)" },
-    { id: "en", label: "English" },
+    { id: "pt-BR", label: "Português (Brasil)", lang: "pt-BR" },
+    { id: "en", label: "English", lang: "en" },
   ];
 }
 
