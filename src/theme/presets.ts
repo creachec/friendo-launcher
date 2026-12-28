@@ -1,4 +1,5 @@
 import type { ChirperMascot, ThemePreset, VisualStyle } from "../types";
+import { isTranslationKey, t } from "../i18n";
 
 // ============================================================================
 // Default Theme: Friendo Voice 2.0 ("Sala & Palco")
@@ -478,6 +479,18 @@ export function getThemePresetById(id: string, customThemes: ThemePreset[] = [])
 
 export function getChirperById(id: string): ChirperMascot {
   return CHIRPER_MASCOTS.find((c) => c.id === id) ?? CHIRPER_MASCOTS[0];
+}
+
+/** Localized display name for a built-in Chirper mascot. */
+export function chirperName(chirper: Pick<ChirperMascot, "id" | "name">): string {
+  const key = `chirpers.${chirper.id}.name`;
+  return isTranslationKey(key) ? t(key) : chirper.name;
+}
+
+/** Localized tagline for a built-in Chirper mascot. */
+export function chirperTagline(chirper: Pick<ChirperMascot, "id" | "tagline">): string {
+  const key = `chirpers.${chirper.id}.tagline`;
+  return isTranslationKey(key) ? t(key) : chirper.tagline;
 }
 
 /**
