@@ -3,6 +3,7 @@ import { ClipboardPaste, Copy, Download, DoorOpen, Gamepad2, Play, Search, Send,
 import type { GameRecord, NetplayRoom } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { createLocalizedError, localizeError, t } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
 import { topScreen } from "../../nav/router";
@@ -53,7 +54,7 @@ function InviteCodeFallback({ code }: { code: string }) {
       }}
       {...props}
       class="np-invite-code"
-      data-hint-confirm="Selecionar código"
+      data-hint-confirm={t("netplay.selectCodeHint")}
     >
       {code}
     </code>
@@ -78,7 +79,7 @@ function GamePicker(p: {
     return [...p.games.filter(match), ...p.games.filter((g) => !match(g))];
   }, [query, p.games, p.preferredId, p.inviteTitle, p.joining]);
   const search = async () => {
-    const q = await askText({ title: "Buscar jogo", initial: query, placeholder: "Título ou plataforma", submitLabel: "Buscar" });
+    const q = await askText({ title: t("library.searchGame"), initial: query, placeholder: t("netplay.searchPlaceholder"), submitLabel: t("common.search") });
     if (q !== null) {
       setQuery(q.trim());
       setLimit(PAGE_SIZE);
@@ -87,17 +88,17 @@ function GamePicker(p: {
 
   return (
     <FormSection
-      title={p.joining ? "Escolha a sua cópia" : "Escolha o jogo"}
-      desc={p.joining ? "Confirme com o anfitrião o jogo, a versão e o emulador antes de entrar." : "Abra a sala e depois escolha quem convidar."}
+      title={p.joining ? t("netplay.chooseCopy") : t("netplay.chooseGame")}
+      desc={p.joining ? t("netplay.chooseCopyDesc") : t("netplay.chooseGameDesc")}
     >
-      {p.games.length === 0 && <p class="t-body">Nenhum jogo com emulador configurado na biblioteca.</p>}
+      {p.games.length === 0 && <p class="t-body">{t("netplay.noEmulatorGames")}</p>}
       {p.games.length > 1 && (
-        <ActionRow id="np:search" icon={Search} label="Buscar jogo" value={query || `${p.games.length} jogos`} onConfirm={() => void search()} />
+        <ActionRow id="np:search" icon={Search} label={t("library.searchGame")} value={query || t("common.gamesCount", { count: p.games.length })} onConfirm={() => void search()} />
       )}
       {query && (
-        <ActionRow id="np:clear" label="Limpar busca" onConfirm={() => { setQuery(""); setLimit(PAGE_SIZE); }} />
+        <ActionRow id="np:clear" label={t("playerHub.clearSearch")} onConfirm={() => { setQuery(""); setLimit(PAGE_SIZE); }} />
       )}
-      {query && !list.length && <p class="t-body">Nenhum resultado. Tente outro título ou plataforma.</p>}
+      {query && !list.length && <p class="t-body">{t("netplay.noResults")}</p>}
       {list.slice(0, limit).map((g, i) => {
         const cover = resolveGameArtwork(g, "card");
         return (
@@ -111,13 +112,13 @@ function GamePicker(p: {
             label={g.title}
             desc={[g.platformLabel, g.emulatorId].filter(Boolean).join(" · ")}
             value={cover ? <img class="np-cover-mini" src={cover} alt="" /> : undefined}
-            hint={p.joining ? "Entrar com este" : "Abrir sala"}
+            hint={p.joining ? t("netplay.joinWithThis") : t("netplay.openRoom")}
             onConfirm={() => p.onPick(g)}
           />
         );
       })}
       {list.length > limit && (
-        <ActionRow id="np:more" label="Mostrar mais jogos" value={`${limit} de ${list.length}`} onConfirm={() => setLimit(limit + PAGE_SIZE)} />
+        <ActionRow id="np:more" label={t("netplay.showMoreGames")} value={t("common.xOfY", { current: limit, total: list.length })} onConfirm={() => setLimit(limit + PAGE_SIZE)} />
       )}
     </FormSection>
   );
@@ -129,7 +130,7 @@ export function NetplayScreen({ entry }: ScreenProps) {
     channelId?: string; channelTitle?: string; sharedChannel?: boolean;
   };
   const target: InviteTarget | null = params.channelId
-    ? { channelId: params.channelId, title: params.channelTitle || "esta conversa", shared: params.sharedChannel }
+    ? { channelId: params.channelId, title: params.channelTitle || t("netplay.thisChat"), shared: params.sharedChannel }
     : null;
   const [ts, setTs] = useState<api.TailscaleStatus | null>(null);
   const [checked, setChecked] = useState(false);
@@ -144,7 +145,7 @@ export function NetplayScreen({ entry }: ScreenProps) {
   const tsOk = Boolean(ts?.connected && ts.selfIp);
   const ready = checked && tsOk && !busy;
 
-  useHints([{ action: "back", label: "Voltar" }]);
+  useHints([{ action: "back", label: t("common.back") }]);
   useScreenActions((action) => {
     if (action !== "back" || !pasted || room) return false;
     setPasted(null);
@@ -159,14 +160,14 @@ export function NetplayScreen({ entry }: ScreenProps) {
     try {
       await fn();
     } catch (e) {
-      pushToast({ kind: "error", title, body: String(e instanceof Error ? e.message : e) });
+      pushToast({ kind: "error", title, body: localizeError(e) });
     } finally {
       pending.current = false;
       setBusy(false);
     }
   };
 
-  const refresh = () => run("Não foi possível verificar a conexão", async () => {
+  const refresh = () => run(t("netplay.connectionCheckFailed"), async () => {
     const epoch = ++netplayRoomEpoch;
     setChecked(false);
     setTs(null);
@@ -188,25 +189,25 @@ export function NetplayScreen({ entry }: ScreenProps) {
     setTs(status);
     const parsed = raw ? parsePlayInvite(raw) : null;
     if (!parsed || !matchesRoom(parsed, expected) || expected.status !== "hosting" || !api.isTauriRuntime()) {
-      throw new Error("A sala não está disponível. Verifique a conexão e abra a sala de novo.");
+      throw createLocalizedError("netplay.roomUnavailable");
     }
     if (!status.connected || status.selfIp !== parsed.ip) {
-      throw new Error("O endereço do anfitrião mudou ou o Tailscale desconectou. Confira a conexão antes de convidar.");
+      throw createLocalizedError("netplay.hostIpChanged");
     }
     return parsed.full;
   };
 
   const confirmInvite = (r: NetplayRoom, dest: InviteTarget) => {
     askConfirm({
-      title: `Convidar ${dest.title} para jogar?`,
+      title: t("netplay.inviteTitle", { target: dest.title }),
       body: dest.shared
-        ? `Todos com acesso ao canal verão o convite de ${r.gameTitle}, incluindo seu endereço do Tailscale. Para convidar só um amigo, use uma conversa privada.`
-        : `O convite de ${r.gameTitle} inclui o endereço do seu PC no Tailscale. Envie apenas para quem você conhece.`,
-      confirmLabel: "Enviar convite",
-      onConfirm: () => run("Convite sem confirmação", async () => {
+        ? t("netplay.inviteSharedBody", { game: r.gameTitle })
+        : t("netplay.invitePrivateBody", { game: r.gameTitle }),
+      confirmLabel: t("netplay.sendInvite"),
+      onConfirm: () => run(t("netplay.inviteUnconfirmedTitle"), async () => {
         const code = await shareCode(r);
-        await send(dest.channelId, `Bora jogar ${r.gameTitle}?`, { netplayCode: code, netplayGame: r.gameTitle });
-        pushToast({ kind: "social", title: "Convite enviado", body: `${dest.title} · ${r.gameTitle}` });
+        await send(dest.channelId, t("netplay.inviteMessage", { game: r.gameTitle }), { netplayCode: code, netplayGame: r.gameTitle });
+        pushToast({ kind: "social", title: t("netplay.inviteSent"), body: `${dest.title} · ${r.gameTitle}` });
       }),
     });
   };
@@ -216,12 +217,12 @@ export function NetplayScreen({ entry }: ScreenProps) {
     const here = new Set(call ? roomMembers(call.channelId).map((m) => m.userId) : []);
     const targets = inviteTargets(friends.value, profile.value.userId, here);
     if (!targets.length) {
-      pushToast({ kind: "info", title: "Nenhum amigo disponível", body: "Entre no Friendo Voice ou copie o convite da sala." });
+      pushToast({ kind: "info", title: t("netplay.noFriendsTitle"), body: t("netplay.noFriendsBody") });
       return;
     }
     openMenu({
-      kicker: "Friendo Voice · Mensagem privada",
-      title: "Quem vai jogar?",
+      kicker: t("netplay.dmKicker"),
+      title: t("netplay.whoIsPlaying"),
       items: targets.map(({ friend, status }) => {
         const title = friend.username && friend.username !== friend.displayName
           ? `${friend.displayName} (@${friend.username})` : friend.displayName;
@@ -234,35 +235,35 @@ export function NetplayScreen({ entry }: ScreenProps) {
     });
   };
 
-  const copy = (r: NetplayRoom) => run("Não foi possível copiar o convite", async () => {
+  const copy = (r: NetplayRoom) => run(t("netplay.copyFailed"), async () => {
     const code = await shareCode(r);
     try {
       await navigator.clipboard.writeText(code);
       setVisibleCode(null);
-      pushToast({ kind: "success", title: "Convite copiado", body: "Inclui seu endereço do Tailscale. Compartilhe só com pessoas de confiança." });
+      pushToast({ kind: "success", title: t("netplay.copiedTitle"), body: t("netplay.copiedBody") });
     } catch {
       // Some WebView2 installations block clipboard writes. No external sharing.
       setVisibleCode(code);
-      pushToast({ kind: "info", title: "Cópia automática indisponível", body: "Copie o código completo exibido na sala." });
+      pushToast({ kind: "info", title: t("netplay.autoCopyUnavailableTitle"), body: t("netplay.autoCopyUnavailableBody") });
     }
   });
 
   const paste = async () => {
-    const raw = await askText({ title: "Cole o convite completo", placeholder: "ABCD-1234@100.64.0.7:55435", submitLabel: "Conferir" });
+    const raw = await askText({ title: t("netplay.pasteTitle"), placeholder: "ABCD-1234@100.64.0.7:55435", submitLabel: t("netplay.verifyBtn") });
     if (raw === null) return;
     const parsed = parsePlayInvite(raw);
     if (parsed) setPasted(parsed);
-    else pushToast({ kind: "error", title: "Convite inválido", body: "Peça o convite completo com o código, o endereço do Tailscale e a porta." });
+    else pushToast({ kind: "error", title: t("netplay.invalidInviteTitle"), body: t("netplay.invalidInviteBody") });
   };
 
-  const create = (g: GameRecord) => run("Não foi possível abrir a sala", async () => {
+  const create = (g: GameRecord) => run(t("netplay.createRoomFailed"), async () => {
     const created = await api.createNetplayRoom(g.id);
     netplayRoomEpoch++;
     netplayRoom.value = created;
     if (target && topScreen.peek().key === entry.key) confirmInvite(created, target);
   });
 
-  const join = (code: PlayInvite, g: GameRecord) => run("Não foi possível entrar na sala", async () => {
+  const join = (code: PlayInvite, g: GameRecord) => run(t("netplay.joinRoomFailed"), async () => {
     const joined = await api.joinNetplayRoom(code.full, g.id);
     netplayRoomEpoch++;
     netplayRoom.value = joined;
@@ -270,18 +271,18 @@ export function NetplayScreen({ entry }: ScreenProps) {
   });
 
   const tsBlock = (
-    <FormSection title="Conexão" desc="Os dois PCs precisam se enxergar no Tailscale. O convite não dá acesso à rede nem transfere o jogo.">
+    <FormSection title={t("netplay.connectionSection")} desc={t("netplay.connectionDesc")}>
       <ActionRow
         id="np:ts"
         icon={tsOk ? Wifi : WifiOff}
-        label={!ts ? busy ? "Verificando o Tailscale…" : "Verificar conexão" : tsOk ? "Tailscale conectado" : ts.installed ? "Tailscale desconectado" : "Tailscale não instalado"}
+        label={!ts ? busy ? t("netplay.checkingTailscale") : t("netplay.checkConnection") : tsOk ? t("netplay.tailscaleConnected") : ts.installed ? t("netplay.tailscaleDisconnected") : t("netplay.tailscaleNotInstalled")}
         value={tsOk ? <span class="t-num">{ts?.selfIp}</span> : undefined}
-        hint="Verificar de novo"
+        hint={t("netplay.checkAgain")}
         disabled={busy}
         onConfirm={() => void refresh()}
       />
       {ts && !ts.installed && (
-        <ActionRow id="np:ts:get" icon={Download} label="Baixar o Tailscale" hint="Abrir site" onConfirm={() => void api.openExternalUrl("https://tailscale.com/download/windows")} />
+        <ActionRow id="np:ts:get" icon={Download} label={t("netplay.downloadTailscale")} hint={t("common.openSite")} onConfirm={() => void api.openExternalUrl("https://tailscale.com/download/windows")} />
       )}
     </FormSection>
   );
@@ -290,37 +291,37 @@ export function NetplayScreen({ entry }: ScreenProps) {
     const hosting = room.status === "hosting";
     const changed = hosting && tsOk && ts?.selfIp !== room.hostVirtualIp;
     return (
-      <Page kicker="Jogar com amigos" title={room.gameTitle} aside={<span class="t-label">Sala {room.roomCode}</span>}>
+      <Page kicker={t("game.playWithFriends")} title={room.gameTitle} aside={<span class="t-label">{t("netplay.roomBadge", { code: room.roomCode })}</span>}>
         <section class="netplay-room glass">
           <div>
-            <span class="t-label">{hosting ? "Você é o anfitrião" : "Sala preparada neste PC"}</span>
+            <span class="t-label">{hosting ? t("netplay.youAreHost") : t("netplay.roomReadyLocal")}</span>
             <p class="t-body">
               {hosting
-                ? "Convide um amigo e abra o jogo. A conexão acontece no emulador."
-                : "Quando o anfitrião abrir o jogo, aperte Jogar. A conexão acontece no emulador."}
+                ? t("netplay.hostInstructions")
+                : t("netplay.guestInstructions")}
             </p>
             <p class="t-caption">{emulatorHint(room)}</p>
-            {changed && <p class="t-body">Seu endereço mudou. Saia e abra uma nova sala.</p>}
-            {invite && !matchesRoom(invite, room) && <p class="t-body">Saia da sala atual para abrir o outro convite.</p>}
+            {changed && <p class="t-body">{t("netplay.ipChangedNote")}</p>}
+            {invite && !matchesRoom(invite, room) && <p class="t-body">{t("netplay.leaveToOpenOther")}</p>}
           </div>
           <div class="hero-actions">
             <Button
-              id="np:play" group="np-room" label={activeSession.value ? "Jogo aberto" : "Jogar"} icon={Play} variant="primary" autoFocus
+              id="np:play" group="np-room" label={activeSession.value ? t("netplay.gameOpen") : t("common.play")} icon={Play} variant="primary" autoFocus
               disabled={!ready || changed || Boolean(activeSession.value)}
-              onConfirm={() => void run("Não foi possível abrir o jogo", async () => { activeSession.value = await api.launchNetplayGame(); })}
+              onConfirm={() => void run(t("netplay.launchGameFailed"), async () => { activeSession.value = await api.launchNetplayGame(); })}
             />
             {hosting && (
               <>
                 {target && (
-                  <Button id="np:target" group="np-room" label={`Convidar ${target.title}`} icon={Send} disabled={!ready || changed} onConfirm={() => confirmInvite(room, target)} />
+                  <Button id="np:target" group="np-room" label={t("netplay.inviteTarget", { target: target.title })} icon={Send} disabled={!ready || changed} onConfirm={() => confirmInvite(room, target)} />
                 )}
-                <Button id="np:invite" group="np-room" label={target ? "Outro amigo" : "Convidar"} icon={Send} disabled={!ready || changed} onConfirm={() => pickFriend(room)} />
-                <Button id="np:copy" group="np-room" label="Copiar convite" icon={Copy} disabled={!ready || changed} onConfirm={() => void copy(room)} />
+                <Button id="np:invite" group="np-room" label={target ? t("netplay.otherFriend") : t("netplay.invite")} icon={Send} disabled={!ready || changed} onConfirm={() => pickFriend(room)} />
+                <Button id="np:copy" group="np-room" label={t("netplay.copyInvite")} icon={Copy} disabled={!ready || changed} onConfirm={() => void copy(room)} />
               </>
             )}
             <Button
-              id="np:leave" group="np-room" label="Sair da sala" icon={DoorOpen} disabled={busy}
-              onConfirm={() => void run("Não foi possível sair da sala", async () => {
+              id="np:leave" group="np-room" label={t("netplay.leaveRoom")} icon={DoorOpen} disabled={busy}
+              onConfirm={() => void run(t("netplay.leaveRoomFailed"), async () => {
                 await api.leaveNetplayRoom();
                 netplayRoomEpoch++;
                 netplayRoom.value = null;
@@ -331,9 +332,9 @@ export function NetplayScreen({ entry }: ScreenProps) {
           {hosting && visibleCode && <InviteCodeFallback code={visibleCode} />}
         </section>
         <div class="stat-row">
-          <span class="stat"><span class="stat-num">{room.emulatorId || "—"}</span>emulador</span>
-          <span class="stat"><span class="stat-num t-num">{room.hostVirtualIp}</span>anfitrião</span>
-          <span class="stat"><span class="stat-num t-num">{room.port}</span>porta</span>
+          <span class="stat"><span class="stat-num">{room.emulatorId || "—"}</span>{t("netplay.statEmulator")}</span>
+          <span class="stat"><span class="stat-num t-num">{room.hostVirtualIp}</span>{t("netplay.statHost")}</span>
+          <span class="stat"><span class="stat-num t-num">{room.port}</span>{t("netplay.statPort")}</span>
         </div>
         {tsBlock}
       </Page>
@@ -344,15 +345,15 @@ export function NetplayScreen({ entry }: ScreenProps) {
     const self = invite && invite.ip === ts?.selfIp;
     const peer = invite && ts?.peers.find((p) => p.virtualIp === invite.ip);
     return (
-      <Page kicker="Convite para jogar" title={params.gameTitle || "Jogar junto"}>
+      <Page kicker={t("netplay.inviteKicker")} title={params.gameTitle || t("organizer.playTogether")}>
         {!invite ? (
-          <p class="t-body">Este convite é inválido ou incompleto. Peça ao anfitrião um novo convite com o endereço e a porta.</p>
+          <p class="t-body">{t("netplay.invalidInvitePage")}</p>
         ) : self ? (
-          <p class="t-body">Este convite aponta para o seu próprio PC. Peça o convite ao anfitrião.</p>
+          <p class="t-body">{t("netplay.selfInvitePage")}</p>
         ) : (
           <>
-            <p class="t-body">Sala {invite.code} · {invite.ip}:{invite.port}</p>
-            {tsOk && <p class="t-caption">{peer ? `PC no Tailscale: ${peer.name}` : "O anfitrião ainda não aparece online no Tailscale. Confirme a rede e verifique de novo."}</p>}
+            <p class="t-body">{t("netplay.roomLine", { code: invite.code, ip: invite.ip, port: invite.port })}</p>
+            {tsOk && <p class="t-caption">{peer ? t("netplay.tailscalePeer", { name: peer.name }) : t("netplay.hostNotOnline")}</p>}
             <GamePicker key={invite.full} games={emuGames} inviteTitle={params.gameTitle} joining disabled={!ready} onPick={(g) => void join(invite, g)} />
           </>
         )}
@@ -363,10 +364,10 @@ export function NetplayScreen({ entry }: ScreenProps) {
 
   const preferred = emuGames.find((g) => g.id === params.gameId);
   return (
-    <Page kicker="Jogar com amigos" title={preferred?.title || "Abrir uma sala"}>
+    <Page kicker={t("game.playWithFriends")} title={preferred?.title || t("netplay.openRoomTitle")}>
       <ActionRow
-        id="np:paste" icon={ClipboardPaste} label="Entrar com convite"
-        desc="Cole o código completo que o anfitrião compartilhou." hint="Colar ou digitar" onConfirm={() => void paste()}
+        id="np:paste" icon={ClipboardPaste} label={t("netplay.joinWithInvite")}
+        desc={t("netplay.joinWithInviteDesc")} hint={t("netplay.pasteOrType")} onConfirm={() => void paste()}
       />
       {tsBlock}
       <GamePicker games={emuGames} preferredId={preferred?.id} joining={false} disabled={!ready} onPick={(g) => void create(g)} />

@@ -3,6 +3,7 @@ import { Check, FolderOpen, RefreshCw, Search } from "lucide-preact";
 import type { ArtworkChoice, ArtworkSlot, GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { localizeError, t, toLowerLocale } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
 import { closeScreen } from "../../nav/router";
@@ -14,7 +15,7 @@ import { pushToast } from "../../ui/toast";
 
 type GameArtKey = "boxArtPath" | "heroPath" | "logoPath" | "bannerPath" | "iconPath";
 
-const IMAGE_FILTER = [{ name: "Imagens", extensions: ["png", "jpg", "jpeg", "webp", "gif", "ico"] }];
+const imageFilter = () => [{ name: t("editMedia.imageFilter"), extensions: ["png", "jpg", "jpeg", "webp", "gif", "ico"] }];
 
 function ToolButton(p: {
   id: string;
@@ -65,13 +66,13 @@ function ArtCard(p: {
       type="button"
       disabled={p.disabled}
       class={`art-card glass fx-ring ${p.active ? "art-card--active" : ""}`}
-      data-hint-confirm="Aplicar arte"
+      data-hint-confirm={t("artworkPicker.applyArt")}
     >
       <div class={`art-card-thumb art-card-thumb--${p.slot}`}>
         <img src={p.choice.thumb || p.choice.url} alt="" loading="lazy" draggable={false} />
         {p.active && (
           <span class="art-badge">
-            <Check class="inline-icon" /> Em uso
+            <Check class="inline-icon" /> {t("artworkPicker.inUse")}
           </span>
         )}
       </div>
@@ -89,7 +90,7 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
   const gameId = String(entry.params.gameId ?? "");
   const slotKey = (entry.params.slotKey as GameArtKey | undefined) ?? "boxArtPath";
   const apiSlot = (entry.params.apiSlot as ArtworkSlot | undefined) ?? "cover";
-  const label = String(entry.params.label ?? "Arte");
+  const label = String(entry.params.label ?? t("artworkPicker.defaultLabel"));
 
   const game = games.value.find((g) => g.id === gameId) as GameRecord | undefined;
   const [query, setQuery] = useState("");
@@ -113,7 +114,7 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
       })
       .catch((err) => {
         if (!alive) return;
-        setError(String(err));
+        setError(localizeError(err));
         setItems([]);
       })
       .finally(() => {
@@ -125,12 +126,12 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
   }, [game?.id, apiSlot, query, reloadTick]);
 
   useScreenActions((a) => a === "back" && savingRef.current);
-  useHints([{ action: "back", label: saving ? "Salvando…" : "Voltar" }]);
+  useHints([{ action: "back", label: saving ? t("artworkPicker.saving") : t("common.back") }]);
 
   if (!game) {
     return (
-      <Page title="Escolher arte">
-        <p class="t-body">Jogo não encontrado.</p>
+      <Page title={t("artworkPicker.title")}>
+        <p class="t-body">{t("common.gameNotFoundDot")}</p>
       </Page>
     );
   }
@@ -142,10 +143,10 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
     try {
       const latest = games.value.find((g) => g.id === game.id) ?? game;
       await saveGameRecord({ ...latest, [slotKey]: url } as GameRecord);
-      pushToast({ kind: "success", title: `${label} atualizada`, body: `${latest.title} · ${sourceLabel}` });
+      pushToast({ kind: "success", title: t("editMedia.artUpdated", { label }), body: `${latest.title} · ${sourceLabel}` });
       closeScreen(entry.key);
     } catch (e) {
-      pushToast({ kind: "error", title: "Não foi possível salvar", body: String(e) });
+      pushToast({ kind: "error", title: t("common.couldNotSave"), body: localizeError(e) });
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -154,20 +155,20 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
 
   const pickLocal = async () => {
     if (savingRef.current) return;
-    const picked = await api.pickFile(IMAGE_FILTER);
+    const picked = await api.pickFile(imageFilter());
     if (picked) {
-      await applyUrl(picked, "Arquivo local");
+      await applyUrl(picked, t("common.localFile"));
     } else if (!api.isTauriRuntime()) {
-      pushToast({ kind: "info", title: "Escolher arquivo só funciona no app instalado" });
+      pushToast({ kind: "info", title: t("common.filePickerDesktopOnly") });
     }
   };
 
   const refineSearch = async () => {
     const next = await askText({
-      title: `Buscar ${label.toLowerCase()} por título`,
+      title: t("artworkPicker.searchTitle", { label: toLowerLocale(label) }),
       initial: query || game.title,
-      placeholder: "Ex.: Chrono Trigger",
-      submitLabel: "Buscar",
+      placeholder: t("artworkPicker.searchPlaceholder"),
+      submitLabel: t("common.search"),
     });
     if (next !== null) setQuery(next.trim());
   };
@@ -175,11 +176,11 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
   const currentVal = game[slotKey] ?? "";
 
   return (
-    <Page kicker="Galeria online · SteamGridDB e IGDB" title={`${label} · ${game.title}`}>
-      <div class="art-tools" role="toolbar" aria-label="Ações da galeria">
-        <ToolButton id="ap:local" label="Escolher arquivo do PC" icon={FolderOpen} autoFocus={items.length === 0} disabled={saving} onConfirm={() => void pickLocal()} />
-        <ToolButton id="ap:search" label={query ? `Busca: ${query}` : "Buscar outro título"} icon={Search} disabled={saving} onConfirm={() => void refineSearch()} />
-        <ToolButton id="ap:refresh" label="Atualizar" icon={RefreshCw} disabled={loading || saving} onConfirm={() => setReloadTick((n) => n + 1)} />
+    <Page kicker={t("artworkPicker.kicker")} title={`${label} · ${game.title}`}>
+      <div class="art-tools" role="toolbar" aria-label={t("artworkPicker.toolbarAria")}>
+        <ToolButton id="ap:local" label={t("artworkPicker.pickLocal")} icon={FolderOpen} autoFocus={items.length === 0} disabled={saving} onConfirm={() => void pickLocal()} />
+        <ToolButton id="ap:search" label={query ? t("artworkPicker.searchCurrent", { query }) : t("artworkPicker.searchOther")} icon={Search} disabled={saving} onConfirm={() => void refineSearch()} />
+        <ToolButton id="ap:refresh" label={t("common.refresh")} icon={RefreshCw} disabled={loading || saving} onConfirm={() => setReloadTick((n) => n + 1)} />
       </div>
 
       {loading && (
@@ -192,16 +193,16 @@ export function ArtworkPickerScreen({ entry }: ScreenProps) {
 
       {!loading && error && (
         <div class="empty glass">
-          <div class="t-section">Não foi possível carregar artes online</div>
+          <div class="t-section">{t("artworkPicker.loadError")}</div>
           <p class="t-caption">{error}</p>
         </div>
       )}
 
       {!loading && !error && items.length === 0 && (
         <div class="empty glass">
-          <div class="t-section">Nenhuma arte encontrada para “{query || game.title}”</div>
+          <div class="t-section">{t("artworkPicker.noResults", { query: query || game.title })}</div>
           <p class="t-caption">
-            Tente usar “Buscar outro título” (ex.: sem subtítulo ou sigla de região) ou selecione uma imagem do seu PC.
+            {t("artworkPicker.noResultsHint")}
           </p>
         </div>
       )}

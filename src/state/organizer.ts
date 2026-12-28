@@ -1,3 +1,4 @@
+import { compareLocale, formatNumber, t } from "../i18n";
 import type { GameRecord, ShellSettings, SmartList } from "../types";
 import { lastPlayed, playTime } from "./gameStats";
 import { fitsPlayers, hasControllerSupport, matchesModeFilter } from "./playModes";
@@ -27,7 +28,7 @@ export function selectGames(list:SmartList, games:GameRecord[], s:ShellSettings)
     }
   });
   return results.sort((a,b) => list.state === "later" ? later.get(a.id)! - later.get(b.id)! :
-    (s.gameRatings[b.id] || 0) - (s.gameRatings[a.id] || 0) || a.title.localeCompare(b.title,"pt-BR"));
+    (s.gameRatings[b.id] || 0) - (s.gameRatings[a.id] || 0) || compareLocale(a.title, b.title));
 }
 
 export function supportsOptions(game:GameRecord) {
@@ -36,7 +37,7 @@ export function supportsOptions(game:GameRecord) {
 }
 
 export function sizeLabel(bytes:number | null) {
-  if (bytes == null) return "Indisponível";
+  if (bytes == null) return t("common.unavailable");
   const i = Math.min(4,Math.floor(Math.log(Math.max(1,bytes)) / Math.log(1024)));
-  return (bytes / 1024**i).toLocaleString("pt-BR",{maximumFractionDigits:1}) + " " + ["B","KiB","MiB","GiB","TiB"][i];
+  return formatNumber(bytes / 1024**i, { maximumFractionDigits: 1 }) + " " + ["B","KiB","MiB","GiB","TiB"][i];
 }

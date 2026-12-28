@@ -1,6 +1,7 @@
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect } from "preact/hooks";
 import * as api from "../api/tauri";
+import { localizeBackendText, localizeError, t } from "../i18n";
 import { HdrInterface } from "../ui/HdrSurface";
 import { GameThemePlayer } from "../audio/GameThemePlayer";
 import { soundEngine } from "../audio/soundEngine";
@@ -205,7 +206,7 @@ export function Shell() {
     const offIpc = api.onIpcError((report) => {
       // Pre-flight launch failures already open the dedicated "Falha ao abrir" dialog in playGame.
       if (report.command === "launch_game") return;
-      pushToast({ id: `ipc-${report.command}`, kind: "error", title: "Algo deu errado", body: report.message });
+      pushToast({ id: `ipc-${report.command}`, kind: "error", title: t("common.somethingWentWrong"), body: localizeError(report.message) });
     });
     return () => {
       offInput();
@@ -311,22 +312,23 @@ export function Shell() {
           soundEngine.resumeExactPosition();
         }
         soundEngine.playError();
-        const details: string[] = [failure.reason];
+        const reasonText = localizeBackendText(failure.reason);
+        const details: string[] = [reasonText];
         if (failure.exitCode !== null && failure.exitCode !== undefined) {
           const code = failure.exitCode >>> 0;
           const hex = `0x${code.toString(16).toUpperCase().padStart(8, "0")}`;
-          if (!failure.reason.toUpperCase().includes(hex.toUpperCase())) {
-            details.push(`Código de saída: ${hex} (${code})`);
+          if (!reasonText.toUpperCase().includes(hex.toUpperCase())) {
+            details.push(t("shell.exitCode", { hex, code }));
           }
         }
         if (failure.hint) {
-          details.push(failure.hint);
+          details.push(localizeBackendText(failure.hint));
         }
         const isEmulator = failure.provider === "emulator";
         askConfirm({
-          title: `Falha ao abrir ${failure.gameTitle}`,
+          title: t("shell.launchFailedTitle", { title: failure.gameTitle }),
           body: details.join("\n\n"),
-          confirmLabel: isEmulator ? "Conferir emuladores" : "Entendi",
+          confirmLabel: isEmulator ? t("shell.checkEmulators") : t("common.gotIt"),
           onConfirm: () => {
             if (isEmulator) {
               pushScreen("settings", { section: "bibliotecas" });
@@ -338,20 +340,20 @@ export function Shell() {
     void api
       .subscribeEvent<DashNotification>("quick-toast", (n) => {
         if (document.hasFocus()) {
-          pushToast({ id: n.id, kind: n.isError ? "error" : "info", title: n.title, body: n.body || undefined });
+          pushToast({ id: n.id, kind: n.isError ? "error" : "info", title: localizeBackendText(n.title), body: localizeBackendText(n.body) || undefined });
         }
         const st = settings.peek();
         if (!document.hasFocus() && !overlayOpen.peek() && st.notificationSoundEnabled && !st.doNotDisturb) soundEngine.playNotify();
       })
       .then(keepUnsub);
     void api
-      .subscribeEvent<DashNotification>("dash-notification", (n) => pushNotification(n))
+      .subscribeEvent<DashNotification>("dash-notification", (n) => pushNotification({ ...n, title: localizeBackendText(n.title), body: localizeBackendText(n.body) }))
       .then(keepUnsub);
     // All native windows receive this event. Only this one plays the sound.
     void api
       .subscribeEvent<AchievementRecord>("achievement-unlocked", (a) => {
         announceTrophies([a]);
-        pushToast({ id: `ach-${a.id}`, kind: "achievement", title: a.title, body: `${a.gameTitle}${a.points ? ` · ${a.points} pts` : ""}` });
+        pushToast({ id: `ach-${a.id}`, kind: "achievement", title: a.title, body: `${a.gameTitle}${a.points ? ` · ${t("common.pointsShort", { count: a.points })}` : ""}` });
       })
       .then(keepUnsub);
     void api.subscribeEvent<boolean>("overlay-toggled", (open) => (overlayOpen.value = open)).then(keepUnsub);
@@ -453,8 +455,8 @@ export function Shell() {
           pushToast({
             id: `app-update-${res.latestVersion}`,
             kind: "info",
-            title: `Atualização v${res.latestVersion} disponível`,
-            body: "Abra Ajustes › Sistema para atualizar automaticamente.",
+            title: t("shell.updateAvailableTitle", { version: res.latestVersion }),
+            body: t("shell.updateAvailableBody"),
           });
         }
       });

@@ -4,6 +4,7 @@ import { Clock3, Download, Heart, HeartOff, Image as ImageIcon, MoreHorizontal, 
 import type { GameInsights, GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { formatDate, t } from "../../i18n";
 import { useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
 import { stageGameId } from "../../shell/stage";
@@ -16,12 +17,12 @@ import { achievements, lastPlayed as statLastPlayed, playTime } from "../../stat
 const PLATFORM_NAME: Record<string, string> = { steam: "Steam", xbox: "Xbox", nintendo: "Nintendo" };
 
 function lastPlayed(ts?: number | null): string {
-  if (!ts) return "Nunca jogado";
+  if (!ts) return t("game.neverPlayed");
   const days = Math.floor((Date.now() - ts) / 86_400_000);
-  if (days <= 0) return "Jogado hoje";
-  if (days === 1) return "Jogado ontem";
-  if (days < 30) return `Jogado há ${days} dias`;
-  return `Jogado em ${new Date(ts).toLocaleDateString("pt-BR")}`;
+  if (days <= 0) return t("game.playedToday");
+  if (days === 1) return t("game.playedYesterday");
+  if (days < 30) return t("game.playedDaysAgo", { days });
+  return t("game.playedOn", { date: formatDate(ts) });
 }
 
 /** A block of text the D-pad can land on (so long descriptions scroll into view). */
@@ -38,7 +39,7 @@ export function ReadBlock(p: { id: string; title: string; children: preact.Compo
 function Shot(p: { id: string; src: string; onOpen: () => void }) {
   const { ref, props } = useFocusable<HTMLButtonElement>({ id: p.id, group: "game-shots", onConfirm: p.onOpen });
   return (
-    <button ref={ref} {...props} type="button" class="shot" data-hint-confirm="Ampliar">
+    <button ref={ref} {...props} type="button" class="shot" data-hint-confirm={t("game.zoom")}>
       <img src={p.src} alt="" loading="lazy" draggable={false} />
     </button>
   );
@@ -87,15 +88,15 @@ export function GamePage({ entry }: ScreenProps) {
   }, [game?.id]);
 
   useHints([
-    { action: "options", label: "Opções" },
-    { action: "select", label: "Editar mídia" },
+    { action: "options", label: t("common.options") },
+    { action: "select", label: t("tile.editMedia") },
   ]);
 
   if (!game) {
     return (
       <div class="page">
         <div class="empty glass">
-          <h1 class="t-section">Jogo não encontrado</h1>
+          <h1 class="t-section">{t("common.gameNotFound")}</h1>
         </div>
       </div>
     );
@@ -128,13 +129,13 @@ export function GamePage({ entry }: ScreenProps) {
           {logo ? <img class="game-logo" src={logo} alt={game.title} /> : <h1 class="t-hero">{game.title}</h1>}
           <div class="hero-meta">
             <span>
-              <Clock3 class="inline-icon" /> {time > 0 ? `${formatPlayTime(time)} jogadas` : "Ainda não jogado"}
+              <Clock3 class="inline-icon" /> {time > 0 ? t("home.playedTime", { time: formatPlayTime(time) }) : t("home.notPlayedYet")}
               {game.platformProvider && game.platformPlayTimeMs ? <small class="t-dim"> · {PLATFORM_NAME[game.platformProvider] ?? game.platformProvider}</small> : null}
             </span>
             <span>{lastPlayed(statLastPlayed(game))}</span>
-            {settings.value.playLater.includes(game.id) && <span>Jogar depois</span>}
-            {settings.value.completedGames.includes(game.id) && <span>Zerado</span>}
-            {!!settings.value.gameRatings[game.id] && <span>Minha nota · {"★".repeat(Math.min(5, settings.value.gameRatings[game.id]))}</span>}
+            {settings.value.playLater.includes(game.id) && <span>{t("tile.playLater")}</span>}
+            {settings.value.completedGames.includes(game.id) && <span>{t("tile.completed")}</span>}
+            {!!settings.value.gameRatings[game.id] && <span>{t("tile.myRating")} · {"★".repeat(Math.min(5, settings.value.gameRatings[game.id]))}</span>}
             {modes.length > 0 && (
               <span>
                 <Users class="inline-icon" /> {modes.join(" · ")}
@@ -154,15 +155,15 @@ export function GamePage({ entry }: ScreenProps) {
             )}
             {ach && pct === null && ach.earned > 0 && (
               <span>
-                <Trophy class="inline-icon" /> {ach.earned} conquistas
+                <Trophy class="inline-icon" /> {t("game.achievementsEarned", { count: ach.earned })}
                 <small class="t-dim"> · {PLATFORM_NAME[ach.source] ?? ach.source}</small>
               </span>
             )}
           </div>
-          <div class="hero-actions" role="toolbar" aria-label="Ações">
+          <div class="hero-actions" role="toolbar" aria-label={t("game.actions")}>
             <GameButton
               id="gp:play"
-              label={isLaunchingThis ? "Abrindo…" : "Jogar"}
+              label={isLaunchingThis ? t("game.opening") : t("common.play")}
               icon={isLaunchingThis ? Clock3 : Play}
               primary
               autoFocus
@@ -173,15 +174,15 @@ export function GamePage({ entry }: ScreenProps) {
               {...common}
             />
             {pct !== null && (
-              <GameButton id="gp:ach" label="Conquistas" icon={Trophy} onConfirm={() => pushScreen("achievements", { gameId: game.id }, { single: false })} {...common} />
+              <GameButton id="gp:ach" label={t("nav.achievements")} icon={Trophy} onConfirm={() => pushScreen("achievements", { gameId: game.id }, { single: false })} {...common} />
             )}
             {canNetplay && (
-              <GameButton id="gp:netplay" label="Jogar com amigos" icon={Users} onConfirm={() => pushScreen("netplay", { gameId: game.id })} {...common} />
+              <GameButton id="gp:netplay" label={t("game.playWithFriends")} icon={Users} onConfirm={() => pushScreen("netplay", { gameId: game.id })} {...common} />
             )}
             {downloadCount > 0 && (
               <GameButton
                 id="gp:download"
-                label={`Baixar (${downloadCount})`}
+                label={t("game.downloadCount", { count: downloadCount })}
                 icon={Download}
                 onConfirm={() => pushScreen("download-options", { gameId: game.id }, { single: false })}
                 {...common}
@@ -189,7 +190,7 @@ export function GamePage({ entry }: ScreenProps) {
             )}
             <GameButton
               id="gp:fav"
-              label={game.favorite ? "Favorito" : "Favoritar"}
+              label={game.favorite ? t("game.favorite") : t("game.addFavorite")}
               icon={game.favorite ? HeartOff : Heart}
               onConfirm={() => void toggleFavoriteGame(game.id)}
               {...common}
@@ -197,17 +198,17 @@ export function GamePage({ entry }: ScreenProps) {
             {game.trailerUrl && /^https:\/\//i.test(game.trailerUrl) && (
               <GameButton
                 id="gp:trailer"
-                label="Trailer"
+                label={t("game.trailer")}
                 icon={Video}
                 onConfirm={() => void api.openExternalUrl(game.trailerUrl!)}
                 {...common}
               />
             )}
-            <GameButton id="gp:media" label="Mídia" icon={ImageIcon} onConfirm={() => openEditMedia(game)} {...common} />
-            <GameButton id="gp:more" label="Mais" icon={MoreHorizontal} onConfirm={() => openGameOptions(game)} {...common} />
+            <GameButton id="gp:media" label={t("nav.media")} icon={ImageIcon} onConfirm={() => openEditMedia(game)} {...common} />
+            <GameButton id="gp:more" label={t("common.more")} icon={MoreHorizontal} onConfirm={() => openGameOptions(game)} {...common} />
           </div>
           {pct !== null && (
-            <div class="progress" aria-label={`${pct}% das conquistas`}>
+            <div class="progress" aria-label={t("home.achievementsPct", { pct })}>
               <span style={{ width: `${pct}%` }} />
             </div>
           )}
@@ -216,7 +217,7 @@ export function GamePage({ entry }: ScreenProps) {
         {shots.length > 0 && (
           <section class="shelf">
             <header class="shelf-head">
-              <h2 class="shelf-title">Capturas</h2>
+              <h2 class="shelf-title">{t("game.captures")}</h2>
               <span class="t-caption t-num">{shots.length}</span>
             </header>
             <div class="shelf-row">
@@ -229,13 +230,13 @@ export function GamePage({ entry }: ScreenProps) {
 
         <div class="game-info">
           {description && (
-            <ReadBlock id="gp:about" title="Sobre o jogo">
+            <ReadBlock id="gp:about" title={t("game.about")}>
               <p class="clamp-text">{description}</p>
               {facts.length > 0 && <p class="t-caption">{facts.join(" · ")}</p>}
             </ReadBlock>
           )}
           {insights && insights.speedruns.length > 0 && (
-            <ReadBlock id="gp:speed" title="Recordes de speedrun">
+            <ReadBlock id="gp:speed" title={t("game.speedrunRecords")}>
               <ul class="plain-list">
                 {insights.speedruns.slice(0, 4).map((r) => (
                   <li key={r.category}>
@@ -245,12 +246,12 @@ export function GamePage({ entry }: ScreenProps) {
               </ul>
             </ReadBlock>
           )}
-          <ReadBlock id="gp:files" title="Instalação">
+          <ReadBlock id="gp:files" title={t("game.installation")}>
             <ul class="plain-list">
-              <li>Loja: {providerDisplayName(game.provider)}</li>
-              {game.installDir && <li class="break">Pasta: {game.installDir}</li>}
-              {game.playCount > 0 && <li>Aberto {game.playCount} vezes</li>}
-              <li>Adicionado em {new Date(game.addedAt).toLocaleDateString("pt-BR")}</li>
+              <li>{t("game.storeLabel", { store: providerDisplayName(game.provider) })}</li>
+              {game.installDir && <li class="break">{t("game.folderLabel", { folder: game.installDir })}</li>}
+              {game.playCount > 0 && <li>{t("game.openedTimes", { count: game.playCount })}</li>}
+              <li>{t("game.addedOn", { date: formatDate(game.addedAt) })}</li>
             </ul>
           </ReadBlock>
         </div>

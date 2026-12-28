@@ -5,7 +5,7 @@ import type { AchievementRecord, ActiveGameSession, DashNotification, DirectMess
 import type { ScreenProps } from "../../shell/Outlet";
 import { Outlet, type ScreenRegistry } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
-import { applyLanguageSetting, localizeBackendText, setSystemLocale } from "../../i18n";
+import { applyLanguageSetting, compareLocale, formatTime, locale, localizeBackendText, localizeError, setSystemLocale, t } from "../../i18n";
 import { soundEngine } from "../../audio/soundEngine";
 import { dispatchAction, useScreenActions } from "../../nav/dispatch";
 import { focusById, onFocusMoved, setPointerModeProbe } from "../../nav/focus";
@@ -90,7 +90,9 @@ function close(): Promise<boolean> {
 
 function clock(ms: number): string {
   const min = Math.floor(ms / 60000);
-  return min < 60 ? `${min} min` : `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, "0")}`;
+  return min < 60
+    ? t("common.minutesShort", { count: min })
+    : t("common.hoursMinutesColon", { hours: Math.floor(min / 60), minutes: String(min % 60).padStart(2, "0") });
 }
 
 // ----------------------------------------------------------------------------
@@ -101,13 +103,13 @@ function clock(ms: number): string {
 export type HudTab = "inicio" | "voz" | "mensagens" | "capturar" | "transmitir" | "conquistas" | "som";
 
 export const HUD_TABS: Array<{ id: HudTab; label: string; icon: typeof Volume2 }> = [
-  { id: "inicio", label: "Início", icon: Home },
-  { id: "voz", label: "Friendo Voice", icon: Headphones },
-  { id: "mensagens", label: "Mensagens", icon: MessageCircle },
-  { id: "capturar", label: "Capturar", icon: Camera },
-  { id: "transmitir", label: "Transmitir", icon: Radio },
-  { id: "conquistas", label: "Conquistas", icon: Trophy },
-  { id: "som", label: "Som", icon: Volume2 },
+  { id: "inicio", get label() { return t("overlay.tab.inicio"); }, icon: Home },
+  { id: "voz", get label() { return t("overlay.tab.voz"); }, icon: Headphones },
+  { id: "mensagens", get label() { return t("overlay.tab.mensagens"); }, icon: MessageCircle },
+  { id: "capturar", get label() { return t("overlay.tab.capturar"); }, icon: Camera },
+  { id: "transmitir", get label() { return t("overlay.tab.transmitir"); }, icon: Radio },
+  { id: "conquistas", get label() { return t("overlay.tab.conquistas"); }, icon: Trophy },
+  { id: "som", get label() { return t("overlay.tab.som"); }, icon: Volume2 },
 ];
 
 export const hudTab = signal<HudTab>("inicio");
@@ -136,7 +138,9 @@ const nvidia = signal<api.NvidiaStatus | null>(null);
 const gameVolume = signal<api.SystemVolume | null>(null);
 let gameVolSeq = 0;
 const replayBusy = signal(false);
-const QUICK_REPLIES = ["Já vou!", "Tô jogando, já falo", "GG!"];
+function quickReplies(): string[] {
+  return [t("overlay.quickReply.0"), t("overlay.quickReply.1"), t("overlay.quickReply.2")];
+}
 
 async function loadRooms(): Promise<void> {
   try {
@@ -173,7 +177,7 @@ export function dmConversations(friends: FriendEntry[], recent: DirectMessage[])
       (a, b) =>
         (lastAt.get(b.channelId!) ?? 0) - (lastAt.get(a.channelId!) ?? 0) ||
         online(b) - online(a) ||
-        a.displayName.localeCompare(b.displayName, "pt-BR"),
+        compareLocale(a.displayName, b.displayName),
     );
 }
 
@@ -183,7 +187,7 @@ export function socialMessageToastBody(m: Pick<DirectMessage, "content" | "netpl
   // The native dash-notification already sends a redacted toast for an invite.
   // Don't preview the separate social-message, which can carry the room address.
   if (m.netplayRoomCode || m.content.includes("[FRIENDO_NETPLAY:ROOM=")) return null;
-  return cleanText(m.content) || "Enviou um desenho";
+  return cleanText(m.content) || t("overlay.sentSketch");
 }
 
 function GuideRow(p: { id: string; icon?: typeof Volume2; avatar?: { src?: string | null }; label: string; value?: string; autoFocus?: boolean; disabled?: boolean; danger?: boolean; hint?: string; onConfirm: () => void }) {
@@ -201,21 +205,21 @@ async function shoot(sess: ActiveGameSession | null): Promise<void> {
         pushToast({
           id: "capture-toast:photo",
           kind: "info",
-          title: "Captura salva",
+          title: t("overlay.screenshotSaved"),
           body: item.folderLabel,
         });
       }
     })
     .catch((e) => {
       if (!api.isTauriRuntime()) {
-        pushToast({ id: "capture-toast:photo", kind: "error", title: "Captura falhou", body: String(e) });
+        pushToast({ id: "capture-toast:photo", kind: "error", title: t("overlay.screenshotFailed"), body: localizeError(e) });
       }
     });
 }
 
 /** Compact provider badge shown on HUD replay/record rows (NVIDIA, AMD, Game Bar). */
 export function replayProviderBadge(st: api.NvidiaStatus | null): string {
-  if (!st) return "Gravador";
+  if (!st) return t("overlay.recorder");
   switch (st.provider) {
     case "nvidia":
       return "NVIDIA";
@@ -224,31 +228,31 @@ export function replayProviderBadge(st: api.NvidiaStatus | null): string {
     case "gamebar":
       return "Game Bar";
     case "none":
-      return "indisponível";
+      return t("overlay.unavailableLower");
     default:
-      return st.running || st.mcp ? "NVIDIA" : "indisponível";
+      return st.running || st.mcp ? "NVIDIA" : t("overlay.unavailableLower");
   }
 }
 
 /** Guidance caption shown below the capture buttons in the HUD Capturar tab. */
 export function replayTabNote(st: api.NvidiaStatus | null): string {
   if (!st) {
-    return "Tudo vai para Imagens › Friendo Screenshots, numa pasta com o nome do jogo.";
+    return t("overlay.captureNoteDefault");
   }
   if (!st.running && !st.mcp) {
-    return "Nenhum gravador ativo. Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar em Configurações › Jogos › Capturas.";
+    return t("overlay.captureNoteNone");
   }
   if (st.provider === "amd") {
     const save = st.saveShortcut ?? "Ctrl+Shift+S";
     const rec = st.recordShortcut ?? "Ctrl+Shift+R";
-    return `Usando AMD Adrenalin (${save} salva replay · ${rec} grava). Ative a Repetição Instantânea em Alt+R › Gravar e Transmitir.`;
+    return t("overlay.captureNoteAmd", { save, rec });
   }
   if (st.provider === "gamebar") {
     return st.instantReplayOn === false
-      ? "Usando Xbox Game Bar. Para salvar os últimos minutos, ative \"Gravar o que aconteceu\" em Configurações › Jogos › Capturas."
-      : "Usando Xbox Game Bar (Win+Alt+G salva replay · Win+Alt+R grava). Os clipes entram automaticamente na Galeria.";
+      ? t("overlay.captureNoteGameBarOff")
+      : t("overlay.captureNoteGameBarOn");
   }
-  return "Usando NVIDIA App. Tudo vai para Imagens › Friendo Screenshots, numa pasta com o nome do jogo.";
+  return t("overlay.captureNoteNvidia");
 }
 
 async function replay(action: "save" | "toggle" | "record", sess: ActiveGameSession | null): Promise<void> {
@@ -274,6 +278,7 @@ async function replay(action: "save" | "toggle" | "record", sess: ActiveGameSess
       supportsRecord: r.supportsRecord ?? nvidia.value?.supportsRecord,
     };
     const providerName = r.providerLabel || replayProviderBadge(nvidia.value);
+    const localizedMessage = r.message ? localizeBackendText(r.message) : undefined;
     if (action === "save" || action === "record") {
       // Backend emits a single toast over the game (or stays silent when the provider notifies).
       if (!api.isTauriRuntime()) {
@@ -281,27 +286,27 @@ async function replay(action: "save" | "toggle" | "record", sess: ActiveGameSess
           pushToast({
             id: "capture-toast:clip",
             kind: "error",
-            title: "Gravador indisponível",
-            body: r.message ?? "Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar.",
+            title: t("overlay.recorderUnavailable"),
+            body: localizedMessage ?? t("overlay.recorderHint"),
           });
-        } else if (r.message) {
+        } else if (localizedMessage) {
           pushToast({
             id: "capture-toast:clip",
             kind: "error",
-            title: action === "record" ? "Gravação de vídeo" : "Repetição instantânea",
-            body: r.message,
+            title: action === "record" ? t("overlay.videoRecording") : t("overlay.instantReplay"),
+            body: localizedMessage,
           });
         } else if (action === "record" && r.friendoShouldNotify !== false) {
           soundEngine.playConfirm();
           pushToast({
             id: "capture-toast:clip",
             kind: "info",
-            title: r.recording === true ? "Gravação iniciada" : r.recording === false ? "Gravação parada" : "Gravação alternada",
+            title: r.recording === true ? t("overlay.recordingStarted") : r.recording === false ? t("overlay.recordingStopped") : t("overlay.recordingToggled"),
             body: providerName,
           });
         } else if (r.item && r.friendoShouldNotify !== false) {
           soundEngine.playConfirm();
-          pushToast({ id: "capture-toast:clip", kind: "info", title: "Clipe salvo", body: r.item.folderLabel });
+          pushToast({ id: "capture-toast:clip", kind: "info", title: t("overlay.clipSaved"), body: r.item.folderLabel });
         }
       }
       return;
@@ -309,17 +314,17 @@ async function replay(action: "save" | "toggle" | "record", sess: ActiveGameSess
     if (!r.running) {
       pushToast({
         kind: "error",
-        title: "Gravador indisponível",
-        body: r.message ?? "Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar.",
+        title: t("overlay.recorderUnavailable"),
+        body: localizedMessage ?? t("overlay.recorderHint"),
       });
-    } else if (r.message) {
-      pushToast({ kind: "error", title: "Repetição instantânea", body: r.message });
+    } else if (localizedMessage) {
+      pushToast({ kind: "error", title: t("overlay.instantReplay"), body: localizedMessage });
     } else {
-      pushToast({ kind: "info", title: r.instantReplayOn === false ? "Repetição desligada" : "Repetição ligada", body: providerName });
+      pushToast({ kind: "info", title: r.instantReplayOn === false ? t("overlay.replayOff") : t("overlay.replayOn"), body: providerName });
     }
   } catch (e) {
     if (action === "toggle" || !api.isTauriRuntime()) {
-      pushToast({ kind: "error", title: action === "record" ? "Gravação falhou" : "Repetição falhou", body: String(e) });
+      pushToast({ kind: "error", title: action === "record" ? t("overlay.recordFailed") : t("overlay.replayFailed"), body: localizeError(e) });
     }
   } finally {
     replayBusy.value = false;
@@ -328,15 +333,15 @@ async function replay(action: "save" | "toggle" | "record", sess: ActiveGameSess
 
 function endGame(sess: ActiveGameSession | null): void {
   askConfirm({
-    title: `Encerrar ${sess?.gameTitle ?? "o jogo"}?`,
-    body: "O jogo será fechado. Salve antes, se ele não salva sozinho.",
-    confirmLabel: "Encerrar",
+    title: t("overlay.endGameTitle", { game: sess?.gameTitle ?? t("overlay.theGame") }),
+    body: t("overlay.endGameBody"),
+    confirmLabel: t("standby.endSessionBtn"),
     onConfirm: async () => {
       try {
         await close();
         await api.endGame();
       } catch (e) {
-        pushToast({ kind: "error", title: "Não foi possível encerrar o jogo", body: String(e) });
+        pushToast({ kind: "error", title: t("overlay.endGameFailed"), body: localizeError(e) });
       }
     },
   });
@@ -347,24 +352,24 @@ function TabInicio({ sess, elapsed }: { sess: ActiveGameSession | null; elapsed:
   return (
     <>
       <div class="guide-hero">
-        <span class="t-label">{pauseStatus.value === "paused" ? "Jogo pausado" : "Jogando agora"}</span>
+        <span class="t-label">{pauseStatus.value === "paused" ? t("overlay.gamePaused") : t("standby.stageRunning")}</span>
         {pauseStatus.value === "failed" && (
-          <span class="t-caption" role="status">Não foi possível pausar. O jogo ainda pode receber comandos.</span>
+          <span class="t-caption" role="status">{t("overlay.pauseFailed")}</span>
         )}
-        <h2 class="t-title">{sess?.gameTitle ?? "Nenhum jogo aberto"}</h2>
+        <h2 class="t-title">{sess?.gameTitle ?? t("overlay.noGameOpen")}</h2>
         {sess && (
           <span class="t-caption t-num">
-            Há {clock(elapsed)} · {sess.achievementsNow - sess.achievementsAtStart} conquistas nesta sessão
+            {t("overlay.sessionElapsedStats", { clock: clock(elapsed), count: sess.achievementsNow - sess.achievementsAtStart })}
           </span>
         )}
       </div>
-      <GuideRow id="ov:back" icon={Gamepad2} label="Voltar ao jogo" autoFocus onConfirm={close} />
-      <GuideRow id="ov:shot" icon={Camera} label="Capturar tela" disabled={!sess} onConfirm={() => shoot(sess)} />
+      <GuideRow id="ov:back" icon={Gamepad2} label={t("overlay.returnToGame")} autoFocus onConfirm={close} />
+      <GuideRow id="ov:shot" icon={Camera} label={t("overlay.takeScreenshot")} disabled={!sess} onConfirm={() => shoot(sess)} />
       <GuideRow
         id="ov:replay"
         icon={Clapperboard}
-        label="Salvar últimos minutos"
-        value={nvidia.value?.instantReplayOn === false ? "repetição desligada" : replayProviderBadge(nvidia.value)}
+        label={t("overlay.saveLastMinutes")}
+        value={nvidia.value?.instantReplayOn === false ? t("overlay.replayOffLower") : replayProviderBadge(nvidia.value)}
         disabled={!sess || replayBusy.value || nvidia.value?.instantReplayOn === false || (nvidia.value !== null && !nvidia.value.running && !nvidia.value.mcp)}
         onConfirm={() => void replay("save", sess)}
       />
@@ -372,12 +377,12 @@ function TabInicio({ sess, elapsed }: { sess: ActiveGameSession | null; elapsed:
         <GuideRow
           id="ov:play"
           icon={media.playing ? Pause : Play}
-          label={media.title ?? "Música"}
-          value={media.playing ? "Pausar" : "Tocar"}
+          label={media.title ?? t("nav.music")}
+          value={media.playing ? t("viewer.pause") : t("viewer.play")}
           onConfirm={async () => (smtc.value = await api.smtcCommand("play_pause"))}
         />
       )}
-      <GuideRow id="ov:end" icon={Power} label="Encerrar jogo" danger disabled={!sess} onConfirm={() => endGame(sess)} />
+      <GuideRow id="ov:end" icon={Power} label={t("overlay.endGame")} danger disabled={!sess} onConfirm={() => endGame(sess)} />
     </>
   );
 }
@@ -385,7 +390,7 @@ function TabInicio({ sess, elapsed }: { sess: ActiveGameSession | null; elapsed:
 function joinRoom(r: GuildChannel, guildName: string): void {
   // The main window owns the voice audio: it joins, the HUD only asks.
   void api.emitEvent("hud-join-room", { id: r.id, name: r.name, guildId: r.guildId });
-  pushToast({ kind: "social", title: "Entrando na sala", body: `${r.name} · ${guildName}` });
+  pushToast({ kind: "social", title: t("overlay.joiningRoom"), body: `${r.name} · ${guildName}` });
 }
 
 function TabVoz() {
@@ -397,11 +402,11 @@ function TabVoz() {
   const voiceRooms = gid ? guildVoiceRooms.value[gid] ?? [] : [];
   return (
     <>
-      <div class="t-label guide-sub">Sala de voz</div>
+      <div class="t-label guide-sub">{t("social.voiceRoomAria")}</div>
       {vc.connected ? (
         <>
           <div class="guide-room">
-            <div class="t-title">{vc.channelName ?? "Sala de voz"}</div>
+            <div class="t-title">{vc.channelName ?? t("social.voiceRoomAria")}</div>
             <ul class="guide-people">
               {vc.participants.map((p) => (
                 <li key={p.id} data-speaking={p.speaking ? "" : undefined}>
@@ -410,18 +415,18 @@ function TabVoz() {
               ))}
             </ul>
           </div>
-          <GuideRow id="ov:vmute" icon={vc.muted ? MicOff : Mic} label={vc.muted ? "Ligar microfone" : "Mutar microfone"} autoFocus={!guild} onConfirm={async () => (call.value = await api.toggleVoiceMute())} />
-          <GuideRow id="ov:vdeaf" icon={vc.deafened ? HeadphoneOff : Headphones} label={vc.deafened ? "Voltar a ouvir" : "Ensurdecer"} onConfirm={async () => (call.value = await api.toggleVoiceDeafen())} />
-          <GuideRow id="ov:vleave" icon={PhoneOff} label="Sair da sala" danger onConfirm={async () => (call.value = await api.leaveVoiceChannel())} />
+          <GuideRow id="ov:vmute" icon={vc.muted ? MicOff : Mic} label={vc.muted ? t("overlay.unmuteMic") : t("overlay.muteMic")} autoFocus={!guild} onConfirm={async () => (call.value = await api.toggleVoiceMute())} />
+          <GuideRow id="ov:vdeaf" icon={vc.deafened ? HeadphoneOff : Headphones} label={vc.deafened ? t("overlay.undeafen") : t("social.deafen")} onConfirm={async () => (call.value = await api.toggleVoiceDeafen())} />
+          <GuideRow id="ov:vleave" icon={PhoneOff} label={t("social.leaveRoom")} danger onConfirm={async () => (call.value = await api.leaveVoiceChannel())} />
         </>
       ) : (
-        <p class="t-caption guide-note">Você não está numa sala. Escolha um servidor e depois a sala.</p>
+        <p class="t-caption guide-note">{t("overlay.notInRoom")}</p>
       )}
 
       {!guild ? (
         <>
-          <div class="t-label guide-sub">{vc.connected ? "Trocar de sala · servidores" : "Servidores"}</div>
-          {guildsHud.value.length === 0 && <p class="t-caption guide-note">Carregando servidores…</p>}
+          <div class="t-label guide-sub">{vc.connected ? t("overlay.switchRoomServers") : t("social.servers")}</div>
+          {guildsHud.value.length === 0 && <p class="t-caption guide-note">{t("overlay.loadingServers")}</p>}
           {guildsHud.value.map((g, i) => {
             const n = guildPeople(guildVoiceRooms.value[g.id], live);
             return (
@@ -430,9 +435,9 @@ function TabVoz() {
                 id={`ov:guild:${g.id}`}
                 avatar={{ src: g.iconUrl }}
                 label={g.name}
-                value={n ? `${n} em voz` : undefined}
+                value={n ? t("overlay.inVoiceCount", { count: n }) : undefined}
                 autoFocus={!vc.connected && i === 0}
-                hint="Abrir"
+                hint={t("common.open")}
                 onConfirm={() => {
                   vozGuild.value = g.id;
                   soundEngine.playCategory();
@@ -443,9 +448,9 @@ function TabVoz() {
         </>
       ) : (
         <>
-          <GuideRow id="ov:guild-back" avatar={{ src: guild.iconUrl }} label={guild.name} value="Servidores" hint="Voltar" onConfirm={() => (vozGuild.value = null)} />
-          <div class="t-label guide-sub">Salas de voz</div>
-          {voiceRooms.length === 0 && <p class="t-caption guide-note">Este servidor não tem salas de voz.</p>}
+          <GuideRow id="ov:guild-back" avatar={{ src: guild.iconUrl }} label={guild.name} value={t("social.servers")} hint={t("common.back")} onConfirm={() => (vozGuild.value = null)} />
+          <div class="t-label guide-sub">{t("overlay.voiceRooms")}</div>
+          {voiceRooms.length === 0 && <p class="t-caption guide-note">{t("overlay.noVoiceRooms")}</p>}
           {voiceRooms.map((r, i) => {
             const people = roomPeople(r, live);
             const here = vc.connected && vc.roomName === r.id;
@@ -455,10 +460,10 @@ function TabVoz() {
                   id={`ov:room:${r.id}`}
                   icon={Users}
                   label={r.name}
-                  value={here ? "Você está aqui" : people.length ? `${people.length} na sala` : "vazia"}
+                  value={here ? t("overlay.youAreHere") : people.length ? t("overlay.inRoomCount", { count: people.length }) : t("overlay.emptyRoom")}
                   autoFocus={i === 0}
                   disabled={here}
-                  hint="Entrar"
+                  hint={t("common.enter")}
                   onConfirm={() => joinRoom(r, guild.name)}
                 />
                 {people.length > 0 && (
@@ -476,13 +481,13 @@ function TabVoz() {
         </>
       )}
 
-      {online.length > 0 && <div class="t-label guide-sub">Amigos online · {online.length}</div>}
+      {online.length > 0 && <div class="t-label guide-sub">{t("social.friendsOnlineCount", { count: online.length })}</div>}
       <ul class="guide-friends">
         {online.slice(0, 6).map((f) => (
           <li key={f.id}>
             <span class="guide-dot" data-presence={f.presence} />
             <span>{f.displayName}</span>
-            <span class="t-caption">{f.playingGameTitle ? `Jogando ${f.playingGameTitle}` : f.activityText ?? ""}</span>
+            <span class="t-caption">{f.playingGameTitle ? t("social.playing", { game: f.playingGameTitle }) : f.activityText ?? ""}</span>
           </li>
         ))}
       </ul>
@@ -511,7 +516,7 @@ async function sendDm(f: FriendEntry, text: string): Promise<void> {
     if (dmOpen.value?.id === f.id) dmThread.value = [...dmThread.value.filter((x) => x.id !== m.id), m].slice(-8);
     recentMessages.value = recentMessages.value.filter((x) => x.channelId !== f.channelId);
   } catch (e) {
-    pushToast({ kind: "error", title: "Mensagem não enviada", body: String(e) });
+    pushToast({ kind: "error", title: t("overlay.messageNotSent"), body: localizeError(e) });
   }
 }
 
@@ -521,30 +526,30 @@ function TabMensagens() {
   if (f) {
     return (
       <>
-        <GuideRow id="ov:dm-back" icon={ChevronLeft} label={f.displayName} value="Conversas" hint="Voltar" onConfirm={() => (dmOpen.value = null)} />
+        <GuideRow id="ov:dm-back" icon={ChevronLeft} label={f.displayName} value={t("overlay.conversations")} hint={t("common.back")} onConfirm={() => (dmOpen.value = null)} />
         <div class="guide-thread">
-          {dmThread.value.length === 0 && <p class="t-caption guide-note">Nenhuma mensagem ainda.</p>}
+          {dmThread.value.length === 0 && <p class="t-caption guide-note">{t("overlay.noMessagesYet")}</p>}
           {dmThread.value.map((m) => (
             <div key={m.id} class="guide-bubble" data-mine={m.authorId === me ? "" : undefined}>
-              <span class="t-caption">{m.authorId === me ? "Você" : m.authorName}</span>
-              <span>{cleanText(m.content) || (m.sketchDataUrl ? "Enviou um desenho" : m.netplayGameTitle ? `Convite: ${m.netplayGameTitle}` : "")}</span>
+              <span class="t-caption">{m.authorId === me ? t("social.you") : m.authorName}</span>
+              <span>{cleanText(m.content) || (m.sketchDataUrl ? t("overlay.sentSketch") : m.netplayGameTitle ? t("overlay.invitePrefix", { game: m.netplayGameTitle }) : "")}</span>
             </div>
           ))}
         </div>
         <GuideRow
           id="ov:dm-write"
           icon={PenLine}
-          label="Escrever mensagem"
+          label={t("overlay.writeMessage")}
           autoFocus
-          hint="Escrever"
+          hint={t("social.write")}
           onConfirm={async () => {
-            const text = await askText({ title: `Mensagem para ${f.displayName}`, submitLabel: "Enviar", maxLength: 2000 });
+            const text = await askText({ title: t("social.messageTo", { title: f.displayName }), submitLabel: t("common.send"), maxLength: 2000 });
             if (text) await sendDm(f, text);
           }}
         />
         <div class="guide-quick">
-          {QUICK_REPLIES.map((q, i) => (
-            <Button key={q} id={`ov:dmq:${i}`} group="ov-dm-quick" label={q} onConfirm={() => void sendDm(f, q)} />
+          {quickReplies().map((q, i) => (
+            <Button key={i} id={`ov:dmq:${i}`} group="ov-dm-quick" label={q} onConfirm={() => void sendDm(f, q)} />
           ))}
         </div>
       </>
@@ -554,7 +559,7 @@ function TabMensagens() {
   const unreadBy = new Map(recentMessages.value.map((m) => [m.channelId, m]));
   return (
     <>
-      {convs.length === 0 && <p class="t-caption guide-note">Nenhuma conversa. Faça amigos no Friendo Voice para conversar daqui.</p>}
+      {convs.length === 0 && <p class="t-caption guide-note">{t("overlay.noConversations")}</p>}
       {convs.slice(0, 10).map((c, i) => {
         const last = unreadBy.get(c.channelId!);
         return (
@@ -563,9 +568,9 @@ function TabMensagens() {
             id={`ov:dm:${c.id}`}
             icon={MessageCircle}
             label={c.displayName}
-            value={last ? cleanText(last.content).slice(0, 28) || "Nova mensagem" : c.playingGameTitle ? `Jogando ${c.playingGameTitle}` : c.presence === "offline" ? "offline" : "online"}
+            value={last ? cleanText(last.content).slice(0, 28) || t("overlay.newMessage") : c.playingGameTitle ? t("social.playing", { game: c.playingGameTitle }) : c.presence === "offline" ? t("overlay.offlineLower") : t("overlay.onlineLower")}
             autoFocus={i === 0}
-            hint="Abrir"
+            hint={t("common.open")}
             onConfirm={() => void openDm(c)}
           />
         );
@@ -584,20 +589,20 @@ function TabCapturar({ sess }: { sess: ActiveGameSession | null }) {
   const badge = replayProviderBadge(nv);
   return (
     <>
-      <GuideRow id="ov:cap-shot" icon={Camera} label="Capturar tela" autoFocus disabled={!sess} onConfirm={() => shoot(sess)} />
+      <GuideRow id="ov:cap-shot" icon={Camera} label={t("overlay.takeScreenshot")} autoFocus disabled={!sess} onConfirm={() => shoot(sess)} />
       <GuideRow
         id="ov:cap-save"
         icon={Clapperboard}
-        label="Salvar últimos minutos"
-        value={on === false ? "repetição desligada" : badge}
+        label={t("overlay.saveLastMinutes")}
+        value={on === false ? t("overlay.replayOffLower") : badge}
         disabled={replayBusy.value || on === false || !available}
         onConfirm={() => void replay("save", sess)}
       />
       <GuideRow
         id="ov:cap-record"
         icon={rec === true ? CircleStop : Video}
-        label={rec === true ? "Parar gravação" : rec === false ? "Gravar vídeo" : "Iniciar / parar gravação"}
-        value={rec === true ? "Gravando" : nv?.recordShortcut ?? badge}
+        label={rec === true ? t("overlay.stopRecording") : rec === false ? t("overlay.recordVideo") : t("overlay.toggleRecording")}
+        value={rec === true ? t("overlay.recording") : nv?.recordShortcut ?? badge}
         disabled={replayBusy.value || !canRecord}
         danger={rec === true}
         onConfirm={() => void replay("record", sess)}
@@ -606,8 +611,8 @@ function TabCapturar({ sess }: { sess: ActiveGameSession | null }) {
         <GuideRow
           id="ov:cap-toggle"
           icon={CircleDot}
-          label={on === true ? "Desligar repetição instantânea" : on === false ? "Ligar repetição instantânea" : "Ligar ou desligar a repetição"}
-          value={on === true ? "Ligada" : on === false ? "Desligada" : undefined}
+          label={on === true ? t("overlay.turnOffReplay") : on === false ? t("overlay.turnOnReplay") : t("overlay.toggleReplay")}
+          value={on === true ? t("common.on") : on === false ? t("common.off") : undefined}
           disabled={replayBusy.value || !available}
           onConfirm={() => void replay("toggle", sess)}
         />
@@ -630,21 +635,21 @@ export function streamPhase(st: api.GameStreamState): api.GameStreamPhase {
 export function streamStatusLabel(st: api.GameStreamState): string {
   switch (streamPhase(st)) {
     case "connecting":
-      return "Conectando…";
+      return t("overlay.stream.connecting");
     case "live":
-      return st.firstFrameSent ? "Ao vivo" : "Conectando · aguardando 1º quadro";
+      return st.firstFrameSent ? t("standby.live") : t("overlay.stream.liveWaiting");
     case "reconnecting":
-      return "Reconectando…";
+      return t("overlay.stream.reconnecting");
     case "error":
-      return "Erro na transmissão";
+      return t("overlay.stream.error");
     case "idle":
     default:
-      return "Aguardando";
+      return t("overlay.stream.idle");
   }
 }
 
 function formatStreamBitrate(kbps: number, configured: boolean): string {
-  const suffix = configured ? " config." : "";
+  const suffix = configured ? t("overlay.stream.configSuffix") : "";
   if (kbps >= 1000) {
     const mbps = Number((kbps / 1000).toFixed(1));
     return `${mbps} Mbps${suffix}`;
@@ -663,7 +668,7 @@ export function streamTelemetrySummary(st: api.GameStreamState): string {
   if (st.fps != null && st.fps > 0) {
     parts.push(`${st.fps} FPS`);
   } else if (st.configuredFps != null && st.configuredFps > 0) {
-    parts.push(`${st.configuredFps} FPS config.`);
+    parts.push(`${st.configuredFps} FPS${t("overlay.stream.configSuffix")}`);
   }
   if (st.bitrateKbps != null && st.bitrateKbps > 0) {
     parts.push(formatStreamBitrate(st.bitrateKbps, false));
@@ -675,9 +680,9 @@ export function streamTelemetrySummary(st: api.GameStreamState): string {
   }
   const phase = streamPhase(st);
   if (st.firstFrameSent) {
-    parts.push("1º quadro enviado");
+    parts.push(t("overlay.stream.firstFrameSent"));
   } else if (phase === "live" || phase === "connecting" || phase === "reconnecting") {
-    parts.push("aguardando 1º quadro");
+    parts.push(t("overlay.stream.waitingFirstFrame"));
   }
   return parts.join(" · ");
 }
@@ -687,15 +692,15 @@ async function startStream(channelId: string, channelName: string): Promise<void
   try {
     stream.value = await api.startGameStream({ channelId, channelName, audio, wholeScreen: streamWhole.value });
     if (stream.value.error) {
-      pushToast({ kind: "error", title: "Transmissão não começou", body: stream.value.error });
+      pushToast({ kind: "error", title: t("standby.streamNotStarted"), body: localizeBackendText(stream.value.error) });
       return;
     }
     soundEngine.playConfirm();
     if (audio && !stream.value.audio) {
-      pushToast({ kind: "info", title: "Transmitindo sem som", body: "O som precisa do app do Friendo Voice instalado neste PC." });
+      pushToast({ kind: "info", title: t("overlay.stream.noAudioTitle"), body: t("overlay.stream.noAudioBody") });
     }
   } catch (e) {
-    const msg = String(e);
+    const msg = localizeError(e);
     stream.value = {
       live: false,
       status: "error",
@@ -706,7 +711,7 @@ async function startStream(channelId: string, channelName: string): Promise<void
       wholeScreen: streamWhole.value,
       error: msg,
     };
-    pushToast({ kind: "error", title: "Transmissão não começou", body: msg });
+    pushToast({ kind: "error", title: t("standby.streamNotStarted"), body: msg });
   }
 }
 
@@ -718,12 +723,14 @@ function TabTransmitir() {
   const statusLabel = streamStatusLabel(st);
   const telemetry = streamTelemetrySummary(st);
   const sourceDetail = [
-    st.source || (st.wholeScreen ? "Tela inteira" : null),
-    st.audio ? (st.wholeScreen ? "com som do PC (sem vozes)" : "com som do jogo") : "sem som",
+    st.source || (st.wholeScreen ? t("overlay.stream.wholeScreen") : null),
+    st.audio ? (st.wholeScreen ? t("overlay.stream.pcAudioNoVoice") : t("overlay.stream.gameAudio")) : t("overlay.stream.noAudio"),
   ].filter(Boolean).join(" · ");
   const reconnectLabel = (st.reconnectCount ?? 0) > 0
-    ? (st.reconnectCount === 1 ? "1 reconexão" : `${st.reconnectCount} reconexões`)
+    ? t("overlay.stream.reconnects", { count: st.reconnectCount! })
     : null;
+  const connNote = st.connectionNote ? localizeBackendText(st.connectionNote) : null;
+  const lastWarn = st.lastWarning ? localizeBackendText(st.lastWarning) : null;
 
   if (active) {
     const isConfirmedLive = phase === "live" && Boolean(st.firstFrameSent);
@@ -734,21 +741,21 @@ function TabTransmitir() {
           <span class={badgeClass} role={phase === "reconnecting" ? "alert" : "status"} data-stream-phase={phase}>
             {statusLabel}
           </span>
-          <h2 class="t-title">{st.channelName ?? "Sala de voz"}</h2>
+          <h2 class="t-title">{st.channelName ?? t("social.voiceRoomAria")}</h2>
           <span class="t-caption">{sourceDetail}</span>
           {telemetry && <span class="t-caption t-num">{telemetry}</span>}
         </div>
-        {st.connectionNote && (
+        {connNote && (
           <p class="t-caption guide-note" role={phase === "reconnecting" ? "alert" : "status"}>
-            {st.connectionNote}
+            {connNote}
           </p>
         )}
-        {st.lastWarning && st.lastWarning !== st.connectionNote && (
+        {lastWarn && lastWarn !== connNote && (
           <p class="t-caption guide-note" role="status">
-            {[st.lastWarning, reconnectLabel].filter(Boolean).join(" · ")}
+            {[lastWarn, reconnectLabel].filter(Boolean).join(" · ")}
           </p>
         )}
-        <GuideRow id="ov:st-stop" icon={CircleStop} label="Parar transmissão" autoFocus danger onConfirm={async () => (stream.value = await api.stopGameStream())} />
+        <GuideRow id="ov:st-stop" icon={CircleStop} label={t("standby.stopStream")} autoFocus danger onConfirm={async () => (stream.value = await api.stopGameStream())} />
       </>
     );
   }
@@ -758,13 +765,13 @@ function TabTransmitir() {
       <>
         <div class="guide-hero" role="alert">
           <span class="t-label guide-live" data-stream-phase="error">{statusLabel}</span>
-          <h2 class="t-title">{st.channelName ?? vc.channelName ?? "Transmissão interrompida"}</h2>
-          <span class="t-caption">{st.error ?? "Não foi possível manter a transmissão."}</span>
+          <h2 class="t-title">{st.channelName ?? vc.channelName ?? t("overlay.stream.interrupted")}</h2>
+          <span class="t-caption">{st.error ? localizeBackendText(st.error) : t("overlay.stream.couldNotKeep")}</span>
           {telemetry && <span class="t-caption t-num">{telemetry}</span>}
         </div>
-        {st.lastWarning && (
+        {lastWarn && (
           <p class="t-caption guide-note" role="status">
-            {[st.lastWarning, reconnectLabel].filter(Boolean).join(" · ")}
+            {[lastWarn, reconnectLabel].filter(Boolean).join(" · ")}
           </p>
         )}
         {vc.connected && vc.roomName ? (
@@ -772,30 +779,30 @@ function TabTransmitir() {
             <GuideRow
               id="ov:st-retry"
               icon={RefreshCw}
-              label="Tentar novamente"
-              value={vc.channelName ?? "Sala atual"}
+              label={t("overlay.stream.tryAgain")}
+              value={vc.channelName ?? t("overlay.stream.currentRoom")}
               autoFocus
-              onConfirm={() => void startStream(vc.roomName!, vc.channelName ?? "Sala")}
+              onConfirm={() => void startStream(vc.roomName!, vc.channelName ?? t("standby.roomFallbackCap"))}
             />
             <GuideRow
               id="ov:st-what"
               icon={streamWhole.value ? Monitor : AppWindow}
-              label="O que transmitir"
-              value={streamWhole.value ? "Tela inteira" : "Só o jogo"}
-              hint="Trocar"
+              label={t("overlay.stream.whatToStream")}
+              value={streamWhole.value ? t("overlay.stream.wholeScreen") : t("overlay.stream.onlyGame")}
+              hint={t("common.swap")}
               onConfirm={() => (streamWhole.value = !streamWhole.value)}
             />
             <GuideRow
               id="ov:st-audio"
               icon={streamAudio.value ? Volume2 : VolumeX}
-              label="Som"
-              value={streamAudio.value ? (streamWhole.value ? "Som do PC, sem as vozes" : "Som do jogo") : "Sem som"}
-              hint="Trocar"
+              label={t("settings.section.som")}
+              value={streamAudio.value ? (streamWhole.value ? t("overlay.stream.pcAudioOption") : t("overlay.stream.gameAudioOption")) : t("social.noAudio")}
+              hint={t("common.swap")}
               onConfirm={() => (streamAudio.value = !streamAudio.value)}
             />
           </>
         ) : (
-          <GuideRow id="ov:st-rooms" icon={Headphones} label="Escolher servidor e sala" autoFocus onConfirm={() => (hudTab.value = "voz")} />
+          <GuideRow id="ov:st-rooms" icon={Headphones} label={t("overlay.stream.chooseServerRoom")} autoFocus onConfirm={() => (hudTab.value = "voz")} />
         )}
       </>
     );
@@ -807,24 +814,24 @@ function TabTransmitir() {
         <GuideRow
           id="ov:st-go"
           icon={Radio}
-          label={`Transmitir em ${vc.channelName ?? "sala atual"}`}
+          label={t("standby.streamIn", { channel: vc.channelName ?? t("overlay.stream.currentRoomLower") })}
           autoFocus
-          onConfirm={() => void startStream(vc.roomName!, vc.channelName ?? "Sala")}
+          onConfirm={() => void startStream(vc.roomName!, vc.channelName ?? t("standby.roomFallbackCap"))}
         />
         <GuideRow
           id="ov:st-what"
           icon={streamWhole.value ? Monitor : AppWindow}
-          label="O que transmitir"
-          value={streamWhole.value ? "Tela inteira" : "Só o jogo"}
-          hint="Trocar"
+          label={t("overlay.stream.whatToStream")}
+          value={streamWhole.value ? t("overlay.stream.wholeScreen") : t("overlay.stream.onlyGame")}
+          hint={t("common.swap")}
           onConfirm={() => (streamWhole.value = !streamWhole.value)}
         />
         <GuideRow
           id="ov:st-audio"
           icon={streamAudio.value ? Volume2 : VolumeX}
-          label="Som"
-          value={streamAudio.value ? (streamWhole.value ? "Som do PC, sem as vozes" : "Som do jogo") : "Sem som"}
-          hint="Trocar"
+          label={t("settings.section.som")}
+          value={streamAudio.value ? (streamWhole.value ? t("overlay.stream.pcAudioOption") : t("overlay.stream.gameAudioOption")) : t("social.noAudio")}
+          hint={t("common.swap")}
           onConfirm={() => (streamAudio.value = !streamAudio.value)}
         />
       </>
@@ -835,31 +842,31 @@ function TabTransmitir() {
     <>
       <div class="guide-hero">
         <span class="t-label guide-wait">{statusLabel}</span>
-        <h2 class="t-title">Entre numa sala de voz</h2>
-        <span class="t-caption">A transmissão fica pronta assim que você entrar numa sala do Friendo Voice.</span>
+        <h2 class="t-title">{t("overlay.stream.joinVoiceTitle")}</h2>
+        <span class="t-caption">{t("overlay.stream.joinVoiceDesc")}</span>
       </div>
-      <GuideRow id="ov:st-rooms" icon={Headphones} label="Escolher servidor e sala" autoFocus onConfirm={() => (hudTab.value = "voz")} />
+      <GuideRow id="ov:st-rooms" icon={Headphones} label={t("overlay.stream.chooseServerRoom")} autoFocus onConfirm={() => (hudTab.value = "voz")} />
     </>
   );
 }
 
 function TabConquistas({ sess }: { sess: ActiveGameSession | null }) {
   const game = sess ? achievements.value.find((a) => a.gameId === sess.gameId) : undefined;
-  if (!game || game.total === 0) return <p class="t-caption guide-note">Este jogo não tem conquistas registradas.</p>;
+  if (!game || game.total === 0) return <p class="t-caption guide-note">{t("overlay.noGameAchievements")}</p>;
   const unlocked = game.achievements.filter((a) => a.unlocked).sort((a, b) => (b.unlockedAt ?? 0) - (a.unlockedAt ?? 0));
   const locked = game.achievements.filter((a) => !a.unlocked);
   return (
     <>
       <div class="guide-hero">
         <div class="t-title t-num">
-          {game.unlocked} de {game.total}
+          {t("common.xOfY", { current: game.unlocked, total: game.total })}
         </div>
         <span class="progress">
           <span style={{ width: `${Math.round((game.unlocked / game.total) * 100)}%` }} />
         </span>
       </div>
       {[...unlocked.slice(0, 3), ...locked.slice(0, 4)].map((a, i) => (
-        <GuideRow key={a.id} id={`ov:ach:${a.id}`} icon={a.unlocked ? Trophy : Lock} label={a.title} value={a.unlocked ? "Desbloqueada" : a.description ?? ""} autoFocus={i === 0} hint="Ver" onConfirm={() => {}} />
+        <GuideRow key={a.id} id={`ov:ach:${a.id}`} icon={a.unlocked ? Trophy : Lock} label={a.title} value={a.unlocked ? t("overlay.unlocked") : a.description ?? ""} autoFocus={i === 0} hint={t("overlay.viewHint")} onConfirm={() => {}} />
       ))}
     </>
   );
@@ -871,7 +878,7 @@ async function setGameVol(level: number): Promise<void> {
     const v = await api.setGameVolume({ level });
     if (mine === gameVolSeq) gameVolume.value = v;
   } catch (e) {
-    pushToast({ kind: "error", title: "Volume do jogo indisponível", body: String(e) });
+    pushToast({ kind: "error", title: t("overlay.gameVolumeUnavailable"), body: localizeError(e) });
   }
 }
 
@@ -881,39 +888,40 @@ function TabSom({ setVol }: { setVol: (level: number) => void }) {
   const media = smtc.value;
   return (
     <>
-      <div class="t-label guide-sub">Só o jogo</div>
+      <div class="t-label guide-sub">{t("overlay.gameOnly")}</div>
       {gv ? (
         <>
-          <SliderRow id="ov:gvol" group="menu" label="Volume do jogo" value={Math.round(gv.level * 100)} min={0} max={100} step={5} autoFocus format={(v) => `${v}%`} onChange={(v) => void setGameVol(v / 100)} />
-          <ToggleRow id="ov:gmute" group="menu" label="Jogo sem som" value={gv.muted} onChange={async (m) => (gameVolume.value = await api.setGameVolume({ muted: m }))} />
+          <SliderRow id="ov:gvol" group="menu" label={t("overlay.gameVolume")} value={Math.round(gv.level * 100)} min={0} max={100} step={5} autoFocus format={(v) => `${v}%`} onChange={(v) => void setGameVol(v / 100)} />
+          <ToggleRow id="ov:gmute" group="menu" label={t("overlay.muteGame")} value={gv.muted} onChange={async (m) => (gameVolume.value = await api.setGameVolume({ muted: m }))} />
         </>
       ) : (
-        <p class="t-caption guide-note">O jogo ainda não abriu som no Windows.</p>
+        <p class="t-caption guide-note">{t("overlay.gameNoAudioYet")}</p>
       )}
-      <div class="t-label guide-sub">Tudo no PC</div>
+      <div class="t-label guide-sub">{t("overlay.wholePc")}</div>
       {vol ? (
         <>
-          <SliderRow id="ov:vol" group="menu" label="Volume do PC" value={Math.round(vol.level * 100)} min={0} max={100} step={5} autoFocus={!gv} format={(v) => `${v}%`} onChange={(v) => void setVol(v / 100)} />
-          <ToggleRow id="ov:mute" group="menu" label="PC sem som" value={vol.muted} onChange={async (m) => (volume.value = await api.setSystemMute(m))} />
+          <SliderRow id="ov:vol" group="menu" label={t("overlay.pcVolume")} value={Math.round(vol.level * 100)} min={0} max={100} step={5} autoFocus={!gv} format={(v) => `${v}%`} onChange={(v) => void setVol(v / 100)} />
+          <ToggleRow id="ov:mute" group="menu" label={t("overlay.mutePc")} value={vol.muted} onChange={async (m) => (volume.value = await api.setSystemMute(m))} />
         </>
       ) : (
-        <p class="t-caption guide-note">Volume do Windows indisponível.</p>
+        <p class="t-caption guide-note">{t("overlay.windowsVolumeUnavailable")}</p>
       )}
       {media.available ? (
         <>
-          <div class="t-label guide-sub">Música · {[media.artist, media.sourceApp].filter(Boolean).join(" · ")}</div>
-          <GuideRow id="ov:mprev" icon={SkipBack} label="Anterior" onConfirm={async () => (smtc.value = await api.smtcCommand("prev"))} />
-          <GuideRow id="ov:mplay" icon={media.playing ? Pause : Play} label={media.title ?? "Sem título"} value={media.playing ? "Pausar" : "Tocar"} onConfirm={async () => (smtc.value = await api.smtcCommand("play_pause"))} />
-          <GuideRow id="ov:mnext" icon={SkipForward} label="Próxima" onConfirm={async () => (smtc.value = await api.smtcCommand("next"))} />
+          <div class="t-label guide-sub">{t("nav.music")} · {[media.artist, media.sourceApp].filter(Boolean).join(" · ")}</div>
+          <GuideRow id="ov:mprev" icon={SkipBack} label={t("viewer.prev")} onConfirm={async () => (smtc.value = await api.smtcCommand("prev"))} />
+          <GuideRow id="ov:mplay" icon={media.playing ? Pause : Play} label={media.title ?? t("overlay.untitled")} value={media.playing ? t("viewer.pause") : t("viewer.play")} onConfirm={async () => (smtc.value = await api.smtcCommand("play_pause"))} />
+          <GuideRow id="ov:mnext" icon={SkipForward} label={t("viewer.next")} onConfirm={async () => (smtc.value = await api.smtcCommand("next"))} />
         </>
       ) : (
-        <p class="t-caption guide-note">Nenhuma música tocando no PC.</p>
+        <p class="t-caption guide-note">{t("overlay.noMusicPlaying")}</p>
       )}
     </>
   );
 }
 
 function OverlayMain(_: ScreenProps) {
+  void locale.value;
   const sess = session.value;
   const tab = hudTab.value;
   const elapsed = sess ? now.value - sess.startedAt : 0;
@@ -973,8 +981,8 @@ function OverlayMain(_: ScreenProps) {
     return false;
   });
   useHints([
-    { action: "lb", label: "Abas" },
-    { action: "back", label: "Voltar ao jogo" },
+    { action: "lb", label: t("overlay.tabsHint") },
+    { action: "back", label: t("overlay.returnToGame") },
   ]);
 
   const setVol = async (level: number) => {
@@ -984,19 +992,19 @@ function OverlayMain(_: ScreenProps) {
       const v = await api.setSystemVolume({ level });
       if (mine === volSeq) volume.value = v;
     } catch (e) {
-      pushToast({ kind: "error", title: "Volume indisponível", body: String(e) });
+      pushToast({ kind: "error", title: t("overlay.systemVolumeUnavailable"), body: localizeError(e) });
     }
   };
 
   return (
-    <aside class="guide panel-strong" aria-label="Guia do jogo">
+    <aside class="guide panel-strong" aria-label={t("overlay.ariaLabel")}>
       <header class="guide-top">
         <div class="guide-me">
           {prof.avatarUrl ? <img src={prof.avatarUrl} alt="" /> : <span class="guide-avatar">{(prof.displayName || "?").slice(0, 1)}</span>}
           <span class="t-body">{prof.displayName || "Friendo"}</span>
         </div>
         <PadBattery class="guide-battery" />
-        <span class="guide-clock t-num">{new Date(now.value).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
+        <span class="guide-clock t-num">{formatTime(now.value, { hour: "2-digit", minute: "2-digit" })}</span>
       </header>
       <nav class="guide-tabs" role="tablist">
         <Glyph action="lb" />

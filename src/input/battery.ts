@@ -1,5 +1,6 @@
 import { computed, signal } from "@preact/signals";
 import * as api from "../api/tauri";
+import { t, type TranslationKey } from "../i18n";
 
 // ============================================================================
 // Controller battery (XInput). Rust polls the pads and emits
@@ -20,23 +21,23 @@ export function weakestPad(list: api.ControllerBattery[]): api.ControllerBattery
 
 export const shownPad = computed(() => weakestPad(controllerBattery.value));
 
-const LEVEL_WORDS: Record<NonNullable<api.ControllerBattery["level"]>, string> = {
-  full: "bateria cheia",
-  medium: "bateria média",
-  low: "bateria fraca",
-  empty: "bateria acabando",
+const LEVEL_KEYS: Record<NonNullable<api.ControllerBattery["level"]>, TranslationKey> = {
+  full: "battery.level.full",
+  medium: "battery.level.medium",
+  low: "battery.level.low",
+  empty: "battery.level.empty",
 };
 
 /**
- * Spoken label, e.g. "Controle 1: bateria média". XInput only reports four
+ * Spoken label, e.g. "Controle 1: bateria média" / "Controller 1: medium battery". XInput only reports four
  * steps, so words are more honest than a fake percentage.
  */
 export function batteryLabel(pad: api.ControllerBattery): string {
-  const who = pad.name?.trim() || `Controle ${pad.slot + 1}`;
-  if (pad.source === "wired") return `${who}: no cabo ou receptor 2.4 GHz (sem leitura de bateria)`;
-  if (pad.source === "unknown" || !pad.level) return `${who}: bateria desconhecida`;
-  if (pad.exactPercent && pad.percent !== null) return `${who}: bateria ${pad.percent}%`;
-  return `${who}: ${LEVEL_WORDS[pad.level]}`;
+  const who = pad.name?.trim() || t("battery.controller", { slot: pad.slot + 1 });
+  if (pad.source === "wired") return t("battery.wired", { name: who });
+  if (pad.source === "unknown" || !pad.level) return t("battery.unknown", { name: who });
+  if (pad.exactPercent && pad.percent !== null) return t("battery.percent", { name: who, percent: pad.percent });
+  return t("battery.withLevel", { name: who, level: t(LEVEL_KEYS[pad.level]) });
 }
 
 /** Loads the last reading and follows changes. Returns the cleanup. */

@@ -4,6 +4,7 @@ import { ExternalLink, Film, Images, Music, Newspaper, Pause, Play, RefreshCw, S
 import type { MediaGalleryItem, MusicTrack, RssArticle } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { formatDate, localizeError, t } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
 import { closeScreen, pushScreen } from "../../nav/router";
@@ -90,7 +91,7 @@ function PreviewArt({ item }: { item: MediaGalleryItem }) {
     <span ref={target} class="media-card-art capture-art">
       {url && !failed ? <img src={url} loading="lazy" decoding="async" alt="" onError={() => setFailed(true)} /> :
         clip ? <Film /> : <Images />}
-      {clip && <span class="capture-time"><Play fill="currentColor" />{preview?.duration ? formatClock(preview.duration) : "Vídeo"}</span>}
+      {clip && <span class="capture-time"><Play fill="currentColor" />{preview?.duration ? formatClock(preview.duration) : t("media.video")}</span>}
       {preview?.hdr && <span class="capture-hdr">HDR</span>}
     </span>
   );
@@ -111,7 +112,7 @@ function MediaCard(p: {
   const { ref, props } = useFocusable<HTMLButtonElement>({ id: p.id, group: p.group, onConfirm: p.onConfirm });
   const I = p.icon ?? Images;
   return (
-    <button ref={ref} {...props} type="button" class={`media-card ${p.wide ? "wide" : ""}`} data-hint-confirm={p.hint ?? "Abrir"}>
+    <button ref={ref} {...props} type="button" class={`media-card ${p.wide ? "wide" : ""}`} data-hint-confirm={p.hint ?? t("common.open")}>
       {p.item ? <PreviewArt item={p.item} key={`${p.item.createdAt}:${p.item.sizeBytes}`} /> : <span class="media-card-art">{p.img ? <img src={p.img} alt="" loading="lazy" /> : <I strokeWidth={iconStroke()} />}</span>}
       <span class="media-card-title">{p.title}</span>
       {p.sub && <span class="media-card-sub">{p.sub}</span>}
@@ -132,27 +133,27 @@ function openItem(list: MediaGalleryItem[], index: number): void {
 }
 
 function NowPlayingCard(p: { autoFocus?: boolean }) {
-  const t = currentTrack.value;
+  const tr = currentTrack.value;
   const ext = smtc.value;
-  const title = t?.title ?? (ext.available ? ext.title : null);
-  const artist = t?.artist ?? (ext.available ? ext.artist : null);
-  const source = t ? "Friendo Launcher" : ext.sourceApp;
-  const playing = t ? musicPlaying.value : ext.playing;
-  const cover = t ? api.toAssetUrl(t.coverPath) : null;
+  const title = tr?.title ?? (ext.available ? ext.title : null);
+  const artist = tr?.artist ?? (ext.available ? ext.artist : null);
+  const source = tr ? "Friendo Launcher" : ext.sourceApp;
+  const playing = tr ? musicPlaying.value : ext.playing;
+  const cover = tr ? api.toAssetUrl(tr.coverPath) : null;
   return (
     <section class="now-playing glass">
       <span class="np-cover">{cover ? <img src={cover} alt="" /> : <Music strokeWidth={iconStroke()} />}</span>
       <div class="np-text">
-        <span class="t-label">{title ? `Tocando · ${source ?? ""}` : "Música"}</span>
-        <span class="t-title">{title ?? "Nada tocando"}</span>
+        <span class="t-label">{title ? t("media.nowPlaying", { source: source ?? "" }) : t("nav.music")}</span>
+        <span class="t-title">{title ?? t("media.nothingPlaying")}</span>
         {artist && <span class="t-caption">{artist}</span>}
       </div>
       <div class="hero-actions">
-        <Button id="np:prev" group="np" label="" icon={SkipBack} hint="Anterior" onConfirm={prev} />
+        <Button id="np:prev" group="np" label="" icon={SkipBack} hint={t("viewer.prev")} onConfirm={prev} />
         <Button
           id="np:play"
           group="np"
-          label={playing ? "Pausar" : "Tocar"}
+          label={playing ? t("viewer.pause") : t("viewer.play")}
           icon={playing ? Pause : Play}
           variant="primary"
           autoFocus={p.autoFocus}
@@ -161,8 +162,8 @@ function NowPlayingCard(p: { autoFocus?: boolean }) {
             else togglePlay();
           }}
         />
-        <Button id="np:next" group="np" label="" icon={SkipForward} hint="Próxima" onConfirm={next} />
-        <Button id="np:open" group="np" label="Biblioteca" icon={Music} onConfirm={() => pushScreen("music")} />
+        <Button id="np:next" group="np" label="" icon={SkipForward} hint={t("viewer.next")} onConfirm={next} />
+        <Button id="np:open" group="np" label={t("nav.library")} icon={Music} onConfirm={() => pushScreen("music")} />
       </div>
     </section>
   );
@@ -183,17 +184,17 @@ export function MediaSection() {
     <>
       <div class="section-pad">
         <div class="section-head" style={{ padding: "1rem 0 0.5rem" }}>
-          <h1 class="t-section">Mídia</h1>
+          <h1 class="t-section">{t("nav.media")}</h1>
         </div>
         <NowPlayingCard />
       </div>
       <section class="shelf">
         <header class="shelf-head">
-          <h2 class="shelf-title">Capturas e vídeos</h2>
+          <h2 class="shelf-title">{t("home.capturesAndVideos")}</h2>
           <span class="t-caption t-num">{gallery.value.length || ""}</span>
         </header>
         <div class="shelf-row">
-          {shots.length === 0 && <div class="shelf-empty">As capturas e os vídeos salvos aparecem aqui.</div>}
+          {shots.length === 0 && <div class="shelf-empty">{t("media.capturesEmpty")}</div>}
           {shots.map((g, i) => (
               <MediaCard
                 key={g.id}
@@ -202,27 +203,27 @@ export function MediaSection() {
                 item={g}
                 icon={Film}
                 title={g.title}
-                sub={new Date(g.createdAt).toLocaleDateString("pt-BR")}
-                hint={isPicture(g) ? "Ampliar" : "Abrir"}
+                sub={formatDate(g.createdAt)}
+                hint={isPicture(g) ? t("game.zoom") : t("common.open")}
                 onConfirm={() => openItem(gallery.value, i)}
               />
             ))}
           {/* Always there, so the shelf can be reached and opened with the controller. */}
-          <MediaCard id="mg:all" group="media-shots" icon={Images} title={shots.length ? "Ver tudo" : "Abrir galeria"} onConfirm={() => pushScreen("gallery")} />
+          <MediaCard id="mg:all" group="media-shots" icon={Images} title={shots.length ? t("media.viewAll") : t("media.openGallery")} onConfirm={() => pushScreen("gallery")} />
         </div>
       </section>
       <section class="shelf">
         <header class="shelf-head">
-          <h2 class="shelf-title">Notícias</h2>
+          <h2 class="shelf-title">{t("nav.news")}</h2>
         </header>
         <div class="shelf-row">
           {news.length === 0 && (
             <div class="shelf-empty">
               {newsState.value === "loading"
-                ? "Carregando notícias de IGN, Nintendo Life e outros sites…"
+                ? t("media.newsLoading")
                 : newsState.value === "error"
-                  ? "Não foi possível buscar as notícias agora."
-                  : "Nenhuma notícia nos feeds agora."}
+                  ? t("media.newsError")
+                  : t("media.newsEmpty")}
             </div>
           )}
           {news.map((a) => (
@@ -235,11 +236,11 @@ export function MediaSection() {
                 icon={Newspaper}
                 title={a.title}
                 sub={a.feedName}
-                hint="Ler"
+                hint={t("media.readHint")}
                 onConfirm={() => pushScreen("article", { article: a }, { overlay: true })}
               />
             ))}
-          <MediaCard id="mn:all" group="media-news" icon={Newspaper} title="Todas as notícias" onConfirm={() => pushScreen("news")} />
+          <MediaCard id="mn:all" group="media-news" icon={Newspaper} title={t("media.allNews")} onConfirm={() => pushScreen("news")} />
         </div>
       </section>
     </>
@@ -250,26 +251,26 @@ export function MediaSection() {
 // Music
 // ---------------------------------------------------------------------------
 function TrackRow(p: { track: MusicTrack; list: MusicTrack[]; autoFocus?: boolean }) {
-  const t = p.track;
-  const playingThis = currentTrack.value?.id === t.id;
+  const tr = p.track;
+  const playingThis = currentTrack.value?.id === tr.id;
   const { ref, props } = useFocusable<HTMLButtonElement>({
-    id: `trk:${t.id}`,
+    id: `trk:${tr.id}`,
     group: "tracks",
     autoFocus: p.autoFocus,
-    onConfirm: () => (playingThis ? togglePlay() : playTrack(t, p.list)),
+    onConfirm: () => (playingThis ? togglePlay() : playTrack(tr, p.list)),
   });
-  const cover = api.toAssetUrl(t.coverPath);
+  const cover = api.toAssetUrl(tr.coverPath);
   return (
-    <button ref={ref} {...props} type="button" class={`list-row ${playingThis ? "current" : ""}`} data-hint-confirm={playingThis ? (musicPlaying.value ? "Pausar" : "Tocar") : "Tocar"}>
+    <button ref={ref} {...props} type="button" class={`list-row ${playingThis ? "current" : ""}`} data-hint-confirm={playingThis ? (musicPlaying.value ? t("viewer.pause") : t("viewer.play")) : t("viewer.play")}>
       <span class="list-thumb">{cover ? <img src={cover} alt="" loading="lazy" /> : <Music />}</span>
       <span class="list-main">
-        <span class="list-title">{t.title}</span>
+        <span class="list-title">{tr.title}</span>
         <span class="list-sub">
-          {t.artist || "Artista desconhecido"}
-          {t.album ? ` · ${t.album}` : ""}
+          {tr.artist || t("media.unknownArtist")}
+          {tr.album ? ` · ${tr.album}` : ""}
         </span>
       </span>
-      <span class="list-end t-num">{formatClock(t.durationSec)}</span>
+      <span class="list-end t-num">{formatClock(tr.durationSec)}</span>
     </button>
   );
 }
@@ -278,7 +279,7 @@ export function MusicScreen(_: ScreenProps) {
   const [busy, setBusy] = useState(!musicTracks.value.length);
   useEffect(() => {
     void loadLibrary()
-      .catch((e) => pushToast({ kind: "error", title: "Não foi possível ler as músicas", body: String(e) }))
+      .catch((e) => pushToast({ kind: "error", title: t("media.musicReadError"), body: localizeError(e) }))
       .finally(() => setBusy(false));
     void refreshSmtc();
   }, []);
@@ -291,15 +292,15 @@ export function MusicScreen(_: ScreenProps) {
     return false;
   });
   useHints([
-    { action: "options", label: musicPlaying.value ? "Pausar" : "Tocar" },
-    { action: "lb", label: "Anterior" },
-    { action: "rb", label: "Próxima" },
+    { action: "options", label: musicPlaying.value ? t("viewer.pause") : t("viewer.play") },
+    { action: "lb", label: t("viewer.prev") },
+    { action: "rb", label: t("viewer.next") },
   ]);
 
   const list = musicTracks.value;
-  const t = currentTrack.value;
+  const tr = currentTrack.value;
   const pos = musicPositionSec.value;
-  const dur = durationSec.value || t?.durationSec || 0;
+  const dur = durationSec.value || tr?.durationSec || 0;
   const line = useMemo(() => {
     const l = lyrics.value;
     let cur = -1;
@@ -309,16 +310,16 @@ export function MusicScreen(_: ScreenProps) {
 
   return (
     <Page
-      kicker="Mídia"
-      title="Música"
-      aside={<Button id="mu:rescan" label="Procurar músicas" icon={RefreshCw} onConfirm={() => void loadLibrary(true)} />}
+      kicker={t("nav.media")}
+      title={t("nav.music")}
+      aside={<Button id="mu:rescan" label={t("media.scanMusic")} icon={RefreshCw} onConfirm={() => void loadLibrary(true)} />}
     >
       <div class="music">
         <aside class="music-now glass">
-          <span class="np-cover big">{t && api.toAssetUrl(t.coverPath) ? <img src={api.toAssetUrl(t.coverPath)} alt="" /> : <Music strokeWidth={iconStroke()} />}</span>
-          <span class="t-title">{t?.title ?? (smtc.value.available ? smtc.value.title : "Escolha uma música")}</span>
-          <span class="t-caption">{t?.artist ?? (smtc.value.available ? `${smtc.value.artist ?? ""} · ${smtc.value.sourceApp ?? ""}` : "")}</span>
-          {t && (
+          <span class="np-cover big">{tr && api.toAssetUrl(tr.coverPath) ? <img src={api.toAssetUrl(tr.coverPath)} alt="" /> : <Music strokeWidth={iconStroke()} />}</span>
+          <span class="t-title">{tr?.title ?? (smtc.value.available ? smtc.value.title : t("media.chooseTrack"))}</span>
+          <span class="t-caption">{tr?.artist ?? (smtc.value.available ? `${smtc.value.artist ?? ""} · ${smtc.value.sourceApp ?? ""}` : "")}</span>
+          {tr && (
             <>
               <div class="progress">
                 <span style={{ width: `${dur ? (pos / dur) * 100 : 0}%` }} />
@@ -331,14 +332,14 @@ export function MusicScreen(_: ScreenProps) {
           {line && <p class="lyric">{line}</p>}
         </aside>
         <div class="list">
-          {busy && <p class="t-body">Procurando músicas na pasta Músicas…</p>}
+          {busy && <p class="t-body">{t("media.scanningMusic")}</p>}
           {!busy && list.length === 0 && (
             <p class="t-body" style={{ color: "var(--text-dim)" }}>
-              Nenhuma música encontrada. Adicione pastas em Ajustes › Bibliotecas.
+              {t("media.noMusicFound")}
             </p>
           )}
           {list.map((track, i) => (
-            <TrackRow key={track.id} track={track} list={list} autoFocus={t ? track.id === t.id : i === 0} />
+            <TrackRow key={track.id} track={track} list={list} autoFocus={tr ? track.id === tr.id : i === 0} />
           ))}
         </div>
       </div>
@@ -358,16 +359,16 @@ export function GalleryScreen(_: ScreenProps) {
   const list = useMemo(() => filter === "all" ? items : items.filter(g => isPicture(g) === (filter === "photo")), [items,filter]);
   const photos = items.filter(isPicture).length;
   return (
-    <Page kicker="Mídia" title="Capturas e vídeos" aside={list.length > 0 ? <span class="t-label t-num">{list.length === 1 ? "1 item" : `${list.length} itens`}</span> : undefined}>
+    <Page kicker={t("nav.media")} title={t("home.capturesAndVideos")} aside={list.length > 0 ? <span class="t-label t-num">{t("common.itemsCount", { count: list.length })}</span> : undefined}>
       {items.length > 0 && <div class="gallery-tools">
-        {([["all","Tudo",items.length],["photo","Fotos",photos],["clip","Vídeos",items.length-photos]] as const).map(([id,label,count]) =>
+        {([["all", t("media.gallery.all"), items.length], ["photo", t("media.gallery.photos"), photos], ["clip", t("media.gallery.videos"), items.length - photos]] as const).map(([id,label,count]) =>
           <Chip key={id} id={`gl:${id}`} group="gallery-filters" label={label} count={count} pressed={filter === id} onConfirm={() => {setFilter(id); setLimit(48);}} />)}
-        <Button id="gl:update" group="gallery-filters" label="Atualizar" icon={RefreshCw} onConfirm={() => void loadGallery(true)} />
+        <Button id="gl:update" group="gallery-filters" label={t("common.refresh")} icon={RefreshCw} onConfirm={() => void loadGallery(true)} />
       </div>}
       {list.length === 0 && (
         <div class="empty-block">
-          <p class="t-body">{items.length ? "Nenhum item neste filtro." : "Durante o jogo, aperte Guide e escolha Capturar tela. Suas capturas e vídeos aparecem aqui."}</p>
-          <Button id="gl:refresh" group="gallery-empty" label="Procurar de novo" icon={RefreshCw} autoFocus onConfirm={() => void loadGallery(true)} />
+          <p class="t-body">{items.length ? t("media.gallery.emptyFilter") : t("media.gallery.emptyAll")}</p>
+          <Button id="gl:refresh" group="gallery-empty" label={t("media.gallery.scanAgain")} icon={RefreshCw} autoFocus onConfirm={() => void loadGallery(true)} />
         </div>
       )}
       <div class="media-grid">
@@ -379,13 +380,13 @@ export function GalleryScreen(_: ScreenProps) {
             item={g}
             icon={Film}
             title={g.title}
-            sub={`${g.folderLabel} · ${new Date(g.createdAt).toLocaleDateString("pt-BR")}`}
-            hint={isPicture(g) ? "Ampliar" : "Abrir"}
+            sub={`${g.folderLabel} · ${formatDate(g.createdAt)}`}
+            hint={isPicture(g) ? t("game.zoom") : t("common.open")}
             onConfirm={() => openItem(list, i)}
           />
         ))}
       </div>
-      {limit < list.length && <Button id="gl:more" label="Mostrar mais" onConfirm={() => setLimit(n => n + 48)} />}
+      {limit < list.length && <Button id="gl:more" label={t("common.showMore")} onConfirm={() => setLimit(n => n + 48)} />}
     </Page>
   );
 }
@@ -401,12 +402,12 @@ export function NewsScreen(_: ScreenProps) {
   const list = rssArticles.value;
   const state = newsState.value;
   return (
-    <Page kicker="Mídia" title="Notícias">
-      {list.length === 0 && state === "loading" && <p class="t-body">Carregando…</p>}
+    <Page kicker={t("nav.media")} title={t("nav.news")}>
+      {list.length === 0 && state === "loading" && <p class="t-body">{t("common.loading")}</p>}
       {list.length === 0 && state !== "loading" && (
         <div class="empty-block">
-          <p class="t-body">{state === "error" ? `Não foi possível buscar as notícias. ${newsError.value}` : "Nenhuma notícia nos feeds agora."}</p>
-          <Button id="nw:retry" group="news-empty" label="Tentar de novo" icon={RefreshCw} autoFocus onConfirm={() => void loadNews(true)} />
+          <p class="t-body">{state === "error" ? t("media.newsFetchErrorDetail", { error: localizeError(newsError.value) }) : t("media.newsEmpty")}</p>
+          <Button id="nw:retry" group="news-empty" label={t("common.retry")} icon={RefreshCw} autoFocus onConfirm={() => void loadNews(true)} />
         </div>
       )}
       <div class="media-grid wide">
@@ -419,8 +420,8 @@ export function NewsScreen(_: ScreenProps) {
             img={a.imageUrl}
             icon={Newspaper}
             title={a.title}
-            sub={`${a.feedName}${a.publishedAt ? ` · ${new Date(a.publishedAt).toLocaleDateString("pt-BR")}` : ""}`}
-            hint="Ler"
+            sub={`${a.feedName}${a.publishedAt ? ` · ${formatDate(a.publishedAt)}` : ""}`}
+            hint={t("media.readHint")}
             onConfirm={() => pushScreen("article", { article: a }, { overlay: true })}
           />
         ))}
@@ -443,8 +444,8 @@ export function ArticleSheet({ entry }: ScreenProps) {
           {a.summary}
         </p>
         <div class="hero-actions">
-          <Button id="art:open" label="Abrir no navegador" icon={ExternalLink} variant="primary" autoFocus onConfirm={() => void api.openExternalUrl(a.link)} />
-          <Button id="art:close" label="Fechar" onConfirm={() => closeScreen(entry.key)} />
+          <Button id="art:open" label={t("downloads.openInBrowser")} icon={ExternalLink} variant="primary" autoFocus onConfirm={() => void api.openExternalUrl(a.link)} />
+          <Button id="art:close" label={t("common.close")} onConfirm={() => closeScreen(entry.key)} />
         </div>
       </article>
     </>

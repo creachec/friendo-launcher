@@ -1,5 +1,6 @@
 import { computed, signal } from "@preact/signals";
 import * as api from "../api/tauri";
+import { formatNumber, localizeBackendText, t } from "../i18n";
 import type { DownloadItem, DownloadsSnapshot, DownloadSource } from "../types";
 import { pushToast } from "../ui/toast";
 
@@ -21,11 +22,11 @@ function receive(next: DownloadsSnapshot): void {
   for (const item of next.items) {
     if (before.get(item.id) !== "downloading") continue;
     if (item.status === "completed") {
-      pushToast({ id: `dl-${item.id}`, kind: "success", title: "Download concluído", body: `${item.title} · abra Downloads para adicionar à biblioteca.` });
+      pushToast({ id: `dl-${item.id}`, kind: "success", title: t("downloads.toastCompletedTitle"), body: t("downloads.toastCompletedBody", { title: item.title }) });
     } else if (item.status === "choosing") {
-      pushToast({ id: `dl-${item.id}`, kind: "info", title: "Escolha os arquivos", body: `${item.title} · em Downloads.` });
+      pushToast({ id: `dl-${item.id}`, kind: "info", title: t("downloads.toastChoosingTitle"), body: t("downloads.toastChoosingBody", { title: item.title }) });
     } else if (item.status === "failed") {
-      pushToast({ id: `dl-${item.id}`, kind: "error", title: `Download parou: ${item.title}`, body: item.error ?? undefined });
+      pushToast({ id: `dl-${item.id}`, kind: "error", title: t("downloads.toastFailedTitle", { title: item.title }), body: item.error ? localizeBackendText(item.error) : undefined });
     }
   }
 }
@@ -59,7 +60,7 @@ export function formatBytes(bytes: number): string {
     value /= 1024;
     unit += 1;
   }
-  return `${value.toLocaleString("pt-BR", { maximumFractionDigits: unit < 2 || value >= 100 ? 0 : 1 })} ${units[unit]}`;
+  return `${formatNumber(value, { maximumFractionDigits: unit < 2 || value >= 100 ? 0 : 1 })} ${units[unit]}`;
 }
 
 export function downloadPercent(item: DownloadItem): number | null {
@@ -74,45 +75,53 @@ export function downloadPercent(item: DownloadItem): number | null {
 function timeLeft(item: DownloadItem): string | null {
   if (!item.totalBytes || item.speed <= 0) return null;
   const minutes = Math.ceil((item.totalBytes - item.doneBytes) / item.speed / 60);
-  if (minutes <= 1) return "falta 1 min";
-  if (minutes < 60) return `faltam ${minutes} min`;
+  if (minutes <= 1) return t("downloads.etaOneMin");
+  if (minutes < 60) return t("downloads.etaMinutes", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours >= 48) return `faltam ${Math.round(hours / 24)} dias`;
-  return `faltam ${hours}h ${minutes % 60}min`;
+  if (hours >= 48) return t("downloads.etaDays", { count: Math.round(hours / 24) });
+  return t("downloads.etaHoursMinutes", { hours, minutes: minutes % 60 });
 }
 
 /** The line under a download's name. */
 export function downloadDetail(item: DownloadItem): string {
-  const size = item.totalBytes ? `${formatBytes(item.doneBytes)} de ${formatBytes(item.totalBytes)}` : item.doneBytes ? formatBytes(item.doneBytes) : null;
+  const size = item.totalBytes
+    ? t("common.xOfY", { current: formatBytes(item.doneBytes), total: formatBytes(item.totalBytes) })
+    : item.doneBytes ? formatBytes(item.doneBytes) : null;
   const parts: Array<string | null> = [];
   switch (item.status) {
     case "queued":
-      parts.push("Na fila", item.doneBytes ? size : null);
+      parts.push(t("downloads.status.queued"), item.doneBytes ? size : null);
       break;
     case "choosing":
-      parts.push(`Escolha entre ${item.fileCount} arquivos`);
+      parts.push(t("downloads.status.choosing", { count: item.fileCount }));
       break;
     case "downloading":
       if (item.checking && !item.speed) {
-        parts.push(item.doneBytes ? "Conferindo o que já foi baixado" : "Procurando quem compartilha");
+        parts.push(item.doneBytes ? t("downloads.status.checkingExisting") : t("downloads.status.findingPeers"));
         break;
       }
-      parts.push(size ?? "Conectando", item.speed ? `${formatBytes(item.speed)}/s` : null, timeLeft(item));
-      if (item.kind === "torrent") parts.push(`${item.peers} ${item.peers === 1 ? "conexão" : "conexões"}`);
+      parts.push(size ?? t("downloads.status.connecting"), item.speed ? `${formatBytes(item.speed)}/s` : null, timeLeft(item));
+      if (item.kind === "torrent") parts.push(t("downloads.status.peers", { count: item.peers }));
       break;
     case "paused":
-      parts.push("Pausado", size);
+      parts.push(t("downloads.status.paused"), size);
       break;
     case "failed":
-      parts.push(item.error ?? "O download parou");
+      parts.push(item.error ? localizeBackendText(item.error) : t("downloads.status.stopped"));
       break;
     case "extracting":
-      parts.push(`Extraindo os arquivos${item.extractPercent ? ` · ${item.extractPercent}%` : ""}`);
+      parts.push(
+        item.extractPercent
+          ? t("downloads.status.extractingPct", { pct: item.extractPercent })
+          : t("downloads.status.extracting"),
+      );
       break;
     case "completed":
-      parts.push(item.libraryGameId ? "Na biblioteca" : "Concluído", item.totalBytes ? formatBytes(item.totalBytes) : null);
+      parts.push(item.libraryGameId ? t("downloads.status.inLibrary") : t("downloads.status.completed"), item.totalBytes ? formatBytes(item.totalBytes) : null);
   }
-  if (item.pickedCount < item.fileCount && item.status !== "choosing") parts.push(`${item.pickedCount} de ${item.fileCount} arquivos`);
+  if (item.pickedCount < item.fileCount && item.status !== "choosing") {
+    parts.push(t("downloads.pickedFiles", { picked: item.pickedCount, total: item.fileCount }));
+  }
   parts.push(item.sourceName);
   return parts.filter(Boolean).join(" · ");
 }

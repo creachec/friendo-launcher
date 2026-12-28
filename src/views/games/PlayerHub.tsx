@@ -14,11 +14,13 @@ import {
   X,
 } from "lucide-preact";
 import { focusById, useFocusable } from "../../nav/focus";
+import { compareLocale, formatDate, formatNumber, formatTime, t, toLowerLocale, type TranslationKey } from "../../i18n";
 import { pushScreen } from "../../nav/router";
 import { achievements, games, profile, resolveGameArtwork } from "../../state/appStore";
 import {
   activityDays, recentLines, recentTime, recentInfo,
   localLines,
+  platformDisplayName,
   platformLines,
   platforms,
   summarize,
@@ -31,16 +33,23 @@ import { fold } from "../../state/search";
 import { openGameDetails } from "./gameActions";
 import "../../ui/player.css";
 
-const tabs = ["Visão geral", "Troféus", "Jogos", "Atividade", "Conexões"] as const;
-type Tab = (typeof tabs)[number];
+const TAB_IDS = ["overview", "trophies", "games", "activity", "connections"] as const;
+type TabId = (typeof TAB_IDS)[number];
+const TAB_LABEL_KEYS: Record<TabId, TranslationKey> = {
+  overview: "playerHub.tab.overview",
+  trophies: "playerHub.tab.trophies",
+  games: "playerHub.tab.games",
+  activity: "playerHub.tab.activity",
+  connections: "playerHub.tab.connections",
+};
 type Voice = PlayerSnapshot["voice"];
-const number = (n: number) => n.toLocaleString("pt-BR");
+const number = (n: number) => formatNumber(n);
 export function duration(ms: number) {
-  if (ms <= 0) return "0 min";
-  if (ms < 3_600_000) return number(Math.max(1, Math.round(ms / 60_000))) + " min";
-  return (ms / 3_600_000).toLocaleString("pt-BR", { maximumFractionDigits: ms >= 36_000_000 ? 0 : 1 }) + " h";
+  if (ms <= 0) return t("sessions.zeroMin");
+  if (ms < 3_600_000) return t("common.minutesShort", { count: number(Math.max(1, Math.round(ms / 60_000))) });
+  return t("common.hoursSpaceShort", { value: formatNumber(ms / 3_600_000, { maximumFractionDigits: ms >= 36_000_000 ? 0 : 1 }) });
 }
-const dayLabel = (at: number) => new Date(at).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
+const dayLabel = (at: number) => formatDate(at, { day: "2-digit", month: "short" });
 const percent = (earned: number, total: number) =>
   total ? Math.min(earned < total ? 99 : 100, Math.round((100 * earned) / total)) : 0;
 const settingsPage = () => pushScreen("settings", { section: "contas" });
@@ -70,7 +79,7 @@ function Action(p: {
       class={"ph-action " + (p.style || "")}
       aria-label={p.label}
       aria-pressed={p.active}
-      data-hint-confirm={p.hint || p.label || "Abrir"}
+      data-hint-confirm={p.hint || p.label || t("common.open")}
     >
       {p.children}
     </button>
@@ -104,10 +113,15 @@ function Image(p: { src?: string | null; backup?: string | null; style?: string;
 function Identity({ voice, earned, total, source }: { voice: Voice; earned: number; total: number; source: string }) {
   const me = profile.value;
   const p = voice?.player;
-  const name = p?.name || me.displayName || "Jogador";
-  const status = voice?.current ? "Jogando " + voice.current : p?.bio || me.customStatus;
+  const name = p?.name || me.displayName || t("common.playerDefault");
+  const status = voice?.current ? t("playerHub.playingGame", { game: voice.current }) : p?.bio || me.customStatus;
   const progress = percent(earned, total);
-  const presence = { online: "Online", busy: "Ocupado", away: "Ausente", invisible: "Invisível" }[me.presence];
+  const presence = {
+    online: t("common.online"),
+    busy: t("common.busy"),
+    away: t("common.away"),
+    invisible: t("common.invisible"),
+  }[me.presence];
   return (
     <header class="ph-hero">
       <div class="ph-art" aria-hidden="true">
@@ -124,7 +138,7 @@ function Identity({ voice, earned, total, source }: { voice: Voice; earned: numb
       </div>
       <div class="ph-person">
         <div class="ph-handle">
-          {p?.username ? "@" + p.username : "Perfil local"}
+          {p?.username ? "@" + p.username : t("playerHub.localProfile")}
           {p && (
             <>
               <span>·</span>
@@ -145,10 +159,10 @@ function Identity({ voice, earned, total, source }: { voice: Voice; earned: numb
       </div>
       <div class="ph-score">
         <div>
-          <span class="ph-caption">Troféus · {source}</span>
+          <span class="ph-caption">{t("playerHub.trophiesSource", { source })}</span>
           <strong>
             {number(earned)}
-            {total > 0 && <small> de {number(total)}</small>}
+            {total > 0 && <small>{t("playerHub.ofTotal", { total: number(total) })}</small>}
           </strong>
         </div>
         <div class="ph-ring" style={{ "--pct": progress + "%" }}>
@@ -203,7 +217,7 @@ function GameRow({
       id={"game:" + line.key}
       group="games"
       run={open}
-      hint={trophies ? "Ver troféus" : "Ver jogo"}
+      hint={trophies ? t("playerHub.viewTrophies") : t("organizer.viewGame")}
     >
       {rank && <span class="ph-rank">{rank}</span>}
       <GameArt line={line} />
@@ -211,9 +225,9 @@ function GameRow({
         <b>{line.name}</b>
         <small>
           {rank ? recentInfo(line) : line.local && !line.remote
-            ? line.local.platformLabel || platforms[line.provider]
-            : platforms[line.provider] || line.provider}
-          {line.mastered ? " · Dominado" : line.points ? " · " + number(line.points) + " pts" : ""}
+            ? line.local.platformLabel || platformDisplayName(line.provider)
+            : platformDisplayName(line.provider)}
+          {line.mastered ? t("playerHub.mastered") : line.points ? " · " + t("common.pointsShort", { count: number(line.points) }) : ""}
         </small>
       </span>
       {trophies && progress != null ? (
@@ -226,16 +240,16 @@ function GameRow({
           </span>
         </span>
       ) : trophies ? (
-        <span class="ph-time">{earned ? number(earned) + " desbloqueados" : "Consultar troféus"}</span>
+        <span class="ph-time">{earned ? t("playerHub.unlockedCount", { count: number(earned) }) : t("playerHub.checkTrophies")}</span>
       ) : (
         <span class="ph-time">
           {rank ? recentTime(line) : line.ms
             ? duration(line.ms)
             : trophySet
-              ? "Troféus"
+              ? t("nav.trophies")
               : line.remote && line.remote.total_ms == null
-                ? "Sem tempo informado"
-                : "Não jogado"}
+                ? t("playerHub.noTimeReported")
+                : t("playerHub.notPlayed")}
         </span>
       )}
       <ChevronRight />
@@ -245,6 +259,7 @@ function GameRow({
 
 function Chart({ days }: { days: ReturnType<typeof activityDays> }) {
   const max = Math.max(...days.bars.map((d) => d.ms), 1);
+  const weekdays = t("playerHub.weekdays");
   return (
     <span
       class="ph-graph"
@@ -256,7 +271,7 @@ function Chart({ days }: { days: ReturnType<typeof activityDays> }) {
           <span>
             <i style={{ height: ms ? Math.max((ms / max) * 100, 4) + "%" : 0 }} />
           </span>
-          <small>{"DSTQQSS"[date.getDay()]}</small>
+          <small>{weekdays[date.getDay()] ?? ""}</small>
         </span>
       ))}
     </span>
@@ -274,30 +289,30 @@ function Metric({ caption, children }: { caption: string; children: ComponentChi
 function Accounts({ voice, browse }: { voice: Voice; browse: (id: string) => void }) {
   return (
     <>
-      <div class="ph-caption">{voice ? "Contas do Friendo Voice" : "Acesso ao Friendo Voice"}</div>
+      <div class="ph-caption">{voice ? t("playerHub.voiceAccounts") : t("playerHub.voiceAccess")}</div>
       <div class="ph-accounts">
         {voice?.accounts.map((account) => {
           const count = voice.library?.items.filter((g) => g.provider === account.provider).length;
           const needsAuth = /expired|reauth|error|invalid/.test(account.state);
           const info = needsAuth
-            ? "Revise no Friendo Voice"
+            ? t("playerHub.reviewInVoice")
             : account.state === "listed"
-              ? "No perfil"
+              ? t("playerHub.onProfile")
               : count
-                ? number(count) + (count === 1 ? " jogo" : " jogos")
-                : "Sem jogos importados";
+                ? t("common.gamesCount", { count })
+                : t("playerHub.noImportedGames");
           return (
             <Action
               key={account.provider}
               id={"account:" + account.provider}
               group="accounts"
               style="ph-account"
-              hint={count ? "Ver jogos" : "Ver perfil"}
+              hint={count ? t("playerHub.viewGames") : t("playerHub.viewProfile")}
               run={() => (count ? browse(account.provider) : pushScreen("profile"))}
             >
               <Link2 />
               <span class="ph-title">
-                <b>{platforms[account.provider] || account.provider}</b>
+                <b>{platformDisplayName(account.provider)}</b>
                 <small>{[account.name, info].filter(Boolean).join(" · ")}</small>
               </span>
               <ChevronRight />
@@ -308,11 +323,11 @@ function Accounts({ voice, browse }: { voice: Voice; browse: (id: string) => voi
       <div class="ph-explain">
         <span>
           {voice
-            ? "Gerencie os vínculos no Friendo Voice. A foto, os efeitos e as contas acompanham seu perfil."
-            : "Entre com sua conta Friendo Voice para ver a foto, os jogos e os troféus das plataformas já vinculadas."}
+            ? t("playerHub.voiceLinkedHelp")
+            : t("playerHub.voiceUnlinkedHelp")}
         </span>
         <Action id="settings" group="connect" run={settingsPage}>
-          {voice ? "Ajustes de conta" : "Entrar no Friendo Voice"}
+          {voice ? t("playerHub.accountSettings") : t("home.signInFriendoVoice")}
           <ChevronRight />
         </Action>
       </div>
@@ -322,7 +337,7 @@ function Accounts({ voice, browse }: { voice: Voice; browse: (id: string) => voi
 
 export function PlayerHub({ embedded, children }: { embedded?: boolean; children?: ComponentChildren }) {
   const { report, busy, refresh } = usePlayer();
-  const [tab, setTab] = useState<Tab>("Visão geral");
+  const [tab, setTab] = useState<TabId>("overview");
   const [provider, setProvider] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -332,13 +347,13 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
   const local = useMemo(() => localLines(games.value, achievements.value), [games.value, achievements.value]);
   const remote = useMemo(() => platformLines(library?.items || [], games.value), [library, games.value]);
   const fromVoice = remote.length > 0 && provider !== "local";
-  const source = fromVoice ? "Plataformas" : "Neste PC";
+  const source = fromVoice ? t("common.platforms") : t("common.thisPc");
   const filter = fromVoice && remote.some((g) => g.provider === provider) ? provider : "";
   const list = useMemo(() => {
     const lines = fromVoice ? remote : local;
     return lines
       .filter((g) => !filter || g.provider === filter)
-      .sort((a, b) => b.ms - a.ms || b.last - a.last || a.name.localeCompare(b.name));
+      .sort((a, b) => b.ms - a.ms || b.last - a.last || compareLocale(a.name, b.name));
   }, [remote, local, fromVoice, filter]);
   const stats = useMemo(
     () => (fromVoice && !filter && library?.summary) || summarize(list),
@@ -348,7 +363,7 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
   const history = voice ? voice.history : report?.local;
   const days = useMemo(() => activityDays(history || []), [history]);
   const summary = voice?.stats;
-  const trophies = tab === "Troféus";
+  const trophies = tab === "trophies";
   // The Voice catalog also carries separate PlayStation time records (title:)
   // and trophy sets (trophy:). Only sets can answer a trophy query.
   const candidates = useMemo(
@@ -376,10 +391,10 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
   }, [candidates, search]);
   const findGame = async () => {
     const term = await askText({
-      title: "Buscar em " + tab.toLocaleLowerCase("pt-BR"),
+      title: t("playerHub.searchInTab", { tab: toLowerLocale(t(TAB_LABEL_KEYS[tab])) }),
       initial: search,
-      placeholder: "Nome do jogo",
-      submitLabel: "Buscar",
+      placeholder: t("playerHub.gameNamePlaceholder"),
+      submitLabel: t("common.search"),
     });
     if (term !== null) {
       setSearch(term.trim());
@@ -391,33 +406,33 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
   const size = 20;
   const pages = Math.max(1, Math.ceil(collection.length / size));
   const current = Math.min(page, pages - 1);
-  const select = (next: Tab, id = "") => {
+  const select = (next: TabId, id = "") => {
     setProvider(id);
     setPage(0);
     setSearch("");
     setTab(next);
-    focusById("ph:" + tabs.indexOf(next), { silent: true });
+    focusById("ph:" + TAB_IDS.indexOf(next), { silent: true });
   };
   const changePage = (step: number) => {
     setPage(current + step);
     focusById("ph:source:" + (fromVoice ? provider || "all" : "local"), { silent: true });
   };
   const note = report?.offline
-    ? "Friendo Voice indisponível. Mostrando os dados deste PC."
+    ? t("playerHub.voiceOfflineNote")
     : voice?.partial
-      ? "Alguns dados do Friendo Voice estão indisponíveis."
+      ? t("playerHub.voicePartialNote")
       : !voice && !busy && report
-        ? "Perfil local. Abra Conexões para entrar no Friendo Voice."
+        ? t("playerHub.localOnlyNote")
         : "";
   const activityUnavailable = voice?.hidden
-    ? "Histórico privado"
+    ? t("playerHub.historyPrivate")
     : !history
-      ? "Histórico indisponível"
-      : "Nenhuma sessão nos últimos 14 dias";
+      ? t("playerHub.historyUnavailable")
+      : t("playerHub.noRecentSessions14");
   const content = (
     <section
       class="ph"
-      aria-label="Troféus e perfil"
+      aria-label={t("playerHub.sectionAria")}
       style={{
         "--accent": player?.accent || player?.border || "var(--focus)",
         "--outline": player?.border || "var(--accent)",
@@ -428,62 +443,65 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
         voice={voice}
         earned={stats.achievements_earned}
         total={stats.achievements_total}
-        source={filter ? platforms[filter] || filter : source}
+        source={filter ? platformDisplayName(filter) : source}
       />
-      <nav class="ph-nav" aria-label="Perfil do jogador">
-        {tabs.map((item, i) => (
-          <Action
-            key={item}
-            id={String(i)}
-            run={() => select(item)}
-            active={tab === item}
-            initial={tab === item}
-            hint={item}
-          >
-            {item}
-          </Action>
-        ))}
+      <nav class="ph-nav" aria-label={t("playerHub.navAria")}>
+        {TAB_IDS.map((tabId, i) => {
+          const label = t(TAB_LABEL_KEYS[tabId]);
+          return (
+            <Action
+              key={tabId}
+              id={String(i)}
+              run={() => select(tabId)}
+              active={tab === tabId}
+              initial={tab === tabId}
+              hint={label}
+            >
+              {label}
+            </Action>
+          );
+        })}
         <span class="ph-spacer" role="status">
-          {busy ? "Atualizando…" : note}
+          {busy ? t("playerHub.updating") : note}
         </span>
-        {(trophies || tab === "Jogos") && (
-          <Action id="search" label="Buscar jogo" style="ph-icon" run={() => void findGame()}>
+        {(trophies || tab === "games") && (
+          <Action id="search" label={t("library.searchGame")} style="ph-icon" run={() => void findGame()}>
             <Search />
           </Action>
         )}
-        <Action id="refresh" label="Atualizar perfil" style="ph-icon" run={refresh}>
+        <Action id="refresh" label={t("playerHub.refreshProfile")} style="ph-icon" run={refresh}>
           <RefreshCw />
         </Action>
-        <Action id="profile" label="Meu perfil" style="ph-icon" run={() => pushScreen("profile")}>
+        <Action id="profile" label={t("playerHub.myProfile")} style="ph-icon" run={() => pushScreen("profile")}>
           <UserRound />
         </Action>
       </nav>
       {!report ? (
-        <div class="ph-message">Carregando perfil…</div>
-      ) : tab === "Visão geral" ? (
+        <div class="ph-message">{t("playerHub.loadingProfile")}</div>
+      ) : tab === "overview" ? (
         <>
           <div class="ph-metrics">
-            <Metric caption="Na biblioteca">
+            <Metric caption={t("playerHub.inLibrary")}>
               <Gamepad2 />
               {number(totals)}
-              <small>{number(stats.played)} jogados</small>
+              <small>{t("playerHub.playedCount", { count: number(stats.played) })}</small>
             </Metric>
-            <Metric caption={fromVoice ? "Nas plataformas" : "Tempo neste PC"}>
+            <Metric caption={fromVoice ? t("playerHub.onPlatforms") : t("playerHub.timeOnPc")}>
               <Clock3 />
               {duration(stats.total_ms)}
             </Metric>
             {summary ? (
-              <Metric caption="No Friendo Voice">
+              <Metric caption={t("playerHub.onFriendoVoice")}>
                 <Activity />
                 {duration(summary.ms)}
               </Metric>
             ) : (
-              <Metric caption="Jogos completos">
+              <Metric caption={t("playerHub.completedGames")}>
                 <Trophy />
                 {number(finished)}
               </Metric>
             )}
-            <Metric caption={summary ? "Sessões no Friendo" : "Sessões em 14 dias"}>
+            <Metric caption={summary ? t("playerHub.voiceSessions") : t("playerHub.sessions14Days")}>
               <Layers3 />
               {summary ? number(summary.sessions) : history ? number(days.recent.length) : "—"}
             </Metric>
@@ -491,31 +509,31 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
           <div class="ph-overview">
             <section class="ph-block">
               <div class="ph-heading">
-                <h2>Jogos recentes</h2>
-                <span>Tempo total por jogo</span>
+                <h2>{t("home.recentGames")}</h2>
+                <span>{t("playerHub.totalTimePerGame")}</span>
               </div>
               {top.map((line, i) => (
                 <GameRow key={line.key} line={line} rank={i + 1} owner={player?.id} />
               ))}
-              {!top.length && <div class="ph-message">Nenhum jogo com data de partida registrada.</div>}
+              {!top.length && <div class="ph-message">{t("playerHub.noDatedGames")}</div>}
             </section>
             <Action
               id="activity"
               group="overview"
               style="ph-block ph-chart"
-              hint="Ver atividade"
-              run={() => select("Atividade")}
+              hint={t("playerHub.viewActivity")}
+              run={() => select("activity")}
             >
               <span class="ph-heading">
-                <b>Últimos 14 dias</b>
+                <b>{t("playerHub.last14Days")}</b>
                 <span>
-                  {voice ? "Friendo Voice" : "Neste PC"} <ChevronRight />
+                  {voice ? t("nav.voice") : t("common.thisPc")} <ChevronRight />
                 </span>
               </span>
               {days.recent.length ? (
                 <>
                   <span class="ph-daily">
-                    <b>{duration(days.total)}</b> · {days.active} {days.active === 1 ? "dia ativo" : "dias ativos"}
+                    <b>{duration(days.total)}</b> · {t("common.activeDaysCount", { count: days.active })}
                   </span>
                   <Chart days={days} />
                 </>
@@ -525,30 +543,30 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
             </Action>
           </div>
         </>
-      ) : tab === "Atividade" ? (
+      ) : tab === "activity" ? (
         <>
           <Action
             id="local-sessions"
             group="sessions"
             style="ph-game"
-            hint="Abrir histórico local"
+            hint={t("playerHub.openLocalHistory")}
             run={() => pushScreen("session-history", {}, { single: false })}
           >
             <Clock3 />
             <span class="ph-title">
-              <b>Minhas sessões neste PC</b>
-              <small>Filtrar por período e ver capturas salvas pelo launcher</small>
+              <b>{t("playerHub.mySessionsOnPc")}</b>
+              <small>{t("playerHub.mySessionsDesc")}</small>
             </span>
             <ChevronRight />
           </Action>
           <div class="ph-metrics">
-            <Metric caption={voice ? "Friendo · 14 dias" : "Neste PC · 14 dias"}>
+            <Metric caption={voice ? t("playerHub.friendo14Days") : t("playerHub.pc14Days")}>
               {history ? duration(days.total) : "—"}
             </Metric>
-            <Metric caption="Sessões">{history ? days.recent.length : "—"}</Metric>
-            <Metric caption="Dias ativos">{history ? days.active + " de 14" : "—"}</Metric>
+            <Metric caption={t("playerHub.sessions")}>{history ? days.recent.length : "—"}</Metric>
+            <Metric caption={t("playerHub.activeDays")}>{history ? t("playerHub.activeDaysOf14", { active: days.active }) : "—"}</Metric>
             {voice && (
-              <Metric caption="Plataformas · 14 dias">
+              <Metric caption={t("playerHub.platforms14Days")}>
                 {library?.summary ? duration(library.summary.recent_ms) : "—"}
               </Metric>
             )}
@@ -559,8 +577,8 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
                 <Chart days={days} />
               </div>
               <div class="ph-heading">
-                <h2>Sessões recentes</h2>
-                <span>{voice ? "Friendo Voice" : "Neste PC"}</span>
+                <h2>{t("playerHub.recentSessions")}</h2>
+                <span>{voice ? t("nav.voice") : t("common.thisPc")}</span>
               </div>
               {days.recent.map((item, i) => (
                 <SessionRow key={i} index={i} name={item.name} ms={item.ms} at={item.at} icon={item.icon} />
@@ -570,8 +588,8 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
             <p class="ph-message">{activityUnavailable}</p>
           )}
         </>
-      ) : tab === "Conexões" ? (
-        <Accounts voice={voice} browse={(id) => select("Jogos", id)} />
+      ) : tab === "connections" ? (
+        <Accounts voice={voice} browse={(id) => select("games", id)} />
       ) : (
         <>
           <div class="ph-filters">
@@ -592,7 +610,7 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
                     setPage(0);
                   }}
                 >
-                  {platforms[id] || id || "Plataformas"}
+                  {id ? platformDisplayName(id) : t("common.platforms")}
                 </Action>
               ))}
             <Action
@@ -604,14 +622,14 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
                 setPage(0);
               }}
             >
-              Neste PC
+              {t("common.thisPc")}
             </Action>
             {search && (
               <Action
                 id="clear"
                 group="source"
                 style="ph-clear"
-                hint="Limpar busca"
+                hint={t("playerHub.clearSearch")}
                 run={() => {
                   setPage(0);
                   setSearch("");
@@ -622,9 +640,9 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
               </Action>
             )}
             <span>
-              {number(collection.length)} {collection.length === 1 ? "jogo" : "jogos"}
+              {t("common.gamesCount", { count: collection.length })}
               {trophies
-                ? " · " + finished + (finished === 1 ? " completo" : " completos")
+                ? " · " + t("common.completedCount", { count: finished })
                 : " · " + duration(search ? summarize(collection).total_ms : stats.total_ms)}
             </span>
           </div>
@@ -634,17 +652,17 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
           {!collection.length && (
             <div class="ph-message">
               {search
-                ? "Nenhum jogo encontrado para esta busca."
+                ? t("playerHub.noSearchResults")
                 : trophies
-                  ? "Nenhum troféu informado para esta seleção."
-                  : "Nenhum jogo nesta seleção."}
+                  ? t("playerHub.noTrophiesInSelection")
+                  : t("playerHub.noGamesInSelection")}
             </div>
           )}
           {pages > 1 && (
             <div class="ph-pages">
               {current > 0 && (
                 <Action id="previous" group="pages" run={() => changePage(-1)}>
-                  Anterior
+                  {t("common.previous")}
                 </Action>
               )}
               <span>
@@ -652,7 +670,7 @@ export function PlayerHub({ embedded, children }: { embedded?: boolean; children
               </span>
               {current + 1 < pages && (
                 <Action id="next" group="pages" run={() => changePage(1)}>
-                  Próxima
+                  {t("playerHub.nextPage")}
                 </Action>
               )}
             </div>
@@ -680,9 +698,9 @@ function SessionRow(p: { index: number; name: string; ms: number; at: number; ic
         <Image src={p.icon} lazy />
       </span>
       <span class="ph-title">
-        <b>{p.name || "Jogo"}</b>
+        <b>{p.name || t("common.gameFallback")}</b>
         <small>
-          {dayLabel(p.at)} · {new Date(p.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+          {dayLabel(p.at)} · {formatTime(p.at, { hour: "2-digit", minute: "2-digit" })}
         </small>
       </span>
       <span>{duration(p.ms)}</span>

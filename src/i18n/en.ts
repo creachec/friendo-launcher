@@ -204,6 +204,8 @@ export const en: Record<TranslationKey, string> = {
   "shell.updateAvailableBody": "Open Settings › System to update automatically.",
   "shell.defaultCollectionName": "Favorite classics",
   "shell.defaultCollectionDesc": "Curated console & PC picks",
+  "shell.screenUnavailable": "Screen unavailable",
+  "shell.screenMissingInVersion": "“{id}” doesn't exist in this version.",
 
   // ---- Boot Splash ----
   "boot.protocol.0": "INITIALIZING FRIENDO PROTOCOL",

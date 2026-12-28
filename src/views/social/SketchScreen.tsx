@@ -3,6 +3,7 @@ import type { ScreenProps } from "../../shell/Outlet";
 import type { Action } from "../../nav/actions";
 import { useScreenActions } from "../../nav/dispatch";
 import { closeScreen } from "../../nav/router";
+import { localizeError, t } from "../../i18n";
 import { send } from "../../social/socialService";
 import { askConfirm } from "../system/ConfirmDialog";
 import { useHints } from "../../ui/hints";
@@ -15,12 +16,12 @@ import { pushToast } from "../../ui/toast";
 // ============================================================================
 
 export const INKS = [
-  { name: "Creme", value: "#f3e6d1" },
-  { name: "Vinho", value: "#d8304b" },
-  { name: "Ciano", value: "#33c3f0" },
-  { name: "Amarelo", value: "#fea621" },
-  { name: "Verde", value: "#4cd08a" },
-  { name: "Preto", value: "#14161a" },
+  { get name() { return t("sketch.ink.cream"); }, value: "#f3e6d1" },
+  { get name() { return t("sketch.ink.wine"); }, value: "#d8304b" },
+  { get name() { return t("sketch.ink.cyan"); }, value: "#33c3f0" },
+  { get name() { return t("sketch.ink.yellow"); }, value: "#fea621" },
+  { get name() { return t("sketch.ink.green"); }, value: "#4cd08a" },
+  { get name() { return t("sketch.ink.black"); }, value: "#14161a" },
 ];
 export const BRUSHES = [4, 8, 14, 24];
 
@@ -95,10 +96,10 @@ export function SketchScreen({ entry }: ScreenProps) {
     setSending(true);
     try {
       await send(channelId, "", { sketch: c.toDataURL("image/png") });
-      pushToast({ kind: "social", title: "Desenho enviado" });
+      pushToast({ kind: "social", title: t("sketch.sentToast") });
       closeScreen(entry.key);
     } catch (e) {
-      pushToast({ kind: "error", title: "Não foi enviado", body: String(e) });
+      pushToast({ kind: "error", title: t("sketch.notSentToast"), body: localizeError(e) });
     } finally {
       setSending(false);
     }
@@ -152,9 +153,9 @@ export function SketchScreen({ entry }: ScreenProps) {
     }
     if (a === "back" && strokes.length > 0) {
       askConfirm({
-        title: "Descartar o desenho?",
-        body: "O que você desenhou não será enviado.",
-        confirmLabel: "Descartar",
+        title: t("sketch.discardTitle"),
+        body: t("sketch.discardBody"),
+        confirmLabel: t("sketch.discardBtn"),
         danger: true,
         onConfirm: () => closeScreen(entry.key),
       });
@@ -164,11 +165,11 @@ export function SketchScreen({ entry }: ScreenProps) {
   });
 
   useHints([
-    { action: "confirm", label: down ? "Levantar caneta" : "Desenhar" },
-    { action: "options", label: `Tinta: ${INKS[ink].name}` },
-    { action: "search", label: "Pincel" },
-    { action: "lb", label: "Desfazer" },
-    { action: "start", label: "Enviar" },
+    { action: "confirm", label: down ? t("sketch.liftPen") : t("sketch.draw") },
+    { action: "options", label: t("sketch.inkHint", { name: INKS[ink].name }) },
+    { action: "search", label: t("sketch.brushHint") },
+    { action: "lb", label: t("sketch.undoHint") },
+    { action: "start", label: t("common.send") },
   ]);
 
   const toCanvas = (e: PointerEvent) => {
@@ -182,7 +183,7 @@ export function SketchScreen({ entry }: ScreenProps) {
       <header class="page-head">
         <div class="page-title">
           <div class="t-label">Pictoverse</div>
-          <h1 class="t-section">Desenho para {title}</h1>
+          <h1 class="t-section">{t("sketch.titleFor", { title })}</h1>
         </div>
         <div class="page-aside sketch-tools">
           {INKS.map((c, i) => (

@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { CircleStop, Gamepad2, Radio, Square } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { localizeBackendText, localizeError, t } from "../../i18n";
 import { activeSession, completeSessionWithRecap, formatSessionHms, voiceCall } from "../../state/appStore";
 import { useScreenActions } from "../../nav/dispatch";
 import { Button, iconStroke } from "../../ui/controls";
@@ -32,16 +33,16 @@ export function StandbyScreen(_: ScreenProps) {
   const startStream = async () => {
     if (!vc.connected || !vc.roomName) return;
     try {
-      const s = await api.startGameStream({ channelId: vc.roomName, channelName: vc.channelName ?? "Sala", audio: true });
+      const s = await api.startGameStream({ channelId: vc.roomName, channelName: vc.channelName ?? t("standby.roomFallbackCap"), audio: true });
       setStream(s);
-      if (s.error) pushToast({ kind: "error", title: "Transmissão não começou", body: s.error });
+      if (s.error) pushToast({ kind: "error", title: t("standby.streamNotStarted"), body: localizeBackendText(s.error) });
     } catch (err) {
-      pushToast({ kind: "error", title: "Transmissão não começou", body: String(err) });
+      pushToast({ kind: "error", title: t("standby.streamNotStarted"), body: localizeError(err) });
     }
   };
   // B does nothing here: the game is still running.
   useScreenActions((a) => a === "back");
-  useHints([{ action: "guide", label: "Menu no jogo" }]);
+  useHints([{ action: "guide", label: t("standby.inGameMenu") }]);
 
   if (!session) return null;
   const elapsed = Math.max(0, session.elapsedMs, now - session.startedAt);
@@ -49,8 +50,8 @@ export function StandbyScreen(_: ScreenProps) {
   const isLaunching = stage === "launching";
   const isLoading = stage === "loading";
   const isStarting = isLaunching || isLoading;
-  const stageLabel = isLaunching ? "Abrindo o jogo…" : isLoading ? "Carregando…" : "Jogando agora";
-  const loadingNote = session.loadingNote || "Jogos grandes no HD podem levar alguns instantes para abrir.";
+  const stageLabel = isLaunching ? t("standby.stageLaunching") : isLoading ? t("standby.stageLoading") : t("standby.stageRunning");
+  const loadingNote = session.loadingNote ? localizeBackendText(session.loadingNote) : t("standby.defaultLoadingNote");
   const slowLoading = isStarting && elapsed >= 12_000;
 
   return (
@@ -69,7 +70,7 @@ export function StandbyScreen(_: ScreenProps) {
           <>
             <progress
               class="standby-progress"
-              aria-label={isLaunching ? `Abrindo ${session.gameTitle}` : `Carregando ${session.gameTitle}`}
+              aria-label={isLaunching ? t("standby.launchingAria", { title: session.gameTitle }) : t("standby.loadingAria", { title: session.gameTitle })}
               style={{ inlineSize: "min(24rem, 100%)", accentColor: "var(--accent)" }}
             />
             <p class="t-body" style={{ margin: 0, color: "var(--text-dim)", maxWidth: "42rem" }}>
@@ -77,7 +78,7 @@ export function StandbyScreen(_: ScreenProps) {
             </p>
             {slowLoading && (
               <span class="t-caption">
-                Ainda carregando… Jogos maiores ou em HD podem demorar um pouco mais para abrir.
+                {t("standby.slowLoading")}
               </span>
             )}
           </>
@@ -85,44 +86,44 @@ export function StandbyScreen(_: ScreenProps) {
         {(stream.live || stream.starting || stream.status === "reconnecting" || stream.status === "connecting") && (
           <span class="t-caption">
             {stream.status === "reconnecting"
-              ? "Reconectando transmissão"
+              ? t("standby.reconnectingStream")
               : stream.live
                 ? stream.firstFrameSent
-                  ? "Ao vivo"
-                  : "Conectado · aguardando 1º quadro"
-                : "Conectando"}{" "}
-            em {stream.channelName}
+                  ? t("standby.live")
+                  : t("standby.connectedWaitingFrame")
+                : t("standby.connecting")}{" "}
+            {t("standby.inChannel", { channel: stream.channelName ?? "" })}
             {stream.fps ? ` · ${stream.fps} FPS` : ""}
             {stream.bitrateKbps ? ` · ${(stream.bitrateKbps / 1000).toFixed(1)} Mbps` : ""}
           </span>
         )}
         {stream.status === "error" && stream.error && (
-          <span class="t-caption" role="alert">Transmissão: {stream.error}</span>
+          <span class="t-caption" role="alert">{t("standby.streamError", { error: localizeBackendText(stream.error) })}</span>
         )}
         <div class="hero-actions">
           {stream.live || stream.starting || stream.status === "reconnecting" || stream.status === "connecting" ? (
-            <Button id="sb:stream" label="Parar transmissão" icon={CircleStop} onConfirm={async () => setStream(await api.stopGameStream())} />
+            <Button id="sb:stream" label={t("standby.stopStream")} icon={CircleStop} onConfirm={async () => setStream(await api.stopGameStream())} />
           ) : (
             vc.connected &&
-            vc.roomName && <Button id="sb:stream" label={`Transmitir em ${vc.channelName ?? "sala"}`} icon={Radio} onConfirm={() => void startStream()} />
+            vc.roomName && <Button id="sb:stream" label={t("standby.streamIn", { channel: vc.channelName ?? t("standby.roomFallback") })} icon={Radio} onConfirm={() => void startStream()} />
           )}
           <Button
             id="sb:end"
-            label="Encerrar sessão"
+            label={t("standby.endSession")}
             icon={Square}
             autoFocus
             onConfirm={() =>
               askConfirm({
-                title: `Encerrar ${session.gameTitle}?`,
-                body: "Use quando o jogo já fechou e o launcher não percebeu. O tempo de jogo é salvo.",
-                confirmLabel: "Encerrar",
+                title: t("standby.endSessionConfirmTitle", { title: session.gameTitle }),
+                body: t("standby.endSessionConfirmBody"),
+                confirmLabel: t("standby.endSessionBtn"),
                 onConfirm: async () => {
                   try {
                     const recap = await api.forceEndSession();
                     if (recap) completeSessionWithRecap(recap);
                     else activeSession.value = null;
                   } catch (err) {
-                    pushToast({ kind: "error", title: "Não foi possível encerrar", body: String(err) });
+                    pushToast({ kind: "error", title: t("standby.endSessionError"), body: localizeError(err) });
                   }
                 },
               })

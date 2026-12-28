@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { computed } from "@preact/signals";
 import { useMemo, useState } from "preact/hooks";
 import { Bookmark, BadgeCheck, Star, Trophy } from "lucide-preact";
+import { t } from "../i18n";
 import type { GameRecord } from "../types";
 import { useFocusable } from "../nav/focus";
 import { completedIds, gameRatings, playLaterIds, resolveGameArtwork, resolvedTheme } from "../state/appStore";
@@ -73,9 +74,9 @@ export function Tile(p: TileProps) {
       class="tile"
       role="button"
       aria-label={g.title}
-      data-hint-confirm={p.hintConfirm ?? "Abrir"}
-      data-hint-options={p.onOptions ? "Opções" : undefined}
-      data-hint-select={p.onSelect ? "Editar mídia" : undefined}
+      data-hint-confirm={p.hintConfirm ?? t("common.open")}
+      data-hint-options={p.onOptions ? t("common.options") : undefined}
+      data-hint-select={p.onSelect ? t("tile.editMedia") : undefined}
     >
       <div class="tile-art">
         {art && failed !== art ? (
@@ -88,16 +89,16 @@ export function Tile(p: TileProps) {
       </div>
       {(g.favorite || mastered || rating || later || done) && (
         <div class="tile-badges">
-          {!!rating && <span class="tile-badge" title="Minha nota" style={{display:"flex",alignItems:"center",width:"auto",borderRadius:"1.2rem",padding:"0 .5rem",gap:".2rem"}}><Star />{rating}</span>}
-          {later && <span class="tile-badge" title="Jogar depois"><Bookmark /></span>}
-          {done && <span class="tile-badge" title="Zerado"><BadgeCheck /></span>}
+          {!!rating && <span class="tile-badge" title={t("tile.myRating")} style={{display:"flex",alignItems:"center",width:"auto",borderRadius:"1.2rem",padding:"0 .5rem",gap:".2rem"}}><Star />{rating}</span>}
+          {later && <span class="tile-badge" title={t("tile.playLater")}><Bookmark /></span>}
+          {done && <span class="tile-badge" title={t("tile.completed")}><BadgeCheck /></span>}
           {g.favorite && (
-            <span class="tile-badge" title="Favorito">
+            <span class="tile-badge" title={t("tile.favorite")}>
               <Star fill="currentColor" />
             </span>
           )}
           {mastered && (
-            <span class="tile-badge" title="Todas as conquistas">
+            <span class="tile-badge" title={t("tile.allAchievements")}>
               <Trophy />
             </span>
           )}

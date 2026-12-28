@@ -1,6 +1,7 @@
 import { cachedVoice } from "../state/player";
 import { useEffect, useState } from "preact/hooks";
 import { Bell, Users, Search } from "lucide-preact";
+import { formatTime, t } from "../i18n";
 import { pushScreen } from "../nav/router";
 import { useFocusable } from "../nav/focus";
 import { friends, profile, settings, unreadNotificationCount } from "../state/appStore";
@@ -44,14 +45,14 @@ export interface TopBarProps {
 export function TopBar(p: TopBarProps) {
   const now = useClock();
   const voice = cachedVoice.value;
-  const name = voice?.player.name || profile.value.displayName || settings.value.profileDisplayName || "Jogador";
+  const name = voice?.player.name || profile.value.displayName || settings.value.profileDisplayName || t("common.playerDefault");
   const online = friends.value.filter((f) => f.presence !== "invisible").length;
   const unread = unreadNotificationCount.value;
   const avatar = voice?.player.avatar || profile.value.avatarUrl;
 
   return (
     <header class="topbar" data-focus-region="top">
-      <TopItem id="top:profile" onConfirm={p.onOpenProfile} hint="Perfil">
+      <TopItem id="top:profile" onConfirm={p.onOpenProfile} hint={t("nav.profile")}>
         <span class="avatar">{avatar ? <img src={avatar} alt="" /> : name.slice(0, 1).toUpperCase()}</span>
         <span>
           <div style={{ fontWeight: 700 }}>{name}</div>
@@ -59,21 +60,21 @@ export function TopBar(p: TopBarProps) {
         <Glyph action="rt" />
       </TopItem>
       <div class="topbar-spacer" />
-      <TopItem id="top:search" onConfirm={() => pushScreen("search")} hint="Buscar" iconOnly>
+      <TopItem id="top:search" onConfirm={() => pushScreen("search")} hint={t("common.search")} iconOnly>
         <Search strokeWidth={iconStroke()} />
       </TopItem>
-      <TopItem id="top:friends" onConfirm={p.onOpenFriends} hint="Friendo Voice">
+      <TopItem id="top:friends" onConfirm={p.onOpenFriends} hint={t("nav.voice")}>
         <Glyph action="lt" />
         <Users strokeWidth={iconStroke()} />
         <span class="t-num">{online}</span>
       </TopItem>
-      <TopItem id="top:notifications" onConfirm={p.onOpenNotifications} hint="Notificações" iconOnly>
+      <TopItem id="top:notifications" onConfirm={p.onOpenNotifications} hint={t("nav.notifications")} iconOnly>
         <Bell strokeWidth={iconStroke()} />
         {unread > 0 && <span class="badge-count">{unread > 99 ? "99+" : unread}</span>}
       </TopItem>
       <PadBattery />
-      <span class="clock" aria-label="Hora">
-        {now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+      <span class="clock" aria-label={t("common.time")}>
+        {formatTime(now, { hour: "2-digit", minute: "2-digit" })}
       </span>
     </header>
   );

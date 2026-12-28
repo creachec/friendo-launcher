@@ -1,3 +1,4 @@
+import { locale, type Locale } from "../i18n";
 import type { GameRecord } from "../types";
 
 export function fold(text: string): string {
@@ -9,7 +10,7 @@ function indexGame(g: GameRecord) {
   const title = fold(g.title);
   const words = title.split(" ");
   const initials = words.map((w) => /^\d+$/.test(w) ? w : w[0]).join("");
-  const source = g.provider === "manual" ? "pc local manual solto" : g.provider === "xbox" ? "xbox game pass" : g.provider;
+  const source = g.provider === "manual" ? "pc local manual solto loose" : g.provider === "xbox" ? "xbox game pass" : g.provider;
   const fields = fold([g.platformLabel, source, ...g.genres, g.developer, g.installDir?.split(/[\\/]/).pop()].join(" "));
   return { title, words, initials, compact: words.join(""), fields };
 }
@@ -27,10 +28,15 @@ function closeWord(a: string, b: string): boolean {
     (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
 }
 
-// Create the locale comparator only when the first tie needs sorting.
+// Recreate the locale comparator whenever the active locale changes.
+let collatorLocale: Locale | undefined;
 let compareKeys: Intl.Collator["compare"] | undefined;
 function bySortKey(a: GameRecord, b: GameRecord) {
-  compareKeys ??= new Intl.Collator("pt-BR").compare;
+  const active = locale.value;
+  if (!compareKeys || collatorLocale !== active) {
+    collatorLocale = active;
+    compareKeys = new Intl.Collator(active).compare;
+  }
   return compareKeys(a.sortKey, b.sortKey);
 }
 

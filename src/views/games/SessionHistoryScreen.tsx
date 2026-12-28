@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Gamepad2, Images, RefreshCw } from "lucide-preact";
 import * as api from "../../api/tauri";
+import { formatDateTime, formatNumber, t, type TranslationKey } from "../../i18n";
 import { focusById } from "../../nav/focus";
 import { pushScreen, topScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
@@ -14,13 +15,13 @@ import { Page } from "../../ui/Page";
 import { pushToast } from "../../ui/toast";
 import { openGameDetails } from "./gameActions";
 
-const periods = [
-  { id: "7", label: "Últimos 7 dias" },
-  { id: "30", label: "Últimos 30 dias" },
-  { id: "90", label: "Últimos 90 dias" },
-  { id: "all", label: "Tudo" },
-] as const;
-type Period = typeof periods[number]["id"];
+const PERIOD_DEFS: ReadonlyArray<{ id: "7" | "30" | "90" | "all"; labelKey: TranslationKey }> = [
+  { id: "7", labelKey: "sessions.period.7" },
+  { id: "30", labelKey: "sessions.period.30" },
+  { id: "90", labelKey: "sessions.period.90" },
+  { id: "all", labelKey: "sessions.period.all" },
+];
+type Period = (typeof PERIOD_DEFS)[number]["id"];
 
 export function localPeriodStart(period: Period, now = new Date()): number | null {
   if (period === "all") return null;
@@ -29,10 +30,8 @@ export function localPeriodStart(period: Period, now = new Date()): number | nul
 }
 
 const endedLabel = (timestamp: number): string =>
-  new Date(timestamp).toLocaleString("pt-BR", { dateStyle: "medium", timeStyle: "short" });
-const countLabel = (n: number, singular: string, plural: string): string =>
-  `${n.toLocaleString("pt-BR")} ${n === 1 ? singular : plural}`;
-const duration = (ms: number) => ms > 0 ? formatSessionShort(ms) : "0 min";
+  formatDateTime(timestamp, { dateStyle: "medium", timeStyle: "short" });
+const duration = (ms: number) => ms > 0 ? formatSessionShort(ms) : t("sessions.zeroMin");
 
 type HistoryQuery = Parameters<typeof api.listLocalSessions>[0];
 type Result =
@@ -57,7 +56,7 @@ export function SessionHistoryScreen({ entry }: ScreenProps) {
     before: cursors.at(-1) ?? null,
   }), [gameId, period, now, cursors, attempt]);
 
-  useHints([{ action: "back", label: "Voltar" }]);
+  useHints([{ action: "back", label: t("common.back") }]);
   useEffect(() => {
     let alive = true;
     api.listLocalSessions(query).then(
@@ -82,16 +81,16 @@ export function SessionHistoryScreen({ entry }: ScreenProps) {
         return local ? [local] : [];
       });
       if (!images.length) {
-        pushToast({ kind: "info", title: "Capturas indisponíveis", body: "Os arquivos foram movidos/removidos ou não estão na pasta da Galeria." });
+        pushToast({ kind: "info", title: t("sessions.capturesUnavailableTitle"), body: t("sessions.capturesUnavailableBody") });
         return;
       }
       pushScreen("viewer", {
         images,
-        captions: images.map((_, i) => `${session.gameTitle} · ${i + 1} de ${images.length}`),
+        captions: images.map((_, i) => `${session.gameTitle} · ${t("common.xOfY", { current: i + 1, total: images.length })}`),
         index: 0,
       }, { overlay: true, single: false });
     } catch {
-      if (topScreen.peek().key === entry.key) pushToast({ kind: "error", title: "Não deu para ler as capturas", body: "Tente de novo ou confira a pasta da Galeria." });
+      if (topScreen.peek().key === entry.key) pushToast({ kind: "error", title: t("sessions.capturesReadErrorTitle"), body: t("sessions.capturesReadErrorBody") });
     } finally {
       openingCaptures.current = false;
       setCaptureLoading(false);
@@ -102,11 +101,11 @@ export function SessionHistoryScreen({ entry }: ScreenProps) {
     const libraryGame = games.peek().find(g => g.id === session.gameId);
     const items = [];
     if (session.captureCount) items.push({
-      id: "captures", icon: Images, label: `Ver capturas (${session.captureCount})`,
+      id: "captures", icon: Images, label: t("sessions.viewCaptures", { count: session.captureCount }),
       onConfirm: () => void viewCaptures(session),
     });
     if (libraryGame) items.push({
-      id: "game", icon: Gamepad2, label: "Abrir ficha do jogo",
+      id: "game", icon: Gamepad2, label: t("sessions.openGamePage"),
       onConfirm: () => openGameDetails(libraryGame),
     });
     if (items.length) openMenu({ kicker: endedLabel(session.endedAt), title: session.gameTitle, items });
@@ -124,52 +123,52 @@ export function SessionHistoryScreen({ entry }: ScreenProps) {
 
   return (
     <Page
-      kicker="Registrado neste PC"
-      title={title ? `Minhas sessões · ${title}` : "Minhas sessões"}
-      aside={gameId ? <Button id="sh:all" label="Todos os jogos" icon={Gamepad2} onConfirm={() => pushScreen("session-history", {}, { single: false })} /> : undefined}
+      kicker={t("sessions.kicker")}
+      title={title ? t("sessions.titleForGame", { title }) : t("sessions.title")}
+      aside={gameId ? <Button id="sh:all" label={t("library.collection.all")} icon={Gamepad2} onConfirm={() => pushScreen("session-history", {}, { single: false })} /> : undefined}
     >
-      <FormSection title="Período" desc="Sessões encerradas pelo Friendo Launcher. Não inclui o tempo sincronizado de outras plataformas.">
-        <PickerRow id="sh:period" icon={CalendarDays} label="Período" autoFocus value={period} options={[...periods]} onChange={value => {
+      <FormSection title={t("sessions.periodSection")} desc={t("sessions.periodDesc")}>
+        <PickerRow id="sh:period" icon={CalendarDays} label={t("sessions.periodSection")} autoFocus value={period} options={PERIOD_DEFS.map((p) => ({ id: p.id, label: t(p.labelKey) }))} onChange={value => {
           setNow(Date.now());
           setCursors([]);
           setPeriod(value);
         }} />
-        <ActionRow id="sh:refresh" icon={RefreshCw} label="Recarregar histórico" disabled={!current} onConfirm={refresh} />
+        <ActionRow id="sh:refresh" icon={RefreshCw} label={t("sessions.reload")} disabled={!current} onConfirm={refresh} />
       </FormSection>
       {!current ? (
-        <p class="t-body" role="status">Carregando o histórico local…</p>
+        <p class="t-body" role="status">{t("sessions.loading")}</p>
       ) : "error" in current ? (
-        <p class="t-body" role="alert">Não foi possível ler o histórico deste PC. Selecione “Recarregar histórico” para tentar de novo.</p>
+        <p class="t-body" role="alert">{t("sessions.loadError")}</p>
       ) : page && (
         <>
-          <div class="stat-row" role="status" aria-label="Resumo do período">
-            <span class="stat"><span class="stat-num t-num">{page.sessionCount.toLocaleString("pt-BR")}</span>sessões</span>
-            <span class="stat"><span class="stat-num t-num">{duration(page.durationMs)}</span>tempo registrado</span>
-            <span class="stat"><span class="stat-num t-num">{page.gameCount.toLocaleString("pt-BR")}</span>jogos</span>
+          <div class="stat-row" role="status" aria-label={t("sessions.summaryAria")}>
+            <span class="stat"><span class="stat-num t-num">{formatNumber(page.sessionCount)}</span>{t("sessions.statSessions")}</span>
+            <span class="stat"><span class="stat-num t-num">{duration(page.durationMs)}</span>{t("sessions.statRecordedTime")}</span>
+            <span class="stat"><span class="stat-num t-num">{formatNumber(page.gameCount)}</span>{t("sessions.statGames")}</span>
           </div>
-          <FormSection title="Sessões" desc="Da mais recente para a mais antiga. A data indica quando a sessão terminou.">
-            {!page.sessions.length && <p class="t-body">Nenhuma sessão registrada neste período.</p>}
+          <FormSection title={t("playerHub.sessions")} desc={t("sessions.listDesc")}>
+            {!page.sessions.length && <p class="t-body">{t("sessions.empty")}</p>}
             {page.sessions.map(session => {
               const hasActions = session.captureCount > 0 || games.value.some(g => g.id === session.gameId);
               const desc = [
                 endedLabel(session.endedAt), session.platformLabel,
-                session.trophyCount ? countLabel(session.trophyCount, "conquista", "conquistas") : "",
-                session.captureCount ? countLabel(session.captureCount, "captura registrada", "capturas registradas") : "",
+                session.trophyCount ? t("game.achievementsEarned", { count: session.trophyCount }) : "",
+                session.captureCount ? t("sessions.capturesRecorded", { count: session.captureCount }) : "",
               ].filter(Boolean).join(" · ");
               return (
                 <ActionRow
                   key={session.sessionId} id={`sh:s:${session.sessionId}`} group="sh:sessions"
                   label={session.gameTitle} desc={desc} icon={Clock3} value={duration(session.durationMs)}
-                  disabled={!hasActions || captureLoading} hint="Ver opções da sessão" onConfirm={() => openSession(session)}
+                  disabled={!hasActions || captureLoading} hint={t("sessions.sessionOptionsHint")} onConfirm={() => openSession(session)}
                 />
               );
             })}
           </FormSection>
           {(cursors.length > 0 || page.nextCursor) && (
-            <div class="hero-actions" role="navigation" aria-label="Páginas do histórico">
-              <Button id="sh:previous" icon={ChevronLeft} label="Página anterior" disabled={!cursors.length} onConfirm={() => changePage(cursors.slice(0, -1))} />
-              <span class="t-caption">Página {cursors.length + 1}</span>
-              <Button id="sh:next" icon={ChevronRight} label="Próxima página" disabled={!page.nextCursor} onConfirm={() => {
+            <div class="hero-actions" role="navigation" aria-label={t("sessions.paginationAria")}>
+              <Button id="sh:previous" icon={ChevronLeft} label={t("sessions.prevPage")} disabled={!cursors.length} onConfirm={() => changePage(cursors.slice(0, -1))} />
+              <span class="t-caption">{t("nav.pageNumber", { page: cursors.length + 1 })}</span>
+              <Button id="sh:next" icon={ChevronRight} label={t("sessions.nextPage")} disabled={!page.nextCursor} onConfirm={() => {
                 if (page.nextCursor) changePage([...cursors, page.nextCursor]);
               }} />
             </div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { Check, House, Images, Play, Share2, Trophy } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { localizeError, t } from "../../i18n";
 import { closeScreen, pushScreen } from "../../nav/router";
 import { stageGameId } from "../../shell/stage";
 import { formatPlayTime, formatSessionShort, games, profile, settings, sessionRecap } from "../../state/appStore";
@@ -25,7 +26,7 @@ export function RecapScreen({ entry }: ScreenProps) {
   useEffect(() => () => {
     if (sessionRecap.value?.sessionId === recap?.sessionId) sessionRecap.value = null;
   }, []);
-  useHints([{ action: "back", label: "Fechar" }]);
+  useHints([{ action: "back", label: t("common.close") }]);
 
   if (!recap) return null;
   const hero = api.toAssetUrl(recap.heroPath || recap.boxArtPath);
@@ -33,17 +34,17 @@ export function RecapScreen({ entry }: ScreenProps) {
   const game = games.value.find((g) => g.id === recap.gameId);
 
   const share = async () => {
-    const summary = `Acabei de jogar ${recap.gameTitle} por ${formatSessionShort(recap.durationMs)}${
-      recap.trophiesEarned.length > 0 ? ` (+${recap.trophiesEarned.length} conquistas)` : ""
+    const summary = `${t("recap.shareText", { title: recap.gameTitle, duration: formatSessionShort(recap.durationMs) })}${
+      recap.trophiesEarned.length > 0 ? t("recap.shareTextTrophies", { count: recap.trophiesEarned.length }) : ""
     }`;
     try {
       const next = await api.updateProfileStatus(summary, profile.value.presence, profile.value.chirperId);
       profile.value = next;
       settings.value = { ...settings.peek(), profileCustomStatus:next.customStatus };
       setShared(true);
-      pushToast({ kind: "social", title: "Status atualizado", body: summary });
+      pushToast({ kind: "social", title: t("recap.statusUpdated"), body: summary });
     } catch (e) {
-      pushToast({ kind: "error", title: "Não foi possível compartilhar", body: String(e) });
+      pushToast({ kind: "error", title: t("recap.shareFailed"), body: localizeError(e) });
     }
   };
 
@@ -52,49 +53,49 @@ export function RecapScreen({ entry }: ScreenProps) {
       {hero && <div class="game-page-art" style={{ backgroundImage: `url("${hero}")` }} />}
       <div class="game-page-scrim" />
       <div class="recap-card panel-strong">
-        <span class="t-label">Sessão encerrada · {recap.platformLabel}</span>
+        <span class="t-label">{t("recap.endedKicker", { platform: recap.platformLabel })}</span>
         <h1 class="t-section">{recap.gameTitle}</h1>
         <div class="stat-row">
           <div class="stat">
             <span class="stat-num t-num">{formatSessionShort(recap.durationMs)}</span>
-            <span class="t-caption">nesta sessão</span>
+            <span class="t-caption">{t("recap.thisSession")}</span>
           </div>
           <div class="stat">
             <span class="stat-num t-num">{formatPlayTime(recap.totalPlayTimeMs)}</span>
-            <span class="t-caption">no total</span>
+            <span class="t-caption">{t("recap.inTotal")}</span>
           </div>
           <div class="stat">
             <span class="stat-num t-num">{recap.trophiesEarned.length}</span>
-            <span class="t-caption">conquistas novas</span>
+            <span class="t-caption">{t("recap.newAchievements")}</span>
           </div>
           {shots.length > 0 && (
             <div class="stat">
               <span class="stat-num t-num">{shots.length}</span>
-              <span class="t-caption">capturas</span>
+              <span class="t-caption">{t("recap.captures")}</span>
             </div>
           )}
         </div>
         {recap.trophiesEarned.length > 0 && (
           <ul class="trophy-list">
-            {recap.trophiesEarned.slice(0, 4).map((t) => (
-              <li key={t.id}>
-                {t.iconUrl ? <img src={t.iconUrl} alt="" loading="lazy" decoding="async" /> : <Trophy />}
+            {recap.trophiesEarned.slice(0, 4).map((tr) => (
+              <li key={tr.id}>
+                {tr.iconUrl ? <img src={tr.iconUrl} alt="" loading="lazy" decoding="async" /> : <Trophy />}
                 <span>
-                  <strong>{t.title}</strong>
-                  <span class="t-caption">{t.description}</span>
+                  <strong>{tr.title}</strong>
+                  <span class="t-caption">{tr.description}</span>
                 </span>
               </li>
             ))}
-            {recap.trophiesEarned.length > 4 && <li class="t-caption">e mais {recap.trophiesEarned.length - 4}</li>}
+            {recap.trophiesEarned.length > 4 && <li class="t-caption">{t("common.andMore", { count: recap.trophiesEarned.length - 4 })}</li>}
           </ul>
         )}
-        {recap.missedAlertsCount > 0 && <p class="t-caption">{recap.missedAlertsCount} notificações chegaram enquanto você jogava.</p>}
+        {recap.missedAlertsCount > 0 && <p class="t-caption">{t("recap.missedAlerts", { count: recap.missedAlertsCount })}</p>}
         <div class="hero-actions">
-          <Button id="recap:home" label="Continuar" icon={House} variant="primary" autoFocus onConfirm={close} />
+          <Button id="recap:home" label={t("common.continue")} icon={House} variant="primary" autoFocus onConfirm={close} />
           {game && (
             <Button
               id="recap:again"
-              label="Jogar de novo"
+              label={t("recap.playAgain")}
               icon={Play}
               onConfirm={() => {
                 close();
@@ -103,9 +104,9 @@ export function RecapScreen({ entry }: ScreenProps) {
             />
           )}
           {shots.length > 0 && (
-            <Button id="recap:shots" label="Ver capturas" icon={Images} onConfirm={() => pushScreen("viewer", { images: shots, index: 0 }, { overlay: true })} />
+            <Button id="recap:shots" label={t("recap.viewCaptures")} icon={Images} onConfirm={() => pushScreen("viewer", { images: shots, index: 0 }, { overlay: true })} />
           )}
-          <Button id="recap:share" label={shared ? "Compartilhado" : "Compartilhar no status"} icon={shared ? Check : Share2} disabled={shared} onConfirm={() => void share()} />
+          <Button id="recap:share" label={shared ? t("recap.shared") : t("recap.shareStatus")} icon={shared ? Check : Share2} disabled={shared} onConfirm={() => void share()} />
         </div>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { searchGames } from "./search";
 import { computed, effect, signal } from "@preact/signals";
 import * as api from "../api/tauri";
-import { applyLanguageSetting, setSystemLocale } from "../i18n";
+import { applyLanguageSetting, compareLocale, formatNumber, localizeError, setSystemLocale, t } from "../i18n";
 import { pushToast } from "../ui/toast";
 import { soundEngine } from "../audio/soundEngine";
 import {
@@ -247,7 +247,7 @@ export const libraryGames = computed<GameRecord[]>(() =>
 );
 
 export const appEntries = computed<GameRecord[]>(() =>
-  games.value.filter((g) => isAppEntry(g) && !g.hidden).sort((a, b) => a.sortKey.localeCompare(b.sortKey)),
+  games.value.filter((g) => isAppEntry(g) && !g.hidden).sort((a, b) => compareLocale(a.sortKey, b.sortKey)),
 );
 
 export const filteredGames = computed<GameRecord[]>(() => {
@@ -267,20 +267,20 @@ export const filteredGames = computed<GameRecord[]>(() => {
   });
 
   return list.sort((a, b) => {
-    if (sort === "rating") return (ratings[b.id] || 0) - (ratings[a.id] || 0) || a.sortKey.localeCompare(b.sortKey);
-    if (sort === "title") return a.sortKey.localeCompare(b.sortKey);
-    if (sort === "playtime") return playTime(b) - playTime(a) || a.sortKey.localeCompare(b.sortKey);
+    if (sort === "rating") return (ratings[b.id] || 0) - (ratings[a.id] || 0) || compareLocale(a.sortKey, b.sortKey);
+    if (sort === "title") return compareLocale(a.sortKey, b.sortKey);
+    if (sort === "playtime") return playTime(b) - playTime(a) || compareLocale(a.sortKey, b.sortKey);
     if (sort === "achievements") {
       const pctA = achievementPct(a) ?? -1;
       const pctB = achievementPct(b) ?? -1;
-      return pctB - pctA || a.sortKey.localeCompare(b.sortKey);
+      return pctB - pctA || compareLocale(a.sortKey, b.sortKey);
     }
     // default "recent": recently played first, then favorites, then title
     const lpA = lastPlayed(a) ?? 0;
     const lpB = lastPlayed(b) ?? 0;
     if (lpA !== lpB) return lpB - lpA;
     if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
-    return a.sortKey.localeCompare(b.sortKey);
+    return compareLocale(a.sortKey, b.sortKey);
   });
 });
 
@@ -372,7 +372,7 @@ export async function updateSettingsPatch(patch: Partial<ShellSettings>): Promis
     const revert: Partial<ShellSettings> = {};
     for (const k of Object.keys(patch) as Array<keyof ShellSettings>) (revert as Record<string, unknown>)[k] = base[k];
     settings.value = { ...settings.value, ...revert };
-    pushToast({ kind: "error", title: "Ajuste não foi salvo", body: String(e instanceof Error ? e.message : e) });
+    pushToast({ kind: "error", title: t("shell.settingNotSaved"), body: localizeError(e) });
     return settings.value;
   } finally {
     if (pendingSave === saving) pendingSave = undefined;
@@ -417,7 +417,7 @@ export async function runLibraryScan(opts?: { queueIfBusy?: boolean }): Promise<
     return;
   }
   isScanning.value = true;
-  scanMessage.value = "Procurando em lojas, emuladores e pastas de ROMs…";
+  scanMessage.value = t("shell.scanningLibraries");
   try {
     const res = await api.scanLibrary();
     const list = await api.listGames();
@@ -435,12 +435,12 @@ export async function runLibraryScan(opts?: { queueIfBusy?: boolean }): Promise<
     if (!selectedGameId.value && list.length > 0) {
       selectedGameId.value = list[0].id;
     }
-    scanMessage.value = `${res.totalGames} jogos encontrados (${res.elapsedMs}ms)`;
+    scanMessage.value = t("shell.scanFound", { count: res.totalGames, ms: res.elapsedMs });
     pushNotification({
       id: `scan-${Date.now()}`,
       kind: "system",
-      title: "Biblioteca atualizada",
-      body: `${res.totalGames} jogos prontos no Friendo Launcher.`,
+      title: t("shell.libraryUpdatedTitle"),
+      body: t("shell.libraryUpdatedBody", { count: res.totalGames }),
       timestamp: Date.now(),
       read: false,
     });
@@ -448,7 +448,7 @@ export async function runLibraryScan(opts?: { queueIfBusy?: boolean }): Promise<
       void syncLibraryMediaAfterScan();
     }
   } catch (err) {
-    scanMessage.value = `Falha no scan: ${String(err)}`;
+    scanMessage.value = t("shell.scanFailed", { error: localizeError(err) });
   } finally {
     isScanning.value = false;
     if (rescanQueued) {
@@ -521,8 +521,8 @@ export async function launchGameWithHandoff(gameId: string): Promise<ActiveGameS
     pushNotification({
       id: `launch-err-${Date.now()}`,
       kind: "system",
-      title: `Erro ao iniciar ${game.title}`,
-      body: String(err),
+      title: t("shell.launchErrorTitle", { title: game.title }),
+      body: localizeError(err),
       timestamp: Date.now(),
       read: false,
     });
@@ -682,11 +682,13 @@ export async function hydrateStoreFromBackend(): Promise<void> {
 // Formatting & Asset Utilities
 // ----------------------------------------------------------------------------
 export function formatPlayTime(ms: number): string {
-  if (!ms || ms <= 0) return "Novo";
+  if (!ms || ms <= 0) return t("common.new");
   const mins = Math.floor(ms / 60000);
-  if (mins < 60) return `${Math.max(1, mins)} min`;
+  if (mins < 60) return t("common.minutesShort", { count: Math.max(1, mins) });
   const hours = mins / 60;
-  return hours >= 10 ? `${Math.round(hours)}h` : `${hours.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}h`;
+  return hours >= 10
+    ? t("common.hoursShort", { value: Math.round(hours) })
+    : t("common.hoursShort", { value: formatNumber(hours, { maximumFractionDigits: 1 }) });
 }
 
 export function formatSessionHms(ms: number): string {
@@ -702,11 +704,11 @@ export function formatSessionHms(ms: number): string {
 /** Finished session length, without seconds: "1h 30min", "45 min". */
 export function formatSessionShort(ms: number): string {
   const min = Math.floor(Math.max(0, ms) / 60000);
-  if (min < 1) return "menos de 1 min";
+  if (min < 1) return t("common.lessThanOneMin");
   const h = Math.floor(min / 60);
   const m = min % 60;
-  if (h === 0) return `${m} min`;
-  return m === 0 ? `${h}h` : `${h}h ${String(m).padStart(2, "0")}min`;
+  if (h === 0) return t("common.minutesShort", { count: m });
+  return m === 0 ? t("common.hoursShort", { value: h }) : t("common.hoursMinutes", { hours: h, minutes: String(m).padStart(2, "0") });
 }
 
 // Store paths only, never decoded image data. A change of source or title
@@ -768,19 +770,19 @@ export function resolveGameArtwork(
 }
 
 export function providerDisplayName(provider: GameProviderId): string {
-  const map: Record<GameProviderId, string> = {
-    steam: "Steam",
-    epic: "Epic Games",
-    xbox: "Xbox / Game Pass",
-    emulator: "Emulador",
-    ubisoft: "Ubisoft",
-    ea: "EA App",
-    gog: "GOG Galaxy",
-    riot: "Riot Games",
-    battlenet: "Battle.net",
-    itch: "itch.io",
-    manual: "PC Manual",
-    windows_app: "Windows App",
-  };
-  return map[provider] ?? provider;
+  switch (provider) {
+    case "steam": return t("provider.steam");
+    case "epic": return t("provider.epic");
+    case "xbox": return t("provider.xbox");
+    case "emulator": return t("provider.emulator");
+    case "ubisoft": return t("provider.ubisoft");
+    case "ea": return t("provider.ea");
+    case "gog": return t("provider.gog");
+    case "riot": return t("provider.riot");
+    case "battlenet": return t("provider.battlenet");
+    case "itch": return t("provider.itch");
+    case "manual": return t("provider.manual");
+    case "windows_app": return t("provider.windows_app");
+    default: return provider;
+  }
 }

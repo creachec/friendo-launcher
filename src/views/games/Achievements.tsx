@@ -3,6 +3,7 @@ import { Lock, Medal, Trophy } from "lucide-preact";
 import type { AchievementRecord, GameAchievementsSummary, RaFriendComparison } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { formatDate, formatNumber, localizeError, t } from "../../i18n";
 import { useFocusable } from "../../nav/focus";
 import { popScreen, pushScreen } from "../../nav/router";
 import { stageGameId } from "../../shell/stage";
@@ -13,7 +14,7 @@ import {
   cachedVoice,
   gameKey,
   linkedGame,
-  platforms,
+  platformDisplayName,
   usePlayer,
   type VoiceGame,
   type VoiceTrophy,
@@ -40,7 +41,7 @@ export function AchievementsOverview(p: { embedded?: boolean }) {
       {friends.length > 0 && (
         <>
           <h2 class="shelf-title" style={{ margin: "2.5rem 0 1rem" }}>
-            Amigos no RetroAchievements
+            {t("achievements.raFriends")}
           </h2>
           <div class="list">
             {friends.map((f) => (
@@ -61,10 +62,10 @@ function FriendRow({ friend }: { friend: RaFriendComparison }) {
       <span class="list-main">
         <span class="list-title">{friend.username}</span>
         <span class="list-sub">
-          {friend.unlockedCount} conquistas · {friend.masteredTitles.length} jogos dominados
+          {t("achievements.raFriendSub", { unlocked: friend.unlockedCount, mastered: friend.masteredTitles.length })}
         </span>
       </span>
-      <span class="list-end t-num">{friend.points} pts</span>
+      <span class="list-end t-num">{t("common.pointsShort", { count: friend.points })}</span>
     </div>
   );
 }
@@ -88,20 +89,19 @@ function AchievementRow({
       </span>
       <span class="list-main">
         <span class="list-title">{a.title}</span>
-        <span class="list-sub">{a.description || "Conquista secreta"}</span>
+        <span class="list-sub">{a.description || t("achievements.secret")}</span>
       </span>
       <span class="list-end">
-        {a.points > 0 && <span class="t-num">{a.points} pts</span>}
+        {a.points > 0 && <span class="t-num">{t("common.pointsShort", { count: a.points })}</span>}
         {a.rarityPct != null && (
           <span class="t-caption t-num">
-            {a.rarityPct.toLocaleString("pt-BR", { maximumFractionDigits: 1, minimumFractionDigits: 1 })}% dos
-            jogadores
+            {t("achievements.rarity", { pct: formatNumber(a.rarityPct, { maximumFractionDigits: 1, minimumFractionDigits: 1 }) })}
           </span>
         )}
         {a.unlocked && a.unlockedAt ? (
-          <span class="t-caption">{new Date(a.unlockedAt).toLocaleDateString("pt-BR")}</span>
+          <span class="t-caption">{formatDate(a.unlockedAt)}</span>
         ) : !a.unlocked ? (
-          <span class="t-caption">Bloqueada</span>
+          <span class="t-caption">{t("achievements.locked")}</span>
         ) : null}
       </span>
     </div>
@@ -135,7 +135,7 @@ function GameAchievements({ gameId }: { gameId: string }) {
           ? achievements.value.map((s) => (s.gameId === gameId ? summary : s))
           : [...achievements.value, summary];
       } catch (e) {
-        if (active) setError(String(e instanceof Error ? e.message : e));
+        if (active) setError(localizeError(e));
       }
     })();
     return () => {
@@ -157,8 +157,8 @@ function GameAchievements({ gameId }: { gameId: string }) {
   );
   return (
     <Page
-      kicker="Conquistas"
-      title={game?.title ?? data?.gameTitle ?? "Jogo"}
+      kicker={t("nav.achievements")}
+      title={game?.title ?? data?.gameTitle ?? t("common.gameFallback")}
       aside={
         data ? (
           <span class="t-num">
@@ -170,22 +170,22 @@ function GameAchievements({ gameId }: { gameId: string }) {
       {error && (
         <p class="t-body">
           {data
-            ? `Sem atualizar agora (${error}). Mostrando o que foi salvo.`
-            : `Não foi possível carregar: ${error}`}
+            ? t("achievements.offlineCachedError", { error })
+            : t("achievements.loadError", { error })}
         </p>
       )}
-      {!data && !error && <p class="t-body">Carregando conquistas…</p>}
+      {!data && !error && <p class="t-body">{t("achievements.loading")}</p>}
       {data && (
         <>
           <div class="progress" style={{ marginBottom: "1.5rem" }}>
             <span style={{ width: `${pct(data)}%` }} />
           </div>
-          <div class="chip-row" role="toolbar" aria-label="Filtro">
+          <div class="chip-row" role="toolbar" aria-label={t("achievements.filterAria")}>
             {(
               [
-                ["all", "Todas", data.total],
-                ["unlocked", "Desbloqueadas", data.unlocked],
-                ["locked", "Bloqueadas", data.total - data.unlocked],
+                ["all", t("achievements.filter.all"), data.total],
+                ["unlocked", t("achievements.filter.unlocked"), data.unlocked],
+                ["locked", t("achievements.filter.locked"), data.total - data.unlocked],
               ] as Array<[Filter, string, number]>
             ).map(([id, label, count]) => (
               <Chip
@@ -203,7 +203,7 @@ function GameAchievements({ gameId }: { gameId: string }) {
             {sorted.map((a, i) => (
               <AchievementRow key={a.id} a={a} autoFocus={i === 0} />
             ))}
-            {sorted.length === 0 && <p class="t-caption">Nada aqui.</p>}
+            {sorted.length === 0 && <p class="t-caption">{t("common.nothingHere")}</p>}
           </div>
         </>
       )}
@@ -244,7 +244,7 @@ function VoiceDetails({ owner, game }: { owner: string; game: VoiceGame }) {
   const progress = total && earned != null ? pct({ unlocked: earned, total }) : null;
   return (
     <Page
-      kicker={`Friendo Voice · ${platforms[game.provider] || game.provider}`}
+      kicker={`${t("nav.voice")} · ${platformDisplayName(game.provider)}`}
       title={game.name}
       aside={
         progress != null && (
@@ -261,23 +261,29 @@ function VoiceDetails({ owner, game }: { owner: string; game: VoiceGame }) {
       )}
       <p class="t-body">
         {[
-          game.total_ms != null ? duration(game.total_ms) + " de jogo" : "",
-          game.recent_ms ? duration(game.recent_ms) + " nos últimos 14 dias" : "",
-          game.last_played_at ? "Última partida em " + new Date(game.last_played_at).toLocaleDateString("pt-BR") : "",
+          game.total_ms != null ? t("achievements.playTime", { duration: duration(game.total_ms) }) : "",
+          game.recent_ms ? t("achievements.recent14Days", { duration: duration(game.recent_ms) }) : "",
+          game.last_played_at ? t("achievements.lastSessionOn", { date: formatDate(game.last_played_at) }) : "",
         ]
           .filter(Boolean)
           .join(" · ")}
       </p>
       {rows?.length ? (
         <>
-          <div class="chip-row" role="toolbar" aria-label="Filtro">
-            {(["all", "unlocked", "locked"] as const).map((id, i) => (
+          <div class="chip-row" role="toolbar" aria-label={t("achievements.filterAria")}>
+            {(
+              [
+                ["all", t("achievements.filter.all")],
+                ["unlocked", t("achievements.filter.unlocked")],
+                ["locked", t("achievements.filter.locked")],
+              ] as const
+            ).map(([id, label]) => (
               <Chip
                 key={id}
                 id={"af:" + id}
                 group="ach-filter"
                 pressed={filter === id}
-                label={["Todas", "Desbloqueadas", "Bloqueadas"][i]}
+                label={label}
                 onConfirm={() => setFilter(id)}
               />
             ))}
@@ -289,7 +295,7 @@ function VoiceDetails({ owner, game }: { owner: string; game: VoiceGame }) {
                 autoFocus={i === 0}
                 a={{
                   id: "linked:" + i,
-                  title: a.title || "Troféu secreto",
+                  title: a.title || t("achievements.secretTrophy"),
                   unlocked: a.unlocked,
                   unlockedAt: a.date,
                   iconUrl: a.icon,
@@ -298,18 +304,18 @@ function VoiceDetails({ owner, game }: { owner: string; game: VoiceGame }) {
                 }}
               />
             ))}
-            {!items.length && <p class="t-body">Nenhum troféu com esse filtro.</p>}
+            {!items.length && <p class="t-body">{t("achievements.noTrophiesInFilter")}</p>}
           </div>
         </>
       ) : isPlayedTitle ? (
         <>
-          <p class="t-body">O PlayStation informa as horas de jogo e as listas de troféus separadamente.</p>
+          <p class="t-body">{t("achievements.psSeparateNote")}</p>
           {related?.map((set, i) => (
             <Button
               key={set.external_id}
               id={"ach:set:" + i}
               icon={Trophy}
-              label={`Ver troféus · ${set.achievements?.earned ?? 0} de ${set.achievements?.total ?? "?"}`}
+              label={t("achievements.viewTrophiesCount", { earned: set.achievements?.earned ?? 0, total: set.achievements?.total ?? "?" })}
               onConfirm={() => pushScreen("achievements", { owner, voiceKey: gameKey(set) }, { single: false })}
             />
           ))}
@@ -317,17 +323,17 @@ function VoiceDetails({ owner, game }: { owner: string; game: VoiceGame }) {
       ) : (
         <p class="t-body">
           {!canQuery
-            ? "A plataforma não informou troféus para este jogo."
+            ? t("achievements.platformNoTrophies")
             : rows === undefined
-              ? "Carregando troféus…"
+              ? t("achievements.loadingTrophies")
               : rows === null
-                ? "Os detalhes não estão disponíveis agora."
+                ? t("achievements.detailsUnavailable")
                 : total
-                  ? "A plataforma compartilhou apenas o total de troféus."
-                  : "A plataforma não enviou uma lista de troféus."}
+                  ? t("achievements.platformTotalOnly")
+                  : t("achievements.platformNoList")}
         </p>
       )}
-      <Button id="ach:hub" label="Voltar" onConfirm={() => popScreen()} />
+      <Button id="ach:hub" label={t("common.back")} onConfirm={() => popScreen()} />
     </Page>
   );
 }
@@ -339,8 +345,8 @@ function LinkedDetails({ owner, id }: { owner: string; id: string }) {
   return game ? (
     <VoiceDetails key={owner + id} owner={owner} game={game} />
   ) : (
-    <Page title="Troféus">
-      <p class="t-body">{busy ? "Carregando…" : "Jogo indisponível para este perfil."}</p>
+    <Page title={t("nav.trophies")}>
+      <p class="t-body">{busy ? t("common.loading") : t("achievements.gameUnavailableForProfile")}</p>
     </Page>
   );
 }

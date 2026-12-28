@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Pause, Play, RotateCcw, Volume1, Volume2, VolumeX } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import type { Action } from "../../nav/actions";
+import { t } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
 import { useHints, type Hint } from "../../ui/hints";
@@ -57,13 +58,15 @@ export function playerCommand(a: Action): PlayerCommand | null {
   }
 }
 
-const VIDEO_HINTS: Hint[] = [
-  { action: "confirm", label: "Tocar / pausar" },
-  { action: "left", label: "−10 s" },
-  { action: "right", label: "+10 s" },
-  { action: "options", label: "Do início" },
-  { action: "search", label: "Sem som" },
-];
+function videoHints(): Hint[] {
+  return [
+    { action: "confirm", label: t("viewer.playPause") },
+    { action: "left", label: "−10 s" },
+    { action: "right", label: "+10 s" },
+    { action: "options", label: t("viewer.fromStart") },
+    { action: "search", label: t("viewer.muted") },
+  ];
+}
 
 /**
  * Full-screen picture or video (screenshots, replays, gallery), inside the
@@ -141,17 +144,17 @@ export function ImageViewer({ entry }: ScreenProps) {
         const next = Math.round(Math.min(1, Math.max(0, v.volume + c.by)) * 10) / 10;
         v.volume = next;
         v.muted = next === 0;
-        showFlash(`Volume ${Math.round(next * 100)}%`);
+        showFlash(t("viewer.volumeFlash", { pct: Math.round(next * 100) }));
         break;
       }
       case "restart":
         v.currentTime = 0;
         void v.play().catch(() => { if (video.current === v && v.error) setBroken(true); });
-        showFlash("Do início");
+        showFlash(t("viewer.fromStart"));
         break;
       case "mute":
         v.muted = !v.muted;
-        showFlash(v.muted ? "Sem som" : "Com som");
+        showFlash(v.muted ? t("viewer.muted") : t("viewer.unmuted"));
         break;
     }
   };
@@ -206,11 +209,11 @@ export function ImageViewer({ entry }: ScreenProps) {
   }, [i]);
 
   useHints([
-    ...(broken && capture ? [{ action: "confirm" as const, label: "Abrir no Windows" }] : isVideo ? VIDEO_HINTS : []),
+    ...(broken && capture ? [{ action: "confirm" as const, label: t("viewer.openInWindows") }] : isVideo ? videoHints() : []),
     ...(count > 1
       ? [
-          { action: "lb" as const, label: "Anterior" },
-          { action: "rb" as const, label: "Próxima" },
+          { action: "lb" as const, label: t("viewer.prev") },
+          { action: "rb" as const, label: t("viewer.next") },
         ]
       : []),
   ]);
@@ -231,12 +234,12 @@ export function ImageViewer({ entry }: ScreenProps) {
       class={`viewer ${isVideo && !chromeVisible ? "is-idle" : ""}`}
       ref={ref}
       {...props}
-      data-hint-confirm={broken && capture ? "Abrir no Windows" : isVideo ? "Tocar / pausar" : ""}
+      data-hint-confirm={broken && capture ? t("viewer.openInWindows") : isVideo ? t("viewer.playPause") : ""}
       onMouseMove={isVideo ? wake : undefined}
     >
       {broken ? (
-        <div class="viewer-error"><p>Este formato não abriu no player do launcher.</p>
-          {capture && <button class="btn btn-primary" type="button" onClick={openOriginal}>Abrir no Windows</button>}
+        <div class="viewer-error"><p>{t("viewer.unsupportedFormat")}</p>
+          {capture && <button class="btn btn-primary" type="button" onClick={openOriginal}>{t("viewer.openInWindows")}</button>}
         </div>
       ) : isVideo ? (
         <video
@@ -290,16 +293,16 @@ export function ImageViewer({ entry }: ScreenProps) {
       {isVideo && flash && <div class="vplayer-flash t-num">{flash}</div>}
       {isVideo && !broken && (
         <div class="vplayer glass">
-          <button type="button" class="vplayer-btn" tabIndex={-1} onClick={() => run({ kind: "toggle" })} aria-label={playing ? "Pausar" : "Tocar"}>
+          <button type="button" class="vplayer-btn" tabIndex={-1} onClick={() => run({ kind: "toggle" })} aria-label={playing ? t("viewer.pause") : t("viewer.play")}>
             {ended ? <RotateCcw /> : playing ? <Pause /> : <Play />}
           </button>
           <span class="vplayer-time t-num">{formatClock(time)}</span>
-          <div class="vplayer-track" onClick={seekTo} role="slider" aria-valuemin={0} aria-valuemax={duration} aria-valuenow={time} aria-label="Posição do vídeo">
+          <div class="vplayer-track" onClick={seekTo} role="slider" aria-valuemin={0} aria-valuemax={duration} aria-valuenow={time} aria-label={t("viewer.positionAria")}>
             <div class="vplayer-fill" style={{ width: `${pct}%` }} />
             <div class="vplayer-knob" style={{ left: `${pct}%` }} />
           </div>
           <span class="vplayer-time t-num">{formatClock(duration)}</span>
-          <button type="button" class="vplayer-btn" tabIndex={-1} onClick={() => run({ kind: "mute" })} aria-label="Som">
+          <button type="button" class="vplayer-btn" tabIndex={-1} onClick={() => run({ kind: "mute" })} aria-label={t("viewer.soundAria")}>
             <VolIcon />
           </button>
           <span class="vplayer-vol t-num">{muted ? "0" : Math.round(volume * 100)}%</span>

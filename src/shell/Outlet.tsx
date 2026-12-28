@@ -1,5 +1,6 @@
 import type { ComponentType } from "preact";
 import { useEffect, useRef } from "preact/hooks";
+import { t } from "../i18n";
 import { ScreenKeyContext } from "../nav/dispatch";
 import { forgetScreen, recoverFocus } from "../nav/focus";
 import { screenStack, screenVisibility, type ScreenEntry } from "../nav/router";
@@ -13,8 +14,8 @@ export type ScreenRegistry = Record<string, ComponentType<ScreenProps>>;
 function Missing({ entry }: ScreenProps) {
   return (
     <div class="empty glass">
-      <div class="t-section">Tela indisponível</div>
-      <div class="t-caption">“{entry.id}” não existe nesta versão.</div>
+      <div class="t-section">{t("shell.screenUnavailable")}</div>
+      <div class="t-caption">{t("shell.screenMissingInVersion", { id: entry.id })}</div>
     </div>
   );
 }

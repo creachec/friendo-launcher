@@ -1,5 +1,6 @@
 import { signal } from "@preact/signals";
 import { useContext, useEffect } from "preact/hooks";
+import { t } from "../i18n";
 import type { Action } from "../nav/actions";
 import { ScreenKeyContext } from "../nav/dispatch";
 
@@ -38,6 +39,6 @@ export function mergeHints(screen: Hint[], focused: Partial<Record<Action, strin
   for (const [action, label] of Object.entries(focused) as Array<[Action, string]>) {
     if (label) map.set(action, label);
   }
-  if (canGoBack && !map.has("back")) map.set("back", "Voltar");
+  if (canGoBack && !map.has("back")) map.set("back", t("common.back"));
   return ORDER.filter((a) => map.has(a)).map((a) => ({ action: a, label: map.get(a)! }));
 }

@@ -3,6 +3,7 @@ import { ArrowBigUp, Check, ClipboardPaste, Delete, Space } from "lucide-preact"
 import type { ComponentType } from "preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { t } from "../../i18n";
 import { soundEngine } from "../../audio/soundEngine";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
@@ -39,7 +40,7 @@ function Key(p: { id: string; label?: string; icon?: Icon; wide?: number; active
       class={`kb-key ${p.primary ? "kb-primary" : ""}`}
       aria-pressed={p.active ? "true" : undefined}
       style={p.wide ? { gridColumn: `span ${p.wide}` } : undefined}
-      data-hint-confirm={p.hint ?? "Digitar"}
+      data-hint-confirm={p.hint ?? t("common.type")}
     >
       {I && <I strokeWidth={iconStroke()} />}
       {p.label}
@@ -88,7 +89,7 @@ export function KeyboardScreen({ entry }: ScreenProps) {
   const pasteText = (raw: string | null | undefined) => {
     const cleaned = cleanPasted(raw ?? "");
     if (!cleaned) {
-      pushToast({ kind: "info", title: "Área de transferência vazia" });
+      pushToast({ kind: "info", title: t("keyboard.emptyClipboard") });
       return;
     }
     soundEngine.playConfirm();
@@ -168,10 +169,10 @@ export function KeyboardScreen({ entry }: ScreenProps) {
     return false;
   });
   useHints([
-    { action: "options", label: "Apagar" },
-    { action: "search", label: "Espaço" },
+    { action: "options", label: t("keyboard.erase") },
+    { action: "search", label: t("keyboard.space") },
     { action: "start", label: p.submitLabel },
-    { action: "back", label: "Cancelar" },
+    { action: "back", label: t("common.cancel") },
   ]);
 
   const rows = mode === "sym" ? SYMBOLS : LETTERS;
@@ -182,7 +183,7 @@ export function KeyboardScreen({ entry }: ScreenProps) {
       <div class="kb panel-strong" role="dialog" aria-label={p.title}>
         <div class="kb-head">
           <div class="t-label">{p.title}</div>
-          <span class="t-caption">Ctrl+V para colar</span>
+          <span class="t-caption">{t("keyboard.pasteHint")}</span>
         </div>
         <div class="kb-field" aria-live="polite">
           {shown ? <span>{shown}</span> : <span class="form-placeholder">{p.placeholder}</span>}
@@ -192,17 +193,17 @@ export function KeyboardScreen({ entry }: ScreenProps) {
           {mode === "acc"
             ? ACCENTS.map((ch) => <Key key={ch} id={`kb:${ch}`} label={caps ? ch.toUpperCase() : ch} onPress={() => type(ch)} />)
             : rows.flat().map((ch) => <Key key={ch} id={`kb:${ch}`} label={caps ? ch.toUpperCase() : ch} onPress={() => type(ch)} />)}
-          <Key id="kb:caps" icon={ArrowBigUp} label="Maiúsc." wide={2} active={caps} hint="Maiúsculas" onPress={() => setCaps((c) => !c)} />
+          <Key id="kb:caps" icon={ArrowBigUp} label={t("keyboard.caps")} wide={2} active={caps} hint={t("keyboard.capsHint")} onPress={() => setCaps((c) => !c)} />
           <Key
             id="kb:mode"
             label={mode === "abc" ? "#+=" : mode === "sym" ? "áéí" : "abc"}
             wide={1}
-            hint="Trocar teclas"
+            hint={t("keyboard.switchKeys")}
             onPress={() => setMode((m) => (m === "abc" ? "sym" : m === "sym" ? "acc" : "abc"))}
           />
-          <Key id="kb:paste" icon={ClipboardPaste} label="Colar" wide={2} hint="Colar (Ctrl+V)" onPress={() => void pasteFromClipboard()} />
-          <Key id="kb:space" icon={Space} label="Espaço" wide={2} onPress={() => type(" ")} />
-          <Key id="kb:del" icon={Delete} label="Apagar" wide={1} hint="Apagar" onPress={erase} />
+          <Key id="kb:paste" icon={ClipboardPaste} label={t("keyboard.paste")} wide={2} hint={t("keyboard.pasteBtnHint")} onPress={() => void pasteFromClipboard()} />
+          <Key id="kb:space" icon={Space} label={t("keyboard.space")} wide={2} onPress={() => type(" ")} />
+          <Key id="kb:del" icon={Delete} label={t("keyboard.erase")} wide={1} hint={t("keyboard.erase")} onPress={erase} />
           <Key id="kb:ok" icon={Check} label={p.submitLabel} wide={2} primary hint={p.submitLabel} onPress={submit} />
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
+import { locale, t } from "../i18n";
 import type { Action } from "../nav/actions";
 import { dispatchAction } from "../nav/dispatch";
 import { activeScreenRoot, focusedId } from "../nav/focus";
@@ -22,6 +23,8 @@ function focusedElementHints(): Partial<Record<Action, string>> {
 export function HintBar() {
   const key = topScreen.value?.key ?? "";
   const currentFocus = focusedId.value;
+  // Subscribe to locale changes so default hints (e.g. Back) and focused attributes update live.
+  void locale.value;
   const [, setHintTick] = useState(0);
 
   // Refresh the hint bar when the currently focused control updates its label/hint in place
@@ -45,7 +48,7 @@ export function HintBar() {
   const hints = mergeHints(screenHints.value[key] ?? [], focusedElementHints(), screenStack.value.length > 1);
   if (hints.length === 0) return null;
   return (
-    <div class="hints" role="status" aria-label="Botões">
+    <div class="hints" role="status" aria-label={t("common.buttons")}>
       {hints.map((h) => (
         // A real button: with mouse or touch the hints are how you reach Menu, Back...
         <button type="button" class="hint" key={h.action} tabIndex={-1} onClick={() => dispatchAction(h.action)}>

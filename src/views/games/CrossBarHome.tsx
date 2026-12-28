@@ -22,6 +22,7 @@ import {
 } from "lucide-preact";
 import type { GameRecord } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
+import { compareLocale, locale, t, type TranslationKey } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, focusedId, useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
@@ -70,14 +71,22 @@ interface XbCategory {
   icon: Icon;
 }
 
-export const XB_CATEGORIES: XbCategory[] = [
-  { id: "inicio", label: "Jogos", icon: Gamepad2 },
-  { id: "conquistas", label: "Conquistas", icon: Trophy },
-  { id: "voice", label: "Friendo Voice", icon: Headphones },
-  { id: "midia", label: "Mídia", icon: Images },
-  { id: "apps", label: "Apps", icon: AppWindow },
-  { id: "ajustes", label: "Ajustes", icon: Settings },
+const XB_CATEGORY_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: Icon }> = [
+  { id: "inicio", labelKey: "nav.games", icon: Gamepad2 },
+  { id: "conquistas", labelKey: "nav.achievements", icon: Trophy },
+  { id: "voice", labelKey: "nav.voice", icon: Headphones },
+  { id: "midia", labelKey: "nav.media", icon: Images },
+  { id: "apps", labelKey: "nav.apps", icon: AppWindow },
+  { id: "ajustes", labelKey: "nav.settings", icon: Settings },
 ];
+
+export const XB_CATEGORIES: XbCategory[] = XB_CATEGORY_DEFS.map((c) => ({
+  id: c.id,
+  icon: c.icon,
+  get label() {
+    return t(c.labelKey);
+  },
+}));
 
 /** The dock's "biblioteca" is part of "Jogos" here. */
 export function crossBarCategory(section: string): string {
@@ -89,9 +98,9 @@ const lastInCategory = new Map<string, string>();
 
 function gameMeta(g: GameRecord): string {
   const parts = [g.platformLabel || providerDisplayName(g.provider)];
-  if (playTime(g) > 0) parts.push(`${formatPlayTime(playTime(g))} jogadas`);
+  if (playTime(g) > 0) parts.push(t("home.playedTime", { time: formatPlayTime(playTime(g)) }));
   const pct = achievementPct(g);
-  if (pct !== null) parts.push(`${pct}% das conquistas`);
+  if (pct !== null) parts.push(t("home.achievementsPct", { pct }));
   return parts.join(" · ");
 }
 
@@ -101,30 +110,30 @@ function itemsFor(category: string): XbItem[] {
     title,
     meta,
     icon,
-    hintConfirm: "Abrir",
+    hintConfirm: t("common.open"),
     onConfirm: () => pushScreen("settings", { section }),
   });
   switch (category) {
     case "inicio": {
       const list = [...libraryGames.value].sort(
         // `lastPlayed` also counts play in Steam and other stores, like the other layouts.
-        (a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || a.sortKey.localeCompare(b.sortKey),
+        (a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || compareLocale(a.sortKey, b.sortKey),
       );
       const activeDownloads = activeDownloadsCount.value;
       const downloadsRow: XbItem = {
         id: "xb:downloads",
-        title: activeDownloads ? `Downloads (${activeDownloads})` : "Downloads",
-        meta: "Fila, fontes e descobrir jogos",
+        title: activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads"),
+        meta: t("home.downloadsMeta"),
         icon: Download,
-        hintConfirm: "Abrir",
+        hintConfirm: t("common.open"),
         onConfirm: () => pushScreen("downloads"),
       };
       if (list.length === 0) {
         return [
           {
             id: "xb:scan",
-            title: isScanning.value ? "Procurando seus jogos…" : "Procurar jogos",
-            meta: "Steam, Epic, Xbox, GOG, EA, Ubisoft, Battle.net e emuladores",
+            title: isScanning.value ? t("home.scanningTitle") : t("home.scanGames"),
+            meta: t("home.scanGamesMeta"),
             icon: RefreshCw,
             onConfirm: () => void scanLibraries(),
           },
@@ -138,7 +147,7 @@ function itemsFor(category: string): XbItem[] {
         icon: Gamepad2,
         art: resolveGameArtwork(g, "card"),
         game: g,
-        hintConfirm: "Jogar",
+        hintConfirm: t("common.play"),
         onConfirm: () => void playGame(g),
       }))];
     }
@@ -151,10 +160,10 @@ function itemsFor(category: string): XbItem[] {
       return [
         {
           id: "xb:ach:all",
-          title: "Visão geral",
-          meta: total > 0 ? `${unlocked} de ${total} desbloqueadas` : "Steam e RetroAchievements",
+          title: t("home.overview"),
+          meta: total > 0 ? t("home.unlockedOfTotal", { unlocked, total }) : t("home.steamAndRa"),
           icon: Trophy,
-          hintConfirm: "Abrir",
+          hintConfirm: t("common.open"),
           onConfirm: () => pushScreen("achievements"),
         },
         ...summaries.map((s) => {
@@ -162,10 +171,10 @@ function itemsFor(category: string): XbItem[] {
           return {
             id: `xb:ach:${s.gameId}`,
             title: s.gameTitle,
-            meta: `${s.unlocked} de ${s.total} · ${Math.round((s.unlocked / s.total) * 100)}%`,
+            meta: `${t("common.xOfY", { current: s.unlocked, total: s.total })} · ${Math.round((s.unlocked / s.total) * 100)}%`,
             icon: Trophy,
             art: resolveGameArtwork(g, "card"),
-            hintConfirm: "Ver conquistas",
+            hintConfirm: t("home.viewAchievements"),
             onConfirm: () => pushScreen("achievements", { gameId: s.gameId }, { single: false }),
           };
         }),
@@ -173,41 +182,41 @@ function itemsFor(category: string): XbItem[] {
     }
     case "voice": {
       if (!connected.value) {
-        return [settingsItem("contas", "Entrar no Friendo Voice", "Veja servidores, salas de voz e amigos", Headphones)];
+        return [settingsItem("contas", t("home.signInFriendoVoice"), t("home.signInFriendoVoiceMeta"), Headphones)];
       }
       return [
         {
           id: "xb:friends",
-          title: "Amigos",
-          meta: `${friendsOnline.value.length} online`,
+          title: t("nav.friends"),
+          meta: t("home.onlineCount", { count: friendsOnline.value.length }),
           icon: Users,
-          hintConfirm: "Abrir",
+          hintConfirm: t("common.open"),
           onConfirm: () => pushScreen("friends"),
         },
         ...guilds.value.map((g) => ({
           id: `xb:guild:${g.id}`,
           title: g.name,
-          meta: "Canais e salas de voz",
+          meta: t("home.channelsAndVoice"),
           icon: Headphones,
           art: g.iconUrl ?? undefined,
-          hintConfirm: "Abrir",
+          hintConfirm: t("common.open"),
           onConfirm: () => pushScreen("guild", { guildId: g.id }),
         })),
         {
           id: "xb:profile",
-          title: "Perfil e notificações",
-          meta: "Status, presença e mascotes",
+          title: t("home.profileAndNotifs"),
+          meta: t("home.profileAndNotifsMeta"),
           icon: UserRound,
-          hintConfirm: "Abrir",
+          hintConfirm: t("common.open"),
           onConfirm: () => pushScreen("profile"),
         },
       ];
     }
     case "midia":
       return [
-        { id: "xb:music", title: "Música", meta: "Suas músicas, tocando em todo o launcher", icon: Music, hintConfirm: "Abrir", onConfirm: () => pushScreen("music") },
-        { id: "xb:gallery", title: "Capturas e vídeos", meta: "Fotos tiradas durante os jogos", icon: Images, hintConfirm: "Abrir", onConfirm: () => pushScreen("gallery") },
-        { id: "xb:news", title: "Notícias", meta: "Dos feeds que você segue", icon: Newspaper, hintConfirm: "Abrir", onConfirm: () => pushScreen("news") },
+        { id: "xb:music", title: t("nav.music"), meta: t("home.musicMeta"), icon: Music, hintConfirm: t("common.open"), onConfirm: () => pushScreen("music") },
+        { id: "xb:gallery", title: t("home.capturesAndVideos"), meta: t("home.galleryMeta"), icon: Images, hintConfirm: t("common.open"), onConfirm: () => pushScreen("gallery") },
+        { id: "xb:news", title: t("nav.news"), meta: t("home.newsMeta"), icon: Newspaper, hintConfirm: t("common.open"), onConfirm: () => pushScreen("news") },
       ];
     case "apps": {
       const list = appEntries.value;
@@ -215,8 +224,8 @@ function itemsFor(category: string): XbItem[] {
         return [
           {
             id: "xb:apps:scan",
-            title: "Procurar apps",
-            meta: "Discord, Spotify, navegadores e o Friendo Voice aparecem aqui",
+            title: t("home.scanApps"),
+            meta: t("home.scanAppsMeta"),
             icon: RefreshCw,
             onConfirm: () => void scanLibraries(),
           },
@@ -229,21 +238,21 @@ function itemsFor(category: string): XbItem[] {
         icon: AppWindow,
         art: resolveGameArtwork(g, "card"),
         game: g,
-        hintConfirm: "Abrir",
+        hintConfirm: t("common.open"),
         onConfirm: () => void playGame(g),
       }));
     }
     default:
       return [
-        settingsItem("aparencia", "Aparência", "Tema, cores e layout", Palette),
-        settingsItem("tela", "Tela", "Tela cheia, área segura da TV, descanso", MonitorPlay),
-        settingsItem("som", "Som", "Efeitos, música e volume", Volume2),
-        settingsItem("controle", "Controle", "Botões, troca A/B, Guide no jogo", Gamepad2),
-        settingsItem("bibliotecas", "Bibliotecas", "Lojas, pastas de ROMs e emuladores", LibraryBig),
-        settingsItem("contas", "Contas", "Friendo Voice, RetroAchievements, Steam", UserRound),
-        settingsItem("notificacoes", "Notificações", "Avisos e não perturbe", Bell),
-        settingsItem("sistema", "Sistema", "Modo Gamer, backup e atualizações", Wrench),
-        settingsItem("dicas", "Dicas", "Como o launcher funciona", BookOpen),
+        settingsItem("aparencia", t("settings.section.aparencia"), t("home.settingsAppearanceMeta"), Palette),
+        settingsItem("tela", t("settings.section.tela"), t("home.settingsDisplayMeta"), MonitorPlay),
+        settingsItem("som", t("settings.section.som"), t("home.settingsSoundMeta"), Volume2),
+        settingsItem("controle", t("settings.section.controle"), t("home.settingsControllerMeta"), Gamepad2),
+        settingsItem("bibliotecas", t("settings.section.bibliotecas"), t("home.settingsLibrariesMeta"), LibraryBig),
+        settingsItem("contas", t("settings.section.contas"), t("home.settingsAccountsMeta"), UserRound),
+        settingsItem("notificacoes", t("settings.section.notificacoes"), t("home.settingsNotifsMeta"), Bell),
+        settingsItem("sistema", t("settings.section.sistema"), t("home.settingsSystemMeta"), Wrench),
+        settingsItem("dicas", t("settings.section.dicas"), t("home.settingsHintsMeta"), BookOpen),
       ];
   }
 }
@@ -270,9 +279,9 @@ function XbRow({ item, category, autoFocus }: { item: XbItem; category: string; 
       class="xb-item"
       role="button"
       aria-label={item.title}
-      data-hint-confirm={item.hintConfirm ?? "Abrir"}
-      data-hint-options={g ? "Opções" : undefined}
-      data-hint-select={g ? "Editar mídia" : undefined}
+      data-hint-confirm={item.hintConfirm ?? t("common.open")}
+      data-hint-options={g ? t("common.options") : undefined}
+      data-hint-select={g ? t("tile.editMedia") : undefined}
     >
       <span class="xb-thumb">{item.art ? <img src={item.art} alt="" loading="lazy" /> : <I strokeWidth={iconStroke()} />}</span>
       <span class="xb-text">
@@ -288,6 +297,7 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
   const index = XB_CATEGORIES.findIndex((c) => c.id === category);
   const items = useMemo(() => itemsFor(category), [
     category,
+    locale.value,
     libraryGames.value,
     achievements.value,
     appEntries.value,
@@ -344,9 +354,9 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
   });
 
   useHints([
-    { action: "lb", label: "Categoria" },
-    { action: "search", label: "Buscar" },
-    { action: "start", label: "Menu" },
+    { action: "lb", label: t("nav.category") },
+    { action: "search", label: t("common.search") },
+    { action: "start", label: t("common.menu") },
   ]);
 
   const preview = focusedItem?.game ? resolveGameArtwork(focusedItem.game, "hero") : undefined;
@@ -358,7 +368,7 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
         onOpenNotifications={() => pushScreen("profile", { section: "notificacoes" })}
       />
       {preview && <div class="xb-preview" key={preview} style={{ backgroundImage: `url("${preview}")` }} aria-hidden="true" />}
-      <nav class="xb-bar" aria-label="Categorias" style={{ "--xb-index": String(index) }}>
+      <nav class="xb-bar" aria-label={t("nav.categories")} style={{ "--xb-index": String(index) }}>
         {XB_CATEGORIES.map((c, i) => {
           const I = c.icon;
           return (

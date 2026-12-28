@@ -1,6 +1,7 @@
 import { computed, signal } from "@preact/signals";
 import type { DirectMessage, FriendEntry, GuildChannel, GuildSummary, VoiceCallState, VoiceMember } from "../types";
 import * as api from "../api/tauri";
+import { createLocalizedError, localizeError, t } from "../i18n";
 import { soundEngine } from "../audio/soundEngine";
 import { friends, messagesByChannel, profile, voiceCall } from "../state/appStore";
 import { pushToast } from "../ui/toast";
@@ -59,7 +60,7 @@ export async function loadGuilds(): Promise<void> {
     guilds.value = await api.listGuilds();
     guildsError.value = null;
   } catch (e) {
-    guildsError.value = String(e);
+    guildsError.value = localizeError(e);
   }
 }
 
@@ -130,17 +131,17 @@ export async function loadMessages(channelId: string): Promise<DirectMessage[]> 
 
 export async function send(channelId: string, content: string, extra?: { sketch?: string; netplayCode?: string; netplayGame?: string }): Promise<void> {
   if (extra?.netplayCode && !api.isTauriRuntime()) {
-    throw new Error("Envie convites pelo Friendo Launcher instalado.");
+    throw createLocalizedError("social.inviteRequiresInstalledApp");
   }
   const owner = profile.peek().userId;
   const msg = await api.sendMessage(channelId, content, extra?.sketch ?? null, extra?.netplayCode ?? null, extra?.netplayGame ?? null);
-  if (profile.peek().userId !== owner) throw new Error("A conta mudou durante o envio. Confira a conversa antes de reenviar.");
+  if (profile.peek().userId !== owner) throw createLocalizedError("social.accountChangedOnSend");
   if (extra?.netplayCode) {
     // An older backend may return an offline SQLite message, not a receipt.
     const firstDm = channelId.startsWith("dm:");
     if (!msg.id?.trim() || msg.id.startsWith("local_") || !msg.channelId || msg.channelId.startsWith("dm:") ||
         (!firstDm && msg.channelId !== channelId) || msg.netplayRoomCode !== extra.netplayCode) {
-      throw new Error("Convite sem confirmação. Confira a conversa antes de reenviar.");
+      throw createLocalizedError("social.inviteUnconfirmed");
     }
     if (firstDm) bindFirstDm(owner, channelId.slice(3), msg.channelId);
   }
@@ -235,7 +236,8 @@ function loadLivekit(): Promise<LkGlobal> {
     })
     .catch((e) => {
       lkPromise = null; // try again on the next join
-      throw new Error(`livekit-client não carregou: ${e instanceof Error ? e.message : e}`);
+      console.error("[LiveKit load error]", e);
+      throw createLocalizedError("social.livekitLoadFailed");
     });
   return lkPromise;
 }
@@ -558,7 +560,7 @@ async function connectAudio(access: { url: string; token: string }): Promise<voi
     }
     syncStreamsFromRoom(r);
     await r.localParticipant.setMicrophoneEnabled(!voiceCall.value.muted).catch(() => {
-      pushToast({ kind: "error", title: "Microfone indisponível", body: "Você entra ouvindo; confira a permissão do microfone." });
+      pushToast({ kind: "error", title: t("social.micUnavailableTitle"), body: t("social.micUnavailableBody") });
     });
     if (stale()) {
       if (room === r) room = null;
@@ -569,7 +571,7 @@ async function connectAudio(access: { url: string; token: string }): Promise<voi
   } catch (e) {
     if (stale()) return;
     voiceAudio.value = "unavailable";
-    pushToast({ kind: "error", title: "Sem áudio na sala", body: String(e instanceof Error ? e.message : e) });
+    pushToast({ kind: "error", title: t("social.noRoomAudioTitle"), body: localizeError(e) });
   }
 }
 
@@ -620,7 +622,7 @@ export async function joinRoom(channel: { id: string; name: string; guildId?: st
         if (leavingLocallyOp === op) leavingLocallyOp = null;
       }
     }
-    pushToast({ kind: "error", title: "Não foi possível entrar na sala", body: String(e) });
+    pushToast({ kind: "error", title: t("social.joinRoomFailed"), body: localizeError(e) });
   } finally {
     if (pendingChannelId === channel.id && !stale()) pendingChannelId = null;
   }

@@ -33,11 +33,13 @@ import {
 import type { ChirperMascot, DirectMessage, FriendEntry, GuildChannel, PresenceMode, VoiceMember } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
+import { compareLocale, formatDate, formatTime, locale, localizeBackendText, localizeError, t } from "../../i18n";
 import { focusById, useFocusable } from "../../nav/focus";
 import { useScreenActions } from "../../nav/dispatch";
 import { closeScreen, pushScreen } from "../../nav/router";
 import { settings, updateSettingsPatch, friends, games, messagesByChannel, notifications, profile, syncPlatformStats, voiceCall } from "../../state/appStore";
-import { platforms, recentLines, recentTime, recentInfo, usePlayer } from "../../state/player";
+import { platformDisplayName, recentLines, recentTime, recentInfo, usePlayer } from "../../state/player";
+import { chirperName, chirperTagline } from "../../theme/presets";
 import {
   attachStream,
   channelsByGuild,
@@ -81,15 +83,18 @@ import { pushToast } from "../../ui/toast";
 // ---------------------------------------------------------------------------
 // Small parts
 // ---------------------------------------------------------------------------
-const PRESENCE_LABEL: Record<string, string> = {
-  online: "Online",
-  away: "Ausente",
-  idle: "Ausente",
-  busy: "Ocupado",
-  dnd: "Ocupado",
-  invisible: "Invisível",
-  offline: "Offline",
-};
+function presenceLabel(presence: string): string {
+  switch (presence) {
+    case "online": return t("common.online");
+    case "away":
+    case "idle": return t("common.away");
+    case "busy":
+    case "dnd": return t("common.busy");
+    case "invisible": return t("common.invisible");
+    case "offline": return t("common.offline");
+    default: return presence;
+  }
+}
 
 function initials(name: string): string {
   return name
@@ -140,8 +145,8 @@ function Row(p: {
       {...props}
       type="button"
       class={`list-row ${p.class ?? ""}`}
-      data-hint-confirm={p.onConfirm ? p.hint ?? "Abrir" : ""}
-      data-hint-options={p.onOptions ? p.optionsHint ?? "Opções" : undefined}
+      data-hint-confirm={p.onConfirm ? p.hint ?? t("common.open") : ""}
+      data-hint-options={p.onOptions ? p.optionsHint ?? t("common.options") : undefined}
     >
       {p.thumb}
       <span class="list-main">
@@ -154,10 +159,10 @@ function Row(p: {
 }
 
 function friendSub(f: FriendEntry): string {
-  if (f.playingGameTitle) return `Jogando ${f.playingGameTitle}`;
-  if (f.inVoiceChannel) return `Na sala ${f.inVoiceChannel}`;
-  if (f.listeningTrack) return `Ouvindo ${f.listeningTrack}`;
-  return f.activityText || PRESENCE_LABEL[f.presence] || f.presence;
+  if (f.playingGameTitle) return t("social.playing", { game: f.playingGameTitle });
+  if (f.inVoiceChannel) return t("social.inRoom", { room: f.inVoiceChannel });
+  if (f.listeningTrack) return t("social.listening", { track: f.listeningTrack });
+  return f.activityText || presenceLabel(f.presence);
 }
 
 export function dmChannel(f: FriendEntry): string {
@@ -177,12 +182,12 @@ function NotConnected(p: { text?: string }) {
   return (
     <section class="empty glass">
       <Headphones class="big" strokeWidth={iconStroke()} />
-      <h1 class="t-section">Friendo Voice</h1>
+      <h1 class="t-section">{t("nav.voice")}</h1>
       <p class="t-body" style={{ margin: 0, color: "var(--text-dim)" }}>
-        {p.text ?? "Entre com sua conta para ver amigos, servidores, canais e salas de voz."}
+        {p.text ?? t("social.notConnectedDesc")}
       </p>
       <div class="hero-actions">
-        <Button id="fv:login" label="Entrar" icon={LogIn} variant="primary" onConfirm={() => pushScreen("settings", { section: "contas" })} />
+        <Button id="fv:login" label={t("common.enter")} icon={LogIn} variant="primary" onConfirm={() => pushScreen("settings", { section: "contas" })} />
       </div>
     </section>
   );
@@ -198,12 +203,12 @@ export function CallBar(p: { group?: string; hideOpen?: boolean }) {
   const g = p.group ?? "callbar";
   const audio = voiceAudio.value;
   return (
-    <section class="callbar glass" aria-label="Sala de voz">
+    <section class="callbar glass" aria-label={t("social.voiceRoomAria")}>
       <span class="callbar-icon">
         <Volume2 strokeWidth={iconStroke()} />
       </span>
       <div class="callbar-text">
-        <span class="t-label">{audio === "on" ? "Na sala" : audio === "connecting" ? "Conectando o áudio…" : "Na sala (sem áudio)"}</span>
+        <span class="t-label">{audio === "on" ? t("social.inVoiceRoom") : audio === "connecting" ? t("social.connectingAudio") : t("social.inVoiceNoAudio")}</span>
         <span class="t-title">{room.name}</span>
       </div>
       <div class="callbar-people">
@@ -214,10 +219,10 @@ export function CallBar(p: { group?: string; hideOpen?: boolean }) {
           ))}
       </div>
       <div class="hero-actions">
-        <Button id={`${g}:mute`} group={g} label={vc.muted ? "Ativar microfone" : "Mutar"} icon={vc.muted ? MicOff : Mic} onConfirm={() => void toggleMute()} />
-        <Button id={`${g}:deaf`} group={g} label={vc.deafened ? "Ouvir" : "Ensurdecer"} icon={vc.deafened ? HeadphoneOff : Headphones} onConfirm={() => void toggleDeafen()} />
-        {room.guildId && !p.hideOpen && <Button id={`${g}:open`} group={g} label="Abrir sala" icon={Users} onConfirm={() => pushScreen("guild", { guildId: room.guildId, channelId: room.channelId })} />}
-        <Button id={`${g}:leave`} group={g} label="Sair" icon={PhoneOff} onConfirm={() => void leaveRoom()} />
+        <Button id={`${g}:mute`} group={g} label={vc.muted ? t("social.unmuteMic") : t("social.mute")} icon={vc.muted ? MicOff : Mic} onConfirm={() => void toggleMute()} />
+        <Button id={`${g}:deaf`} group={g} label={vc.deafened ? t("social.undeafen") : t("social.deafen")} icon={vc.deafened ? HeadphoneOff : Headphones} onConfirm={() => void toggleDeafen()} />
+        {room.guildId && !p.hideOpen && <Button id={`${g}:open`} group={g} label={t("social.openRoom")} icon={Users} onConfirm={() => pushScreen("guild", { guildId: room.guildId, channelId: room.channelId })} />}
+        <Button id={`${g}:leave`} group={g} label={t("social.leave")} icon={PhoneOff} onConfirm={() => void leaveRoom()} />
       </div>
     </section>
   );
@@ -233,7 +238,7 @@ function GuildCard(p: { id: string; name: string; icon?: string | null; sub?: st
     onConfirm: () => pushScreen("guild", { guildId: p.id }),
   });
   return (
-    <button ref={ref} {...props} type="button" class="guild-card" data-hint-confirm="Abrir servidor">
+    <button ref={ref} {...props} type="button" class="guild-card" data-hint-confirm={t("social.openServerHint")}>
       <span class="guild-icon">{p.icon ? <img src={p.icon} alt="" loading="lazy" decoding="async" /> : <span>{initials(p.name)}</span>}</span>
       <span class="guild-name">{p.name}</span>
       {p.sub && <span class="t-caption">{p.sub}</span>}
@@ -251,14 +256,14 @@ export function VoiceSection() {
   return (
     <div class="section-pad voice-section">
       <div class="section-head" style={{ padding: "1rem 0 0.5rem" }}>
-        <h1 class="t-section">Friendo Voice</h1>
+        <h1 class="t-section">{t("nav.voice")}</h1>
         <span class="t-caption">{profile.value.displayName}</span>
       </div>
       <CallBar />
-      <h2 class="shelf-title list-head">Servidores</h2>
+      <h2 class="shelf-title list-head">{t("social.servers")}</h2>
       {guildsError.value && guilds.value.length === 0 ? (
         <p class="t-body" style={{ color: "var(--text-dim)" }}>
-          Não foi possível carregar os servidores: {guildsError.value}
+          {t("social.serversLoadError", { error: localizeError(guildsError.value) })}
         </p>
       ) : (
         <div class="guild-grid">
@@ -267,7 +272,7 @@ export function VoiceSection() {
           ))}
         </div>
       )}
-      <h2 class="shelf-title list-head">Amigos online · {online.length}</h2>
+      <h2 class="shelf-title list-head">{t("social.friendsOnlineCount", { count: online.length })}</h2>
       <div class="list">
         {online.slice(0, 8).map((f) => (
           <Row
@@ -277,15 +282,15 @@ export function VoiceSection() {
             thumb={<Avatar url={f.avatarUrl} name={f.displayName} presence={f.presence} />}
             title={f.displayName}
             sub={friendSub(f)}
-            hint="Conversar"
+            hint={t("social.chatHint")}
             onConfirm={() => openChat(dmChannel(f), f.displayName)}
           />
         ))}
-        {online.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>Ninguém online agora.</p>}
+        {online.length === 0 && <p class="t-body" style={{ color: "var(--text-dim)" }}>{t("social.nobodyOnline")}</p>}
       </div>
       <div class="hero-actions" style={{ marginTop: "1.5rem" }}>
-        <Button id="fv:friends" group="voice-more" label="Todos os amigos" icon={Users} onConfirm={() => pushScreen("friends")} />
-        <Button id="fv:profile" group="voice-more" label="Perfil e notificações" icon={UserRound} onConfirm={() => pushScreen("profile")} />
+        <Button id="fv:friends" group="voice-more" label={t("social.allFriends")} icon={Users} onConfirm={() => pushScreen("friends")} />
+        <Button id="fv:profile" group="voice-more" label={t("home.profileAndNotifs")} icon={UserRound} onConfirm={() => pushScreen("profile")} />
       </div>
     </div>
   );
@@ -298,7 +303,7 @@ export function FriendsPlayingShelf() {
   return (
     <section class="shelf">
       <header class="shelf-head">
-        <h2 class="shelf-title">Amigos jogando agora</h2>
+        <h2 class="shelf-title">{t("social.friendsPlayingNow")}</h2>
         <span class="t-caption t-num">{list.length}</span>
       </header>
       <div class="friend-strip">
@@ -311,7 +316,7 @@ export function FriendsPlayingShelf() {
             thumb={<Avatar url={f.avatarUrl} name={f.displayName} presence={f.presence} />}
             title={f.displayName}
             sub={f.playingGameTitle}
-            hint="Conversar"
+            hint={t("social.chatHint")}
             onConfirm={() => openChat(dmChannel(f), f.displayName)}
           />
         ))}
@@ -323,13 +328,21 @@ export function FriendsPlayingShelf() {
 // ---------------------------------------------------------------------------
 // Chat (text channel or DM)
 // ---------------------------------------------------------------------------
-const QUICK_REPLIES = ["GG!", "Bora jogar?", "Já volto", "Tô entrando", "👍"];
+function quickReplies(): string[] {
+  return [
+    t("social.quickReply.0"),
+    t("social.quickReply.1"),
+    t("social.quickReply.2"),
+    t("social.quickReply.3"),
+    t("social.quickReply.4"),
+  ];
+}
 
 function time(ts: number): string {
   const d = new Date(ts);
   const today = new Date();
-  const hm = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-  return d.toDateString() === today.toDateString() ? hm : `${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} ${hm}`;
+  const hm = formatTime(d, { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === today.toDateString() ? hm : `${formatDate(d, { day: "2-digit", month: "2-digit" })} ${hm}`;
 }
 
 function MessageRow({ m, mine }: { m: DirectMessage; mine: boolean }) {
@@ -338,7 +351,7 @@ function MessageRow({ m, mine }: { m: DirectMessage; mine: boolean }) {
   const onConfirm = invite
     ? () => pushScreen("netplay", { invite: invite.host ? `${invite.code}@${invite.host}` : invite.code, gameTitle: invite.game })
     : m.sketchDataUrl
-      ? () => pushScreen("viewer", { images: [m.sketchDataUrl], captions: [`Desenho de ${m.authorName}`], index: 0 }, { overlay: true })
+      ? () => pushScreen("viewer", { images: [m.sketchDataUrl], captions: [t("social.sketchBy", { author: m.authorName })], index: 0 }, { overlay: true })
       : undefined;
   const { ref, props } = useFocusable<HTMLDivElement>({ id: `msg:${m.id}`, group: "chat-msgs", onConfirm });
   return (
@@ -346,7 +359,7 @@ function MessageRow({ m, mine }: { m: DirectMessage; mine: boolean }) {
       ref={ref}
       {...props}
       class={`msg ${mine ? "mine" : ""}`}
-      data-hint-confirm={invite ? "Entrar na sala" : m.sketchDataUrl ? "Ver desenho" : ""}
+      data-hint-confirm={invite ? t("social.joinRoomHint") : m.sketchDataUrl ? t("social.viewSketchHint") : ""}
     >
       <Avatar url={m.authorAvatar} name={m.authorName} />
       <div class="msg-body">
@@ -355,13 +368,13 @@ function MessageRow({ m, mine }: { m: DirectMessage; mine: boolean }) {
           <span class="t-caption t-num">{time(m.timestamp)}</span>
         </div>
         {text && <p class="msg-text">{text}</p>}
-        {m.sketchDataUrl && <img class="msg-sketch" src={m.sketchDataUrl} alt="Desenho do Pictoverse" />}
+        {m.sketchDataUrl && <img class="msg-sketch" src={m.sketchDataUrl} alt={t("social.sketchAlt")} />}
         {invite && (
           <div class="msg-invite">
             <Gamepad2 strokeWidth={iconStroke()} />
             <span>
-              <b>{invite.game ?? "Jogar junto"}</b>
-              <span class="t-caption"> · sala {invite.code}</span>
+              <b>{invite.game ?? t("organizer.playTogether")}</b>
+              <span class="t-caption">{t("social.roomCodeLabel", { code: invite.code })}</span>
             </span>
           </div>
         )}
@@ -381,7 +394,7 @@ export function ChatPanel(p: { channelId: string; title: string; focusComposer?:
     const stopTracking = trackPendingDm(p.channelId);
     setLoading(!messagesByChannel.value[p.channelId]);
     loadMessages(p.channelId)
-      .catch((e) => pushToast({ kind: "error", title: "Mensagens indisponíveis", body: String(e) }))
+      .catch((e) => pushToast({ kind: "error", title: t("social.messagesUnavailable"), body: localizeError(e) }))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
@@ -396,13 +409,13 @@ export function ChatPanel(p: { channelId: string; title: string; focusComposer?:
   }, [list?.length]);
 
   const write = async (initial = "") => {
-    const text = await askText({ title: `Mensagem para ${p.title}`, initial, submitLabel: "Enviar", maxLength: 2000 });
+    const text = await askText({ title: t("social.messageTo", { title: p.title }), initial, submitLabel: t("common.send"), maxLength: 2000 });
     if (!text?.trim()) return;
     try {
       await send(p.channelId, text.trim());
       focusById("chat:write", { silent: true });
     } catch (e) {
-      pushToast({ kind: "error", title: "Não foi enviada", body: String(e) });
+      pushToast({ kind: "error", title: t("social.notSent"), body: localizeError(e) });
     }
   };
 
@@ -410,24 +423,24 @@ export function ChatPanel(p: { channelId: string; title: string; focusComposer?:
   return (
     <div class="chat">
       <div class="chat-log" ref={scroller}>
-        {loading && <p class="t-body chat-empty">Carregando…</p>}
-        {!loading && msgs.length === 0 && <p class="t-body chat-empty">Nenhuma mensagem ainda. Diga oi!</p>}
+        {loading && <p class="t-body chat-empty">{t("common.loading")}</p>}
+        {!loading && msgs.length === 0 && <p class="t-body chat-empty">{t("social.chatEmpty")}</p>}
         {msgs.map((m) => (
           <MessageRow key={m.id} m={m} mine={m.authorId === me} />
         ))}
       </div>
-      <div class="chat-compose" role="toolbar" aria-label="Escrever">
-        <Button id="chat:write" group="chat-compose" label="Escrever" icon={Send} variant="primary" autoFocus={p.focusComposer} onConfirm={() => void write()} />
-        <Button id="chat:draw" group="chat-compose" label="Desenhar" icon={PenLine} onConfirm={() => pushScreen("sketch", { channelId: p.channelId, title: p.title })} />
-        <Button id="chat:play" group="chat-compose" label="Convidar para jogar" icon={Gamepad2} onConfirm={() => pushScreen("netplay", { channelId: p.channelId, channelTitle: p.title, sharedChannel: p.sharedChannel })} />
-        {QUICK_REPLIES.map((q, i) => (
+      <div class="chat-compose" role="toolbar" aria-label={t("social.write")}>
+        <Button id="chat:write" group="chat-compose" label={t("social.write")} icon={Send} variant="primary" autoFocus={p.focusComposer} onConfirm={() => void write()} />
+        <Button id="chat:draw" group="chat-compose" label={t("social.draw")} icon={PenLine} onConfirm={() => pushScreen("sketch", { channelId: p.channelId, title: p.title })} />
+        <Button id="chat:play" group="chat-compose" label={t("social.inviteToPlay")} icon={Gamepad2} onConfirm={() => pushScreen("netplay", { channelId: p.channelId, channelTitle: p.title, sharedChannel: p.sharedChannel })} />
+        {quickReplies().map((q, i) => (
           <Chip
-            key={q}
+            key={i}
             id={`chat:q${i}`}
             group="chat-compose"
             label={q}
-            hint="Enviar"
-            onConfirm={() => void send(p.channelId, q).catch((e) => pushToast({ kind: "error", title: "Não foi enviada", body: String(e) }))}
+            hint={t("common.send")}
+            onConfirm={() => void send(p.channelId, q).catch((e) => pushToast({ kind: "error", title: t("social.notSent"), body: localizeError(e) }))}
           />
         ))}
       </div>
@@ -441,10 +454,10 @@ export function ChatScreen({ entry }: ScreenProps) {
   const channelId = requested.startsWith("dm:")
     ? friends.value.find((f) => f.id === requested.slice(3))?.channelId || requested
     : requested;
-  const title = String(entry.params.title ?? "Conversa");
-  useHints([{ action: "back", label: "Voltar" }]);
+  const title = String(entry.params.title ?? t("social.chatDefaultTitle"));
+  useHints([{ action: "back", label: t("common.back") }]);
   return (
-    <Page kicker="Friendo Voice · Conversa" title={title} class="chat-page">
+    <Page kicker={t("social.chatKicker")} title={title} class="chat-page">
       <ChatPanel channelId={channelId} title={title} focusComposer />
     </Page>
   );
@@ -474,7 +487,7 @@ function ChannelItem(p: { c: GuildChannel; active: boolean; autoFocus?: boolean;
         class="nav-item channel-item"
         aria-current={p.active ? "page" : undefined}
         data-here={here ? "" : undefined}
-        data-hint-confirm={voice ? (here ? "Abrir sala" : "Entrar na sala") : "Abrir"}
+        data-hint-confirm={voice ? (here ? t("social.openRoom") : t("social.joinRoomHint")) : t("common.open")}
       >
         <I strokeWidth={iconStroke()} />
         <span>{p.c.name}</span>
@@ -506,9 +519,9 @@ function MemberRow({ m, here }: { m: VoiceMember; here: boolean }) {
       group="room-members"
       thumb={<Avatar url={m.avatarUrl} name={m.name} speaking={speaking} />}
       title={m.name}
-      sub={speaking ? "Falando" : m.deafened ? "Sem som" : m.muted ? "Microfone desligado" : here ? "Na sala" : ""}
+      sub={speaking ? t("social.speaking") : m.deafened ? t("social.noAudio") : m.muted ? t("home.micMuted") : here ? t("social.inVoiceRoom") : ""}
       end={friend ? <Gamepad2 strokeWidth={iconStroke()} /> : m.deafened ? <HeadphoneOff strokeWidth={iconStroke()} /> : m.muted ? <MicOff strokeWidth={iconStroke()} /> : undefined}
-      hint="Convidar para jogar"
+      hint={t("social.inviteToPlay")}
       onConfirm={friend ? () => pushScreen("netplay", { channelId: dmChannel(friend), channelTitle: friend.displayName }) : undefined}
     />
   );
@@ -527,24 +540,24 @@ function RoomPanel({ c }: { c: GuildChannel }) {
   return (
     <div class="room">
       <div class="room-head">
-        <span class="t-label">Sala de voz</span>
+        <span class="t-label">{t("social.voiceRoomAria")}</span>
         <h2 class="t-section">{c.name}</h2>
-        <span class="t-caption">{members.length === 0 ? "Ninguém na sala" : `${members.length} ${members.length === 1 ? "pessoa" : "pessoas"}`}</span>
+        <span class="t-caption">{members.length === 0 ? t("social.nobodyInRoom") : t("common.peopleCount", { count: members.length })}</span>
       </div>
       <div class="hero-actions">
         {here ? (
           <>
-            <Button id="room:mute" group="room-actions" label={vc.muted ? "Ativar microfone" : "Mutar"} icon={vc.muted ? MicOff : Mic} onConfirm={() => void toggleMute()} />
-            <Button id="room:deaf" group="room-actions" label={vc.deafened ? "Ouvir" : "Ensurdecer"} icon={vc.deafened ? HeadphoneOff : Headphones} onConfirm={() => void toggleDeafen()} />
-            <Button id="room:leave" group="room-actions" label="Sair da sala" icon={PhoneOff} onConfirm={() => void leaveRoom().then(() => focusAfterRender("room:join"))} />
+            <Button id="room:mute" group="room-actions" label={vc.muted ? t("social.unmuteMic") : t("social.mute")} icon={vc.muted ? MicOff : Mic} onConfirm={() => void toggleMute()} />
+            <Button id="room:deaf" group="room-actions" label={vc.deafened ? t("social.undeafen") : t("social.deafen")} icon={vc.deafened ? HeadphoneOff : Headphones} onConfirm={() => void toggleDeafen()} />
+            <Button id="room:leave" group="room-actions" label={t("social.leaveRoom")} icon={PhoneOff} onConfirm={() => void leaveRoom().then(() => focusAfterRender("room:join"))} />
           </>
         ) : (
-          <Button id="room:join" group="room-actions" label="Entrar na sala" icon={Volume2} variant="primary" onConfirm={() => void joinRoom(c).then(() => focusAfterRender("room:mute"))} />
+          <Button id="room:join" group="room-actions" label={t("social.joinRoomHint")} icon={Volume2} variant="primary" onConfirm={() => void joinRoom(c).then(() => focusAfterRender("room:mute"))} />
         )}
       </div>
       {here && streams.value.length > 0 && (
         <>
-          <h3 class="shelf-title list-head">Transmitindo</h3>
+          <h3 class="shelf-title list-head">{t("social.streaming")}</h3>
           <div class="list">
             {streams.value.map((s) => {
               const watching = watchingStreamId.value === s.id;
@@ -558,10 +571,10 @@ function RoomPanel({ c }: { c: GuildChannel }) {
                       <MonitorPlay strokeWidth={iconStroke()} />
                     </span>
                   }
-                  title={`Transmissão de ${s.name.replace(/~tela$/, "")}`}
-                  sub={watching ? "Assistindo agora · abra para ver ou ajustar o som" : "Som e vídeo só abrem quando você escolher Assistir"}
-                  end={<span class="badge-pill">{watching ? "Assistindo" : "Assistir"}</span>}
-                  hint="Assistir transmissão"
+                  title={t("social.streamOf", { name: s.name.replace(/~tela$/, "") })}
+                  sub={watching ? t("social.watchingNowDesc") : t("social.watchOnDemandDesc")}
+                  end={<span class="badge-pill">{watching ? t("social.watching") : t("social.watch")}</span>}
+                  hint={t("social.watchStreamHint")}
                   onConfirm={() => pushScreen("stream", { id: s.id, name: s.name })}
                 />
               );
@@ -569,7 +582,7 @@ function RoomPanel({ c }: { c: GuildChannel }) {
           </div>
         </>
       )}
-      <h3 class="shelf-title list-head">Na sala</h3>
+      <h3 class="shelf-title list-head">{t("social.inVoiceRoom")}</h3>
       <div class="list">
         {members.map((m) => (
           <MemberRow key={m.userId} m={m} here={here} />
@@ -588,7 +601,7 @@ export function GuildScreen({ entry }: ScreenProps) {
   const focusTimer = useRef(0);
 
   useEffect(() => {
-    loadChannels(guildId).catch((e) => pushToast({ kind: "error", title: "Canais indisponíveis", body: String(e) }));
+    loadChannels(guildId).catch((e) => pushToast({ kind: "error", title: t("social.channelsUnavailable"), body: localizeError(e) }));
     if (!guild) void loadGuilds();
   }, [guildId]);
 
@@ -596,7 +609,7 @@ export function GuildScreen({ entry }: ScreenProps) {
   const selectable = list.filter((c) => c.kind !== "category");
   const current = list.find((c) => c.id === active) ?? selectable.find((c) => c.kind === "text") ?? selectable[0] ?? null;
 
-  useHints([{ action: "back", label: "Voltar" }]);
+  useHints([{ action: "back", label: t("common.back") }]);
 
   const enter = (c: GuildChannel) => {
     window.clearTimeout(focusTimer.current);
@@ -612,16 +625,16 @@ export function GuildScreen({ entry }: ScreenProps) {
     <div class="page split-page guild-page">
       <header class="page-head">
         <div class="page-title">
-          <div class="t-label">Friendo Voice · Servidor</div>
-          <h1 class="t-section">{guild?.name ?? "Servidor"}</h1>
+          <div class="t-label">{t("social.serverKicker")}</div>
+          <h1 class="t-section">{guild?.name ?? t("social.serverFallback")}</h1>
         </div>
         <div class="page-aside">
           {current?.id !== currentRoom.value?.channelId && <CallBar group="guild-call" hideOpen={currentRoom.value?.guildId === guildId} />}
         </div>
       </header>
       <div class="split">
-        <nav class="split-nav channel-nav" data-focus-region="nav" aria-label="Canais" data-scroll-pad-y="3rem">
-          {!channels && <p class="t-caption">Carregando canais…</p>}
+        <nav class="split-nav channel-nav" data-focus-region="nav" aria-label={t("social.channelsAria")} data-scroll-pad-y="3rem">
+          {!channels && <p class="t-caption">{t("social.loadingChannels")}</p>}
           {list.map((c) =>
             c.kind === "category" ? (
               <div key={c.id} class="channel-cat t-label">
@@ -645,7 +658,7 @@ export function GuildScreen({ entry }: ScreenProps) {
         <div class="split-body" ref={bodyRef} data-focus-region="content" data-scroll-pad-y="4rem" key={current?.id ?? "none"}>
           {current?.kind === "text" && <ChatPanel sharedChannel channelId={current.id} title={`#${current.name}`} />}
           {current?.kind === "voice" && <RoomPanel c={current} />}
-          {channels && !current && <p class="t-body">Este servidor não tem canais que você possa ver.</p>}
+          {channels && !current && <p class="t-body">{t("social.noVisibleChannels")}</p>}
         </div>
       </div>
     </div>
@@ -670,9 +683,9 @@ export function StreamScreen({ entry }: ScreenProps) {
   };
 
   useHints([
-    { action: "back", label: "Parar de assistir" },
-    { action: "lb", label: "Som -" },
-    { action: "rb", label: "Som +" },
+    { action: "back", label: t("social.stopWatching") },
+    { action: "lb", label: t("social.soundDown") },
+    { action: "rb", label: t("social.soundUp") },
   ]);
 
   useScreenActions((action) => {
@@ -707,18 +720,18 @@ export function StreamScreen({ entry }: ScreenProps) {
     >
       <div class="stream-stage" ref={box} />
       {!live ? (
-        <p class="t-section stream-ended">A transmissão terminou.</p>
+        <p class="t-section stream-ended">{t("social.streamEnded")}</p>
       ) : !ready ? (
-        <p class="t-body stream-ended">Conectando à transmissão de {cleanName}…</p>
+        <p class="t-body stream-ended">{t("social.connectingToStream", { name: cleanName })}</p>
       ) : null}
       <div class="stream-label t-caption">
-        Transmissão de {cleanName} · Som {audioOff ? "mutado" : `${volPct}%`}
+        {t("social.streamLabel", { name: cleanName, audio: audioOff ? t("social.mutedLower") : `${volPct}%` })}
       </div>
       {controlsOpen ? (
         <div
           class="stream-controls"
           role="toolbar"
-          aria-label="Controles da transmissão"
+          aria-label={t("social.streamControlsAria")}
           data-focus-region="stream-controls"
           onClick={(e) => e.stopPropagation()}
         >
@@ -727,7 +740,7 @@ export function StreamScreen({ entry }: ScreenProps) {
             group="stream-bar"
             autoFocus
             icon={audioOff ? VolumeX : Volume2}
-            label={vc.deafened ? "Áudio ensurdecido" : audioOff ? "Ativar som" : "Silenciar"}
+            label={vc.deafened ? t("social.audioDeafened") : audioOff ? t("social.unmuteSound") : t("social.muteSound")}
             disabled={vc.deafened}
             onConfirm={() => {
               if (vc.deafened) return;
@@ -743,10 +756,10 @@ export function StreamScreen({ entry }: ScreenProps) {
             id="st:vol-down"
             group="stream-bar"
             icon={Minus}
-            label="Abaixar"
+            label={t("common.decrease")}
             onConfirm={() => stepStreamVolume(-0.1)}
           />
-          <label class="stream-vol-readout" aria-label={`Volume da transmissão: ${volPct}%`}>
+          <label class="stream-vol-readout" aria-label={t("social.streamVolumeAria", { pct: volPct })}>
             <input
               class="stream-vol-slider"
               type="range"
@@ -754,7 +767,7 @@ export function StreamScreen({ entry }: ScreenProps) {
               max={100}
               step={5}
               value={audioOff ? 0 : volPct}
-              aria-label="Volume da transmissão"
+              aria-label={t("social.streamVolumeLabel")}
               onInput={(e) => setStreamVolume(Number((e.target as HTMLInputElement).value) / 100)}
             />
             <span class="t-num">{audioOff ? "0%" : `${volPct}%`}</span>
@@ -763,28 +776,28 @@ export function StreamScreen({ entry }: ScreenProps) {
             id="st:vol-up"
             group="stream-bar"
             icon={Plus}
-            label="Aumentar"
+            label={t("common.increase")}
             onConfirm={() => stepStreamVolume(0.1)}
           />
           <Button
             id="st:mic"
             group="stream-bar"
             icon={vc.muted ? MicOff : Mic}
-            label={vc.muted ? "Ativar mic" : "Mutar mic"}
+            label={vc.muted ? t("social.unmuteMicShort") : t("social.muteMicShort")}
             onConfirm={() => void toggleMute()}
           />
           <Button
             id="st:hide"
             group="stream-bar"
             icon={EyeOff}
-            label="Ocultar barra"
+            label={t("social.hideBar")}
             onConfirm={() => setControlsOpen(false)}
           />
           <Button
             id="st:stop"
             group="stream-bar"
             icon={PhoneOff}
-            label="Parar de assistir"
+            label={t("social.stopWatching")}
             onConfirm={stopAndClose}
           />
         </div>
@@ -794,7 +807,7 @@ export function StreamScreen({ entry }: ScreenProps) {
             id="st:show"
             group="stream-bar"
             icon={Eye}
-            label="Controles"
+            label={t("social.controls")}
             onConfirm={() => {
               setControlsOpen(true);
               focusAfterRender("st:mute-stream");
@@ -820,7 +833,8 @@ function loadPins(): string[] {
 
 export function FriendsScreen() {
   const [pins, setPins] = useState<string[]>(loadPins);
-  useHints([{ action: "back", label: "Voltar" }]);
+  const lang = locale.value;
+  useHints([{ action: "back", label: t("common.back") }]);
   const togglePin = (id: string) => {
     const next = pins.includes(id) ? pins.filter((x) => x !== id) : [...pins, id];
     setPins(next);
@@ -829,46 +843,46 @@ export function FriendsScreen() {
   const all = friends.value;
   const groups = useMemo(() => {
     const rank = (f: FriendEntry) => (f.presence === "offline" || f.presence === "invisible" ? 1 : 0);
-    const sorted = [...all].sort((a, b) => rank(a) - rank(b) || a.displayName.localeCompare(b.displayName, "pt-BR"));
+    const sorted = [...all].sort((a, b) => rank(a) - rank(b) || compareLocale(a.displayName, b.displayName));
     return [
-      { title: "Fixados", list: sorted.filter((f) => pins.includes(f.id)) },
-      { title: "Jogando agora", list: sorted.filter((f) => !pins.includes(f.id) && f.playingGameTitle && rank(f) === 0) },
-      { title: "Online", list: sorted.filter((f) => !pins.includes(f.id) && !f.playingGameTitle && rank(f) === 0) },
-      { title: "Offline", list: sorted.filter((f) => !pins.includes(f.id) && rank(f) === 1) },
+      { id: "pinned", title: t("social.group.pinned"), list: sorted.filter((f) => pins.includes(f.id)) },
+      { id: "playing", title: t("social.group.playing"), list: sorted.filter((f) => !pins.includes(f.id) && f.playingGameTitle && rank(f) === 0) },
+      { id: "online", title: t("social.group.online"), list: sorted.filter((f) => !pins.includes(f.id) && !f.playingGameTitle && rank(f) === 0) },
+      { id: "offline", title: t("social.group.offline"), list: sorted.filter((f) => !pins.includes(f.id) && rank(f) === 1) },
     ].filter((g) => g.list.length > 0);
-  }, [all, pins]);
+  }, [all, pins, lang]);
 
   if (!connected.value && api.isTauriRuntime()) {
     return (
-      <Page kicker="Friendo Voice" title="Amigos">
+      <Page kicker={t("nav.voice")} title={t("nav.friends")}>
         <NotConnected />
       </Page>
     );
   }
   let first = true;
   return (
-    <Page kicker="Friendo Voice" title="Amigos" aside={<span class="t-caption t-num">{friendsOnline.value.length} online</span>}>
+    <Page kicker={t("nav.voice")} title={t("nav.friends")} aside={<span class="t-caption t-num">{t("home.onlineCount", { count: friendsOnline.value.length })}</span>}>
       <CallBar group="friends-call" />
       {groups.length === 0 && (
         // Something must hold the focus, or the controller has nothing to press.
         <section class="empty glass">
           <p class="t-body" style={{ margin: 0 }}>
-            Sua lista de amigos está vazia. Adicione amigos no app do Friendo Voice.
+            {t("social.friendsEmpty")}
           </p>
           <div class="hero-actions">
             <Button
               id="fr:open-app"
-              label="Abrir o Friendo Voice"
+              label={t("social.openFriendoVoice")}
               icon={Headphones}
               variant="primary"
               autoFocus
-              onConfirm={() => api.openExternalUrl("friendo://").catch((e) => pushToast({ kind: "error", title: "Não abriu o Friendo Voice", body: String(e) }))}
+              onConfirm={() => api.openExternalUrl("friendo://").catch((e) => pushToast({ kind: "error", title: t("social.couldNotOpenVoice"), body: localizeError(e) }))}
             />
           </div>
         </section>
       )}
       {groups.map((g) => (
-        <div key={g.title}>
+        <div key={g.id}>
           <h2 class="shelf-title list-head">{g.title}</h2>
           <div class="list">
             {g.list.map((f) => {
@@ -885,16 +899,16 @@ export function FriendsScreen() {
                   title={f.displayName}
                   sub={friendSub(f)}
                   end={pinned ? <Pin strokeWidth={iconStroke()} /> : undefined}
-                  hint="Conversar"
+                  hint={t("social.chatHint")}
                   onConfirm={() => openChat(dmChannel(f), f.displayName)}
                   onOptions={() =>
                     openMenu({
-                      kicker: "Amigo",
+                      kicker: t("social.friendKicker"),
                       title: f.displayName,
                       items: [
-                        { id: "chat", label: "Conversar", icon: MessageSquare, onConfirm: () => openChat(dmChannel(f), f.displayName) },
-                        { id: "play", label: "Convidar para jogar", icon: Gamepad2, onConfirm: () => pushScreen("netplay", { channelId: dmChannel(f), channelTitle: f.displayName }) },
-                        { id: "pin", label: pinned ? "Desafixar" : "Fixar no topo", icon: pinned ? PinOff : Pin, onConfirm: () => togglePin(f.id) },
+                        { id: "chat", label: t("social.chatHint"), icon: MessageSquare, onConfirm: () => openChat(dmChannel(f), f.displayName) },
+                        { id: "play", label: t("social.inviteToPlay"), icon: Gamepad2, onConfirm: () => pushScreen("netplay", { channelId: dmChannel(f), channelTitle: f.displayName }) },
+                        { id: "pin", label: pinned ? t("social.unpin") : t("social.pinTop"), icon: pinned ? PinOff : Pin, onConfirm: () => togglePin(f.id) },
                       ],
                     })
                   }
@@ -911,12 +925,14 @@ export function FriendsScreen() {
 // ---------------------------------------------------------------------------
 // Profile + notifications (RT)
 // ---------------------------------------------------------------------------
-const PRESENCES: Array<{ id: PresenceMode; label: string }> = [
-  { id: "online", label: "Online" },
-  { id: "away", label: "Ausente" },
-  { id: "busy", label: "Ocupado" },
-  { id: "invisible", label: "Invisível" },
-];
+function presenceOptions(): Array<{ id: PresenceMode; label: string }> {
+  return [
+    { id: "online", label: t("common.online") },
+    { id: "away", label: t("common.away") },
+    { id: "busy", label: t("common.busy") },
+    { id: "invisible", label: t("common.invisible") },
+  ];
+}
 
 function ChirperCard(p: { c: ChirperMascot; active: boolean; onPick: () => void }) {
   const { ref, props } = useFocusable<HTMLButtonElement>({
@@ -925,10 +941,10 @@ function ChirperCard(p: { c: ChirperMascot; active: boolean; onPick: () => void 
     onConfirm: () => { soundEngine.playChirper(p.c.id); p.onPick(); },
   });
   return (
-    <button ref={ref} {...props} type="button" class="chirper-card" aria-pressed={p.active} data-hint-confirm={p.active ? "Ouvir" : "Ouvir e usar"} style={{ "--chirp": p.c.accentColor }}>
+    <button ref={ref} {...props} type="button" class="chirper-card" aria-pressed={p.active} data-hint-confirm={p.active ? t("social.listenHint") : t("social.listenAndUseHint")} style={{ "--chirp": p.c.accentColor }}>
       <span class="chirper-glyph">{p.active ? <CheckCheck /> : <Volume2 />}</span>
-      <span class="chirper-name">{p.c.name}</span>
-      <span class="t-caption">{p.c.tagline}</span>
+      <span class="chirper-name">{chirperName(p.c)}</span>
+      <span class="t-caption">{chirperTagline(p.c)}</span>
     </button>
   );
 }
@@ -955,11 +971,11 @@ function NotificationsSection() {
   return (
     <>
       <div class="hero-actions" style={{ marginBottom: "1rem" }}>
-        <Button id="nt:clear" label="Apagar todas" icon={CheckCheck} disabled={list.length === 0} onConfirm={() => void deleteNotifs(list.map((n) => n.id))} />
+        <Button id="nt:clear" label={t("social.deleteAll")} icon={CheckCheck} disabled={list.length === 0} onConfirm={() => void deleteNotifs(list.map((n) => n.id))} />
       </div>
-      <p class="t-caption" style={{ marginBottom: "0.75rem" }}>As notificações lidas somem quando você sai daqui.</p>
+      <p class="t-caption" style={{ marginBottom: "0.75rem" }}>{t("social.notifsAutoClear")}</p>
       <div class="list">
-        {list.length === 0 && <p class="t-body">Nada por aqui.</p>}
+        {list.length === 0 && <p class="t-body">{t("common.nothingAroundHere")}</p>}
         {list.map((n) => (
           <NotifRow key={n.id} n={n} />
         ))}
@@ -973,7 +989,7 @@ function NotifRow({ n }: { n: (typeof notifications.value)[number] }) {
     <Row
       id={`nt:${n.id}`}
       group="notifs"
-      hint="Apagar"
+      hint={t("social.deleteHint")}
       onConfirm={() => void deleteNotifs([n.id])}
       class={n.read ? "" : "unread"}
       thumb={
@@ -981,8 +997,8 @@ function NotifRow({ n }: { n: (typeof notifications.value)[number] }) {
           <Bell strokeWidth={iconStroke()} />
         </span>
       }
-      title={n.title}
-      sub={n.body}
+      title={localizeBackendText(n.title)}
+      sub={localizeBackendText(n.body)}
       end={<span class="t-caption t-num">{time(n.timestamp)}</span>}
     />
   );
@@ -999,13 +1015,13 @@ function PlatformGamesSection() {
     setBusy(false);
     pushToast(
       r.error
-        ? { kind: "error", title: "Não deu para sincronizar", body: r.error }
-        : { kind: "info", title: "Plataformas sincronizadas", body: `${r.matched} jogos da biblioteca com tempo da ${r.providers.map((p) => platforms[p] ?? p).join(", ")}` },
+        ? { kind: "error", title: t("social.syncFailed"), body: localizeError(r.error) }
+        : { kind: "info", title: t("social.platformsSynced"), body: t("social.platformsSyncedBody", { count: r.matched, providers: r.providers.map((p) => platformDisplayName(p)).join(", ") }) },
     );
   };
   return (
-    <FormSection title="Jogos recentes" desc="Última partida e tempo total por jogo. O traço indica que a plataforma não informou a duração.">
-      {!top.length && <p class="t-caption">{loading ? "Carregando…" : "Nenhum jogo com data de partida registrada."}</p>}
+    <FormSection title={t("home.recentGames")} desc={t("social.recentGamesDesc")}>
+      {!top.length && <p class="t-caption">{loading ? t("common.loading") : t("playerHub.noDatedGames")}</p>}
       {top.map(g => (
         <ActionRow key={g.key} id={"pf:top:" + g.key} icon={Gamepad2}
           label={g.name} desc={recentInfo(g)} value={recentTime(g)}
@@ -1013,7 +1029,7 @@ function PlatformGamesSection() {
             ? pushScreen("game", { gameId:g.local.id }, { single:false })
             : pushScreen("achievements", { owner:report?.voice?.player.id, voiceKey:g.key }, { single:false })} />
       ))}
-      {profile.value.connectedFriendoVoice && <ActionRow id="pf:sync" icon={RefreshCw} label={busy ? "Sincronizando…" : "Sincronizar plataformas do Friendo Voice"} hint="Sincronizar" disabled={busy || loading} onConfirm={() => void sync()} />}
+      {profile.value.connectedFriendoVoice && <ActionRow id="pf:sync" icon={RefreshCw} label={busy ? t("social.syncing") : t("social.syncVoicePlatforms")} hint={t("social.syncHint")} disabled={busy || loading} onConfirm={() => void sync()} />}
     </FormSection>
   );
 }
@@ -1028,7 +1044,7 @@ export function ProfileScreen({ entry }: ScreenProps) {
     // One list of Chirpers: the backend's catalog (the browser preview uses its mirror).
     void api.listChirpers().then(setChirpers);
   }, []);
-  useHints([{ action: "back", label: "Voltar" }]);
+  useHints([{ action: "back", label: t("common.back") }]);
 
   const save = async (patch: Partial<{ status: string; presence: PresenceMode }>) => {
     try {
@@ -1036,17 +1052,17 @@ export function ProfileScreen({ entry }: ScreenProps) {
       profile.value = updated;
       settings.value = { ...settings.peek(), profileCustomStatus:updated.customStatus, presenceMode:updated.presence };
     } catch (e) {
-      pushToast({ kind: "error", title: "Não foi possível salvar", body: String(e) });
+      pushToast({ kind: "error", title: t("common.couldNotSave"), body: localizeError(e) });
     }
   };
 
   return (
     <SplitPage
-      kicker="Friendo Voice"
-      title="Você"
+      kicker={t("nav.voice")}
+      title={t("social.you")}
       nav={[
-        { id: "perfil", label: "Perfil", icon: UserRound },
-        { id: "notificacoes", label: "Notificações", icon: Bell, badge: unread || undefined },
+        { id: "perfil", label: t("nav.profile"), icon: UserRound },
+        { id: "notificacoes", label: t("nav.notifications"), icon: Bell, badge: unread || undefined },
       ]}
       active={section}
       onSelect={setSection}
@@ -1058,31 +1074,31 @@ export function ProfileScreen({ entry }: ScreenProps) {
             <div>
               <div class="t-section">{p.displayName}</div>
               <div class="t-caption">@{p.username}</div>
-              <div class="t-body">{p.customStatus || "Sem status"}</div>
+              <div class="t-body">{p.customStatus || t("social.noStatus")}</div>
             </div>
             <div class="stat-row">
               <span class="stat">
-                <span class="stat-num t-num">{p.gamesCount}</span>jogos
+                <span class="stat-num t-num">{p.gamesCount}</span>{t("social.statGames")}
               </span>
               <span class="stat">
-                <span class="stat-num t-num">{p.achievementsCount}</span>conquistas
+                <span class="stat-num t-num">{p.achievementsCount}</span>{t("social.statAchievements")}
               </span>
               <span class="stat">
-                <span class="stat-num t-num">{p.friendsCount}</span>amigos
+                <span class="stat-num t-num">{p.friendsCount}</span>{t("social.statFriends")}
               </span>
             </div>
           </section>
-          <FormSection title="Status">
-            <ActionRow id="pf:trophies" icon={Trophy} label="Troféus, jogos e atividade" onConfirm={() => pushScreen("achievements")} />
-            <ActionRow id="pf:history" icon={Clock3} label="Minhas sessões neste PC" onConfirm={() => pushScreen("session-history", {}, { single: false })} />
-            <TextRow id="pf:status" label="Recado" value={p.customStatus} placeholder="O que você está fazendo?" onChange={(v) => void save({ status: v.trim() })} />
-            <PickerRow id="pf:presence" label="Presença" value={p.presence} options={PRESENCES} onChange={(v) => void save({ presence: v })} />
-            {!p.connectedFriendoVoice && <ActionRow id="pf:login" icon={LogIn} label="Entrar no Friendo Voice" onConfirm={() => pushScreen("settings", { section: "contas" })} />}
+          <FormSection title={t("social.statusSection")}>
+            <ActionRow id="pf:trophies" icon={Trophy} label={t("social.trophiesGamesActivity")} onConfirm={() => pushScreen("achievements")} />
+            <ActionRow id="pf:history" icon={Clock3} label={t("playerHub.mySessionsOnPc")} onConfirm={() => pushScreen("session-history", {}, { single: false })} />
+            <TextRow id="pf:status" label={t("social.customStatus")} value={p.customStatus} placeholder={t("social.customStatusPlaceholder")} onChange={(v) => void save({ status: v.trim() })} />
+            <PickerRow id="pf:presence" label={t("social.presence")} value={p.presence} options={presenceOptions()} onChange={(v) => void save({ presence: v })} />
+            {!p.connectedFriendoVoice && <ActionRow id="pf:login" icon={LogIn} label={t("home.signInFriendoVoice")} onConfirm={() => pushScreen("settings", { section: "contas" })} />}
           </FormSection>
           <PlatformGamesSection />
-          <FormSection title="Chirper" desc="Seu som para mensagens e convites neste PC. Confirme para ouvir e usar.">
+          <FormSection title={t("social.chirperSection")} desc={t("social.chirperDesc")}>
             {(!settings.value.notificationSoundEnabled || !settings.value.notificationsEnabled || settings.value.doNotDisturb || !settings.value.sfxVolume) &&
-              <p class="t-caption">Alertas silenciados. Confira as notificações e o volume de efeitos em Ajustes.</p>}
+              <p class="t-caption">{t("social.alertsMutedNote")}</p>}
             <div class="chirper-grid">
               {chirpers.map((c) => (
                 <ChirperCard key={c.id} c={c} active={c.id === settings.value.profileChirperId} onPick={() => {

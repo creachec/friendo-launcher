@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import { Download, Headphones, Images, Music, Newspaper, Search, Settings, Trophy, UserRound } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import type { GameRecord } from "../../types";
+import { compareLocale, formatTime, locale, t, type TranslationKey } from "../../i18n";
 import { soundEngine } from "../../audio/soundEngine";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, useFocusable } from "../../nav/focus";
@@ -23,22 +24,23 @@ export type Bubble =
   | { kind: "app"; id: string; label: string; icon: Icon; color: string; open: () => void }
   | { kind: "game"; id: string; label: string; game: GameRecord };
 
-const APPS: Array<Extract<Bubble, { kind: "app" }>> = [
-  { kind: "app", id: "voice", label: "Friendo Voice", icon: Headphones, color: "#6c7bff", open: () => pushScreen("friends") },
-  { kind: "app", id: "downloads", label: "Downloads", icon: Download, color: "#22a6b3", open: () => pushScreen("downloads") },
-  { kind: "app", id: "trofeus", label: "Troféus", icon: Trophy, color: "#3b8de0", open: () => pushScreen("achievements") },
-  { kind: "app", id: "galeria", label: "Galeria", icon: Images, color: "#e0478f", open: () => pushScreen("gallery") },
-  { kind: "app", id: "musica", label: "Música", icon: Music, color: "#2fb6c9", open: () => pushScreen("music") },
-  { kind: "app", id: "noticias", label: "Notícias", icon: Newspaper, color: "#f08a24", open: () => pushScreen("news") },
-  { kind: "app", id: "perfil", label: "Perfil", icon: UserRound, color: "#8b5cf6", open: () => pushScreen("profile") },
-  { kind: "app", id: "buscar", label: "Buscar", icon: Search, color: "#4caf7a", open: () => pushScreen("search") },
-  { kind: "app", id: "ajustes", label: "Ajustes", icon: Settings, color: "#7b8794", open: () => pushScreen("settings") },
+const APP_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: Icon; color: string; open: () => void }> = [
+  { id: "voice", labelKey: "nav.voice", icon: Headphones, color: "#6c7bff", open: () => pushScreen("friends") },
+  { id: "downloads", labelKey: "nav.downloads", icon: Download, color: "#22a6b3", open: () => pushScreen("downloads") },
+  { id: "trofeus", labelKey: "nav.trophies", icon: Trophy, color: "#3b8de0", open: () => pushScreen("achievements") },
+  { id: "galeria", labelKey: "nav.gallery", icon: Images, color: "#e0478f", open: () => pushScreen("gallery") },
+  { id: "musica", labelKey: "nav.music", icon: Music, color: "#2fb6c9", open: () => pushScreen("music") },
+  { id: "noticias", labelKey: "nav.news", icon: Newspaper, color: "#f08a24", open: () => pushScreen("news") },
+  { id: "perfil", labelKey: "nav.profile", icon: UserRound, color: "#8b5cf6", open: () => pushScreen("profile") },
+  { id: "buscar", labelKey: "common.search", icon: Search, color: "#4caf7a", open: () => pushScreen("search") },
+  { id: "ajustes", labelKey: "nav.settings", icon: Settings, color: "#7b8794", open: () => pushScreen("settings") },
 ];
 
 /** Pages of bubbles: the system apps first (like the Vita's first page), then every game, most recent first. */
 export function bubblePages(games: GameRecord[], perPage = BUBBLES_PER_PAGE): Bubble[][] {
-  const sorted = [...games].sort((a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || a.sortKey.localeCompare(b.sortKey));
-  const all: Bubble[] = [...APPS, ...sorted.map((g) => ({ kind: "game" as const, id: g.id, label: g.title, game: g }))];
+  const sorted = [...games].sort((a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || compareLocale(a.sortKey, b.sortKey));
+  const apps: Bubble[] = APP_DEFS.map((a) => ({ kind: "app" as const, id: a.id, label: t(a.labelKey), icon: a.icon, color: a.color, open: a.open }));
+  const all: Bubble[] = [...apps, ...sorted.map((g) => ({ kind: "game" as const, id: g.id, label: g.title, game: g }))];
   const pages: Bubble[][] = [];
   for (let i = 0; i < all.length; i += perPage) pages.push(all.slice(i, i + perPage));
   return pages.length ? pages : [[]];
@@ -68,8 +70,8 @@ function BubbleItem({ b, index, page }: { b: Bubble; index: number; page: number
       class="bubble-item"
       role="button"
       aria-label={b.label}
-      data-hint-confirm={isGame ? "Jogar" : "Abrir"}
-      data-hint-options={isGame ? "Opções" : undefined}
+      data-hint-confirm={isGame ? t("common.play") : t("common.open")}
+      data-hint-options={isGame ? t("common.options") : undefined}
       style={{ "--i": index } as preact.JSX.CSSProperties}
     >
       <div class="bubble-disc" style={!isGame ? { background: `radial-gradient(circle at 35% 30%, #ffffffcc, ${b.color} 62%)` } : undefined}>
@@ -89,12 +91,12 @@ function BubbleItem({ b, index, page }: { b: Bubble; index: number; page: number
 
 /** PS Vita style home: round bubbles in pages, LB/RB or the dots change page. */
 export function BubbleHome(_: ScreenProps) {
-  const pages = useMemo(() => bubblePages(libraryGames.value), [libraryGames.value]);
+  const pages = useMemo(() => bubblePages(libraryGames.value), [libraryGames.value, locale.value]);
   const page = Math.min(bubblePage.value, pages.length - 1);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 15_000);
-    return () => window.clearInterval(t);
+    const tmr = window.setInterval(() => setNow(new Date()), 15_000);
+    return () => window.clearInterval(tmr);
   }, []);
 
   const goPage = (next: number) => {
@@ -120,9 +122,9 @@ export function BubbleHome(_: ScreenProps) {
     return false;
   });
   useHints([
-    { action: "lb", label: "Páginas" },
-    { action: "search", label: "Buscar" },
-    { action: "start", label: "Menu" },
+    { action: "lb", label: t("nav.pages") },
+    { action: "search", label: t("common.search") },
+    { action: "start", label: t("common.menu") },
   ]);
 
   const cont = recentGames.value[0];
@@ -130,18 +132,18 @@ export function BubbleHome(_: ScreenProps) {
     <div class="bubble-home" data-focus-region="content">
       <header class="bubble-status">
         <span class="t-caption">{profile.value.displayName}</span>
-        {cont && <span class="t-caption bubble-cont">Continuar: {cont.title}</span>}
+        {cont && <span class="t-caption bubble-cont">{t("home.continuePrefix", { title: cont.title })}</span>}
         <PadBattery />
-        <span class="t-num bubble-clock">{now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
+        <span class="t-num bubble-clock">{formatTime(now, { hour: "2-digit", minute: "2-digit" })}</span>
       </header>
       <div class="bubble-page" key={page}>
         {pages[page].map((b, i) => (
           <BubbleItem key={b.id} b={b} index={i} page={page} />
         ))}
       </div>
-      <nav class="bubble-dots" aria-label="Páginas">
+      <nav class="bubble-dots" aria-label={t("nav.pages")}>
         {pages.map((_, i) => (
-          <button key={i} type="button" tabIndex={-1} class={`bubble-dot${i === page ? " on" : ""}`} aria-label={`Página ${i + 1}`} onClick={() => goPage(i)} />
+          <button key={i} type="button" tabIndex={-1} class={`bubble-dot${i === page ? " on" : ""}`} aria-label={t("nav.pageNumber", { page: i + 1 })} onClick={() => goPage(i)} />
         ))}
       </nav>
     </div>

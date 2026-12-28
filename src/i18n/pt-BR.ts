@@ -202,6 +202,8 @@ export const ptBR = {
   "shell.updateAvailableBody": "Abra Ajustes › Sistema para atualizar automaticamente.",
   "shell.defaultCollectionName": "Clássicos Favoritos",
   "shell.defaultCollectionDesc": "Seleção especial de consoles & PC",
+  "shell.screenUnavailable": "Tela indisponível",
+  "shell.screenMissingInVersion": "“{id}” não existe nesta versão.",
 
   // ---- Boot Splash ----
   "boot.protocol.0": "INICIALIZANDO PROTOCOLO FRIENDO",

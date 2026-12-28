@@ -1,5 +1,6 @@
 import { useRef } from "preact/hooks";
 import type { ScreenProps } from "../../shell/Outlet";
+import { t } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { closeScreen, pushScreen } from "../../nav/router";
 import { Button } from "../../ui/controls";
@@ -38,7 +39,7 @@ export function ConfirmDialog({ entry }: ScreenProps) {
         <h2 class="t-title">{p.title}</h2>
         {p.body && <p class="t-body dialog-body">{p.body}</p>}
         <div class="hero-actions" style={{ justifyContent: "flex-end" }}>
-          <Button id="confirm:cancel" label="Cancelar" autoFocus onConfirm={() => closeScreen(entry.key)} />
+          <Button id="confirm:cancel" label={t("common.cancel")} autoFocus onConfirm={() => closeScreen(entry.key)} />
           <Button
             id="confirm:ok"
             label={p.confirmLabel}

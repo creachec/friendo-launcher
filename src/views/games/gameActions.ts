@@ -1,4 +1,5 @@
 import { signal } from "@preact/signals";
+import { localizeError, t } from "../../i18n";
 import type { GameRecord } from "../../types";
 import { pushScreen } from "../../nav/router";
 import { launchGameWithHandoff, notifications, runLibraryScan, isScanning } from "../../state/appStore";
@@ -9,16 +10,16 @@ import { askConfirm } from "../system/ConfirmDialog";
 export const launchingGameId = signal<string | null>(null);
 
 function formatLaunchError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? "");
-  return raw.replace(/^Error:\s*/i, "").trim() || "Não foi possível iniciar o jogo.";
+  const msg = localizeError(err);
+  return msg || t("shell.launchFailedFallback");
 }
 
 function showPreFlightErrorDialog(game: GameRecord, detail: string): void {
   const isEmulator = game.provider === "emulator";
   askConfirm({
-    title: `Falha ao abrir ${game.title}`,
+    title: t("shell.launchFailedTitle", { title: game.title }),
     body: detail,
-    confirmLabel: isEmulator ? "Conferir emuladores" : "Entendi",
+    confirmLabel: isEmulator ? t("shell.checkEmulators") : t("common.gotIt"),
     onConfirm: () => {
       if (isEmulator) {
         pushScreen("settings", { section: "bibliotecas" });
@@ -31,7 +32,7 @@ export async function playGame(game: GameRecord): Promise<void> {
   if (launchingGameId.value) return;
   launchingGameId.value = game.id;
   const seenNotifIds = new Set(notifications.peek().map((n) => n.id));
-  pushToast({ id: "launch-opening", kind: "info", title: `Abrindo ${game.title}`, body: "O launcher entra em standby enquanto você joga." });
+  pushToast({ id: "launch-opening", kind: "info", title: t("shell.openingGameTitle", { title: game.title }), body: t("shell.openingGameBody") });
   try {
     let errorBody: string | null = null;
     let session = null;
@@ -46,7 +47,7 @@ export async function playGame(game: GameRecord): Promise<void> {
           .peek()
           .find((n) => !seenNotifIds.has(n.id) && n.id.startsWith("launch-err-"));
         if (launchErr?.body) {
-          errorBody = formatLaunchError(launchErr.body);
+          errorBody = launchErr.body;
         }
       }
       if (errorBody) {
@@ -78,6 +79,6 @@ export async function scanLibraries(opts?: { queueIfBusy?: boolean }): Promise<v
     if (opts?.queueIfBusy) await runLibraryScan({ queueIfBusy: true });
     return;
   }
-  pushToast({ kind: "info", title: "Procurando jogos", body: "Lojas, emuladores e suas pastas de ROMs." });
+  pushToast({ kind: "info", title: t("shell.scanningToastTitle"), body: t("shell.scanningToastBody") });
   await runLibraryScan(opts);
 }
