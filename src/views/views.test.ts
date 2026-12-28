@@ -4,8 +4,13 @@ import { GamePage } from "./games/GamePage";
 // Friendo Launcher — Unit & Render Tests for Views, Catalogs & Tauri IPC
 // ============================================================================
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { h, render } from "preact";
+import { applyLanguageSetting } from "../i18n";
+
+beforeEach(() => {
+  applyLanguageSetting("pt-BR");
+});
 import {
   CHIRPER_MASCOTS,
   createNetplayRoom,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting } from "../../i18n";
 import { initRouter, topScreen } from "../../nav/router";
 import { Outlet } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
@@ -59,6 +60,7 @@ async function show(route: string, params: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
+  applyLanguageSetting("pt-BR");
   document.body.append(root);
   games.value = [game];
   vi.spyOn(api, "listDownloads").mockImplementation(async () => downloads.peek());

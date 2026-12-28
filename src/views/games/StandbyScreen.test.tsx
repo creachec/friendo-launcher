@@ -3,6 +3,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import type { ActiveGameSession, GameRecord, SessionLaunchFailure } from "../../types";
 import type { ScreenEntry } from "../../nav/router";
+import { applyLanguageSetting } from "../../i18n";
 import { initRouter } from "../../nav/router";
 import { activeSession, games, notifications } from "../../state/appStore";
 import { StandbyScreen } from "./StandbyScreen";
@@ -74,6 +75,7 @@ describe("StandbyScreen: feedback de abertura e carregamento", () => {
   let host: HTMLDivElement;
 
   beforeEach(() => {
+    applyLanguageSetting("pt-BR");
     host = document.createElement("div");
     document.body.appendChild(host);
     initRouter("home");
@@ -206,7 +208,7 @@ describe("gameActions: launchingGameId e proteção de pré-voo em playGame", ()
   it("abre diálogo com botão Conferir emuladores quando o pré-voo do emulador falha", async () => {
     vi.resetModules();
     const preflightError =
-      'Arquivo .nsz compactado não é aberto diretamente por Eden / Yuzu (que exige .nsp ou .xci).';
+      '@@i18n:err.emulator.nsz_unsupported|{"ext":"nsz","emulator":"Eden / Yuzu"}';
 
     vi.doMock("../../api/tauri", async () => {
       const actual = await vi.importActual<typeof import("../../api/tauri")>("../../api/tauri");
@@ -220,6 +222,8 @@ describe("gameActions: launchingGameId e proteção de pré-voo em playGame", ()
 
     try {
       const store = await import("../../state/appStore");
+      const i18n = await import("../../i18n");
+      i18n.applyLanguageSetting("pt-BR");
       const router = await import("../../nav/router");
       const actions = await import("./gameActions");
       const game = makeGame();
@@ -392,6 +396,8 @@ describe("Shell: tratamento do evento session-launch-failed", () => {
     document.body.appendChild(host);
     try {
       const store = await import("../../state/appStore");
+      const i18n = await import("../../i18n");
+      i18n.applyLanguageSetting("pt-BR");
       const router = await import("../../nav/router");
       const { Shell } = await import("../../shell/Shell");
 

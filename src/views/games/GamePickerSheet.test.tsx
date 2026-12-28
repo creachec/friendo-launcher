@@ -6,6 +6,7 @@ import { dispatchAction } from "../../nav/dispatch";
 import { ensureFocus, focusById } from "../../nav/focus";
 import { initRouter, screenStack, topScreen } from "../../nav/router";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting } from "../../i18n";
 import { stageGameId } from "../../shell/stage";
 import { Outlet } from "../../shell/Outlet";
 import { games, selectedProviderFilter, settings } from "../../state/appStore";
@@ -35,6 +36,7 @@ function show(page: "search" | "home" = "search", query = "") {
 }
 
 beforeEach(() => {
+  applyLanguageSetting("pt-BR");
   document.body.append(root);
   vi.spyOn(keyboard, "askText").mockResolvedValue(null);
   vi.spyOn(actions, "playGame").mockResolvedValue();

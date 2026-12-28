@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting } from "../../i18n";
 import { dispatchAction } from "../../nav/dispatch";
 import { focusById } from "../../nav/focus";
 import { initRouter, pushScreen, topScreen } from "../../nav/router";
@@ -42,6 +43,7 @@ async function show(route = "session-history", params: Record<string, unknown> =
 }
 
 beforeEach(() => {
+  applyLanguageSetting("pt-BR");
   document.body.append(root);
   games.value = [game];
   vi.spyOn(api, "listLocalSessions").mockResolvedValue(page);

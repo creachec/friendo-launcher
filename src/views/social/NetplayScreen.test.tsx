@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as api from "../../api/tauri";
+import { applyLanguageSetting, ptBR } from "../../i18n";
 import { dispatchAction } from "../../nav/dispatch";
 import { focusById } from "../../nav/focus";
 import { initRouter, topScreen } from "../../nav/router";
@@ -48,6 +49,7 @@ async function show(params = {}, page = "netplay") {
 }
 
 beforeEach(() => {
+  applyLanguageSetting("pt-BR");
   document.body.append(root);
   games.value = [game("1")];
   friends.value = [{ id: "42", displayName: "Mari", username: "mari", presence: "online" } as FriendEntry];
@@ -108,11 +110,13 @@ it("convida só o amigo selecionado na chamada e abre a primeira DM apenas após
 
 it("avisa antes de publicar em canal compartilhado e mantém a sala ao falhar", async () => {
   vi.mocked(api.sendMessage).mockRejectedValue(new Error("Sem rede"));
+  const errLog = vi.spyOn(console, "error").mockImplementation(() => {});
   await show({ channelId: "8", channelTitle: "#jogos", sharedChannel: true });
   await click("np:g:1");
   expect(root.textContent).toContain("Todos com acesso ao canal");
   await click("confirm:ok");
-  expect(toasts.peek()[0]).toMatchObject({ kind: "error", body: "Sem rede" });
+  expect(toasts.peek()[0]).toMatchObject({ kind: "error", body: ptBR["errors.generic"] });
+  expect(errLog).toHaveBeenCalledWith("[Friendo Launcher error detail]", "Sem rede");
   expect(button("np:copy")).not.toBeNull();
   expect(netplayRoom.peek()).toEqual(room);
 });

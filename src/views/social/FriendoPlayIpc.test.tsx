@@ -4,6 +4,7 @@ import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initRouter, topScreen } from "../../nav/router";
+import { applyLanguageSetting, ptBR } from "../../i18n";
 import { Outlet } from "../../shell/Outlet";
 import { send, startSocialLive } from "../../social/socialService";
 import { activeSession, friends, games, messagesByChannel, netplayRoom, profile } from "../../state/appStore";
@@ -50,6 +51,7 @@ const ipc = vi.fn((command: string, args?: unknown) => {
 });
 
 beforeEach(() => {
+  applyLanguageSetting("pt-BR");
   document.body.append(root);
   profile.value = { ...defaults, userId: "84", connectedFriendoVoice: true };
   friends.value = [friend];
@@ -131,13 +133,14 @@ it("um convite recebido não substitui outra sala, inclusive se a primeira tenta
   history.mockReturnValue([invitation]);
   current.mockReturnValue(other);
   leave.mockRejectedValueOnce("Aguarde");
-  vi.spyOn(console, "error").mockImplementation(() => {});
+  const errLog = vi.spyOn(console, "error").mockImplementation(() => {});
   await openChat();
   await press("msg:20");
   expect(calls("leave_netplay_room")).toHaveLength(0);
   await press("np:leave");
   expect(netplayRoom.peek()).toEqual(other);
-  expect(toasts.peek()[0]).toMatchObject({ kind: "error", body: "Aguarde" });
+  expect(toasts.peek()[0]).toMatchObject({ kind: "error", body: ptBR["errors.generic"] });
+  expect(errLog).toHaveBeenCalledWith("[Friendo Launcher error detail]", "Aguarde");
   await press("np:leave");
   expect(netplayRoom.peek()).toBeNull();
   expect(calls("join_netplay_room")).toHaveLength(0);
