@@ -32,9 +32,6 @@ All your stores, emulators, achievements and media in one fast, beautiful, local
 > [!IMPORTANT]
 > **Friendo Voice is invite-only.** Only invited people can test it, so its features (friends, chat, voice rooms and streaming) can't be tried inside Friendo Launcher without an invite. The rest of the launcher works without it. [See what changes](#-friendo-voice-invite-only).
 
-> [!NOTE]
-> The app's interface is currently in Brazilian Portuguese only. This guide keeps menu names as they appear on screen, with the English meaning next to them.
-
 ---
 
 ## ✦ At a glance
@@ -46,7 +43,7 @@ All your stores, emulators, achievements and media in one fast, beautiful, local
 | **Technology** | Tauri v2 (Rust + WebView2) · Preact · unified HDR (CSS/cICP/Display P3) · SQLite WAL |
 | **Stores and emulators** | 9 stores and 17 emulators, discovered automatically |
 | **Look** | 9 complete themes and 7 layouts, with their own sounds and animations |
-| **Interface language** | Brazilian Portuguese |
+| **Interface languages** | English and Brazilian Portuguese |
 | **Friendo Voice** | Optional and [invite-only](#-friendo-voice-invite-only) |
 | **Privacy** | Local library, no telemetry and no required accounts; automatic metadata search is on by default through a shared proxy |
 
@@ -60,7 +57,7 @@ Friendo finds your games on its own, wherever they are:
 
 | Stores | Other sources |
 |---|---|
-| Steam · Epic Games · Xbox / PC Game Pass | Local games (`C:\Games` and the folders you add in **Ajustes › Bibliotecas** (Settings › Libraries)) |
+| Steam · Epic Games · Xbox / PC Game Pass | Local games (`C:\Games` and the folders you add in **Settings › Libraries**) |
 | GOG · EA App · Ubisoft Connect | Windows apps such as Discord, Spotify, browsers and OBS (kept apart in the **Apps** tab) |
 | Battle.net · Riot Games · itch.io | Playnite library import (JSON) |
 
@@ -75,45 +72,45 @@ The launcher only opens emulators you have already installed. It doesn't distrib
 - **Automatic glyphs** for Xbox, PlayStation and Nintendo, based on the connected controller.
 - **Optional A/B swap**, Nintendo style.
 - **Controller battery** in the top bar and in the HUD on every theme (with native Bluetooth reading on Windows), plus a warning when a wireless controller runs low, even on top of the game.
-- **Button and Guide shortcut remapping** in **Ajustes › Controle** (Settings › Controller), with automatic conflict swapping, updated glyphs and a 10-second check when you change Confirm/Back.
+- **Button and Guide shortcut remapping** in **Settings › Controller**, with automatic conflict swapping, updated glyphs and a 10-second check when you change Confirm/Back.
 - **TV safe area** adjustable from 0 to 10%.
 - **Unified HDR on all 9 themes**, including the light Cristal: 16-bit cICP PNGs (BT.2020/PQ), Display-P3 and luminance control through CSS, with automatic fallback to SDR.
 - **Controller from the first second**: native XInput and immediate focus in WebView2, with no mouse click needed first.
 
 ### 📚 Library organization
 
-- **Favorites**, a **Jogar depois** (play later) queue and a **Zerados** (finished) status.
+- **Favorites**, a **Play later** queue and a **Finished** status.
 - **Personal rating** from 1 to 5 stars.
 - **Automatic collections** by store, genre, progress, rating, favorites and **play mode** (couch co-op, split screen, local or online versus, Remote Play Together, single player), number of people and full controller support.
-- **No sofá** (on the couch): a ready-made list of PC and emulator games to play together on the same TV. Modes come from the Steam store, IGDB, `gamelist.xml` (Skraper) and manual adjustment in **Opções do jogo** (game options).
+- **On the couch**: a ready-made list of PC and emulator games to play together on the same TV. Modes come from the Steam store, IGDB, `gamelist.xml` (Skraper) and manual adjustment in **Game options**.
 - **Launch options** per game.
 - **Instant search** that tolerates typos (`Y` button).
 - **Storage**: install size of each game and free space per drive.
-- **Metadata and artwork**: SteamGridDB/IGDB integration with a shared proxy when enabled, priority for personal keys and an online gallery in **Editar mídia** (edit media) for cover, background, logo, banner and icon.
+- **Metadata and artwork**: SteamGridDB/IGDB integration with a shared proxy when enabled, priority for personal keys and an online gallery in **Edit media** for cover, background, logo, banner and icon.
 - **Game page**: IGDB rating, official trailer when available and automatic metadata.
 
 ### ⬇️ Built-in downloads
 
 - **Your own sources**: add your download lists by address, in JSON and in the same format that [Hydra](https://github.com/hydralauncher/hydra) reads. The launcher doesn't include or recommend any source: having the right to download what a source offers is the responsibility of whoever adds it.
-- **On the game page and in the library**: the **Baixar** (download) button appears when one of your sources has that game. You can also open the queue from the **Downloads** shortcut in **Biblioteca** (library) or in **Menu rápido › Downloads** (quick menu).
+- **On the game page and in the library**: the **Download** button appears when one of your sources has that game. You can also open the queue from the **Downloads** shortcut in the **Library** or in **Quick menu › Downloads**.
 - **Its own queue**: torrents (magnet and `.torrent`) and direct links, with progress, pause, resume after closing the launcher, folder choice, up to 3 at a time, speed limit and file selection inside a torrent. Links that are web pages open in the browser.
 - **Extraction your way**: `.zip`, `.7z` and `.rar` with 7-Zip 25.01 or newer installed on the PC (the archive stays whole) or with [HatchZip](https://github.com/xevrion/hatchzip) (it deletes the archive as it extracts and only needs space for the game). The launcher explains the pros and cons of each one when you choose.
-- **Descobrir** (discover): public lists and search from the Steam store, with price, description and images. The download button only appears for what exists in your sources.
-- **From download to library**: once a download finishes, you can add it to the library, pick an installed executable or shortcut (`.exe`/`.lnk`), open the folder or press **Jogar agora** (play now) right from the Downloads screen. No downloaded file runs without your confirmation.
+- **Discover**: public lists and search from the Steam store, with price, description and images. The download button only appears for what exists in your sources.
+- **From download to library**: once a download finishes, you can add it to the library, pick an installed executable or shortcut (`.exe`/`.lnk`), open the folder or press **Play now** right from the Downloads screen. No downloaded file runs without your confirmation.
 
 ### 💾 Save backup
 
-- **Per game**: in **Opções do jogo › Backup dos saves** (game options › save backup), the launcher suggests where the game keeps its saves (ignoring cache files and folders by default), shows a preview before you confirm and accepts custom exclusions per game. It backs up on its own when the game closes, only if something changed, and keeps the last 5.
-- **Google Drive in 1 click** (optional): connect in **Ajustes › Contas** (Settings › Accounts) by choosing **Entrar com o Google** (sign in with Google), or use your own key in the advanced mode. The launcher uses the `drive.file` permission, which only gives access to files it created itself.
+- **Per game**: in **Game options › Save backup**, the launcher suggests where the game keeps its saves (ignoring cache files and folders by default), shows a preview before you confirm and accepts custom exclusions per game. It backs up on its own when the game closes, only if something changed, and keeps the last 5.
+- **Google Drive in 1 click** (optional): connect in **Settings › Accounts** by choosing **Sign in with Google**, or use your own key in the advanced mode. The launcher uses the `drive.file` permission, which only gives access to files it created itself.
 - **Safe restore**: if the saves on this PC are newer than the backup, the launcher warns you and asks again. Your current saves are always kept before the swap, and items you excluded by hand are preserved.
 
 ### ⏸️ Standby, HUD and session recap
 
 - **Standby**: when a game opens, the launcher pauses animations and music, then resumes at the exact second where it stopped.
-- **Modo Gamer** (gamer mode, optional): lists the managed programs with their memory use before pausing them, lets you uncheck any app, protects essential system and Friendo Voice processes, asks for confirmation and restores everything when you turn it off or close the game.
+- **Gamer Mode** (optional): lists the managed programs with their memory use before pausing them, lets you uncheck any app, protects essential system and Friendo Voice processes, asks for confirmation and restores everything when you turn it off or close the game.
 - **HUD over the game** with the `Guide` button or `Alt+Shift+G`: clock, game and system volume, achievements, screenshots, recording and instant replay (NVIDIA App, AMD Adrenalin and Xbox Game Bar), plus optional pause for offline games. It shows over games in borderless windows, not in exclusive full screen.
 - **Session recap**: one screen with what happened, as soon as you close the game.
-- **Minhas sessões** (my sessions): local history with filters by period, playtime and access to the captures still available in the gallery. Open it from **Perfil** (profile), **Atividade** (activity) or **Opções do jogo › Histórico de sessões** (game options › session history). It needs no account and doesn't mix in Friendo Voice data.
+- **My sessions**: local history with filters by period, playtime and access to the captures still available in the gallery. Open it from **Profile**, **Activity** or **Game options › Session history**. It needs no account and doesn't mix in Friendo Voice data.
 - **Native HDR captures** through D3D11/DXGI, with an instant notification and background saving (HDR10 AVIF, or PNG as the SDR fallback).
 - **Boot and tray**: loading screen from the first frame, startup that doesn't wait for social sync, and music paused when the window is hidden in the tray, when available.
 
@@ -141,7 +138,7 @@ All optional and local-first:
 | Needs a Friendo Voice invite | Works without Friendo Voice |
 |---|---|
 | Friends list, chat, servers and voice rooms | Library, stores, emulators, themes, HDR and controller |
-| Streaming your game and watching friends stream | HUD over the game, screenshots, recording and Modo Gamer |
+| Streaming your game and watching friends stream | HUD over the game, screenshots, recording and Gamer Mode |
 | Sending a netplay invite through the chat | Netplay by copying the room code and sending it any way you like |
 | Trophies and playtime from accounts linked in Friendo Voice, such as Xbox and Nintendo | Steam and RetroAchievements achievements, and this PC's session history |
 
@@ -172,7 +169,7 @@ Five steps and you're on the couch:
 
 ## ✦ Themes and layouts
 
-Nine complete themes built on seven layouts. Each theme changes the **layout, cover shape, typography, original sound pack, background and animation**. In **Ajustes › Aparência** (Settings › Appearance) you can also change the color and use one theme's layout with another theme's look.
+Nine complete themes built on seven layouts. Each theme changes the **layout, cover shape, typography, original sound pack, background and animation**. In **Settings › Appearance** you can also change the color and use one theme's layout with another theme's look.
 
 | Theme | Style | Highlights |
 |---|---|---|
@@ -186,14 +183,14 @@ Nine complete themes built on seven layouts. Each theme changes the **layout, co
 | **Lúmen** | PS5-style console home | Top game rail, full-screen highlight, welcome panel |
 | **Nuke** | Dark, reactor | Real-time 3D explosion behind the game row, 4 colors |
 
-In **Nuke**, the "Automático" (automatic) background uses less power, the "Desempenho" (performance) mode shows a still image, and everything shuts off when a game opens.
+In **Nuke**, the "Automatic" background uses less power, the "Performance" mode shows a still image, and everything shuts off when a game opens.
 
 <details>
 <summary><b>Import <code>.zip</code> themes</b></summary>
 
 <br />
 
-Besides the nine built-in themes, Friendo imports `.zip` themes compatible with the `COLOR.txt` format. Use **Ajustes › Aparência › Importar tema (.zip)** (Settings › Appearance › Import theme): the imported theme joins the color list.
+Besides the nine built-in themes, Friendo imports `.zip` themes compatible with the `COLOR.txt` format. Use **Settings › Appearance › Import theme (.zip)**: the imported theme joins the color list.
 
 </details>
 
@@ -235,7 +232,7 @@ Download the latest version from the **[Releases](https://github.com/creachec/fr
 Friendo uses the **Tauri v2 Updater** connected to GitHub Releases:
 
 - It checks for a new version at startup and tells you on screen.
-- In **Ajustes › Sistema** (Settings › System), it downloads the update, **validates the signature** and installs it.
+- In **Settings › System**, it downloads the update, **validates the signature** and installs it.
 
 ---
 
@@ -285,7 +282,7 @@ That doesn't mean the file was changed. Check the attestation or the hash above 
 | **Telemetry** | None |
 | **Required accounts** | None |
 
-External integrations (achievements, Discord and Friendo Voice) depend on your settings. The shared proxy is on by default. With automatic search after a scan enabled (also the default), the artwork and metadata search sends the game title, the Steam identifier and the platform to the proxy or the providers, with no further action from you. When artwork or a description is missing, the launcher also looks at public sources such as the Steam store and Wikipedia. The Descobrir (discover) screen queries the public Steam store, without your account. Song lyrics come from LRCLIB, using the track's title and artist. If yt-dlp and FFmpeg are installed, music for the selected game is searched on YouTube by title; to turn it off, use **Ajustes › Som › Baixar músicas automaticamente** (Settings › Sound › Download music automatically). Save backups stay in the launcher's data folder on this PC and, if you connect Google Drive, go only to your own Drive, with the PC's name; the connection is encrypted with DPAPI. Download sources stay on this PC only, and the launcher talks directly to their address and to the files' address; in a torrent, your IP address is visible to everyone taking part in it, as in any torrent program. Personal keys take priority; to turn the proxy off, use Ajustes (Settings). See the [proxy documentation](./workers/metadata-proxy/README.md) (in Portuguese).
+External integrations (achievements, Discord and Friendo Voice) depend on your settings. The shared proxy is on by default. With automatic search after a scan enabled (also the default), the artwork and metadata search sends the game title, the Steam identifier and the platform to the proxy or the providers, with no further action from you. When artwork or a description is missing, the launcher also looks at public sources such as the Steam store and Wikipedia. The Discover screen queries the public Steam store, without your account. Song lyrics come from LRCLIB, using the track's title and artist. If yt-dlp and FFmpeg are installed, music for the selected game is searched on YouTube by title; to turn it off, use **Settings › Sound › Download music automatically**. Save backups stay in the launcher's data folder on this PC and, if you connect Google Drive, go only to your own Drive, with the PC's name; the connection is encrypted with DPAPI. Download sources stay on this PC only, and the launcher talks directly to their address and to the files' address; in a torrent, your IP address is visible to everyone taking part in it, as in any torrent program. Personal keys take priority; to turn the proxy off, use Settings. See the [proxy documentation](./workers/metadata-proxy/README.md) (in Portuguese).
 
 ---
 
@@ -372,7 +369,7 @@ Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápi
 | **Tecnologia** | Tauri v2 (Rust + WebView2) · Preact · HDR unificado (CSS/cICP/Display P3) · SQLite WAL |
 | **Lojas e emuladores** | 9 lojas e 17 emuladores com descoberta automática |
 | **Visual** | 9 temas completos e 7 layouts, com sons e animações próprios |
-| **Idioma da interface** | Português do Brasil |
+| **Idiomas da interface** | Inglês e português do Brasil |
 | **Friendo Voice** | Opcional e [só para convidados](#-friendo-voice-só-para-convidados) |
 | **Privacidade** | Biblioteca local, sem telemetria e sem contas obrigatórias; busca automática de metadados ativa por padrão via proxy compartilhado |
 
