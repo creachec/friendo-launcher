@@ -222,10 +222,10 @@ Download the latest version from the **[Releases](https://github.com/creachec/fr
 
 | File | What it is for |
 |---|---|
-| `Friendo-Launcher_1.2.0_x64-setup.exe` | Installer for Windows 10/11 (x64) |
-| `Friendo-Launcher_1.2.0_x64-setup.zip` | The same installer, zipped |
+| `Friendo-Launcher_1.3.0_x64-setup.exe` | Installer for Windows 10/11 (x64) |
+| `Friendo-Launcher_1.3.0_x64-setup.zip` | The same installer, zipped |
 | `SHA256SUMS.txt` | SHA-256 hashes to check the files |
-| `latest.json` + `Friendo-Launcher_1.2.0_x64-setup.exe.sig` | Signed metadata for automatic updates |
+| `latest.json` + `Friendo-Launcher_1.3.0_x64-setup.exe.sig` | Signed metadata for automatic updates |
 
 ### Automatic updates
 
@@ -245,7 +245,7 @@ Every release goes through two layers of cryptographic verification.
 It proves that the installer was built by this repository's CI from the public code. To check it, with the [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.2.0_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.3.0_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Updater signature**
@@ -255,7 +255,7 @@ Every update package is signed. The launcher refuses any update whose signature 
 **Manual hash check**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.2.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.3.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare the result with the matching line in `SHA256SUMS.txt`.
@@ -548,10 +548,10 @@ Baixe a versão mais recente na página de **[Releases](https://github.com/creac
 
 | Arquivo | Para que serve |
 |---|---|
-| `Friendo-Launcher_1.2.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
-| `Friendo-Launcher_1.2.0_x64-setup.zip` | O mesmo instalador, compactado |
+| `Friendo-Launcher_1.3.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
+| `Friendo-Launcher_1.3.0_x64-setup.zip` | O mesmo instalador, compactado |
 | `SHA256SUMS.txt` | Hashes SHA-256 para conferir os arquivos |
-| `latest.json` + `Friendo-Launcher_1.2.0_x64-setup.exe.sig` | Metadados assinados da atualização automática |
+| `latest.json` + `Friendo-Launcher_1.3.0_x64-setup.exe.sig` | Metadados assinados da atualização automática |
 
 ### Atualização automática
 
@@ -571,7 +571,7 @@ Cada release passa por duas camadas de verificação criptográfica.
 Prova que o instalador foi gerado pelo CI deste repositório, a partir do código público. Para conferir, com o [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.2.0_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.3.0_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Assinatura do updater**
@@ -581,7 +581,7 @@ Cada pacote de atualização é assinado. O launcher recusa qualquer atualizaç�
 **Conferência manual do hash**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.2.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.3.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare o resultado com a linha correspondente em `SHA256SUMS.txt`.
