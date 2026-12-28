@@ -70,7 +70,7 @@ mod imp {
     use super::SystemVolume;
     use anyhow::{bail, Result};
     pub fn get() -> Result<SystemVolume> {
-        bail!("volume do sistema sÃ³ no Windows")
+        bail!("{}", crate::i18n::msg("err.system.volume_windows_only"))
     }
     pub fn set_level(_: f32) -> Result<SystemVolume> {
         get()

@@ -48,12 +48,26 @@ export function Discover() {
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<CatalogGame[] | "error" | null>(null);
   const latest = useRef("");
+  const shelvesGen = useRef(0);
   const lang = locale.value;
   const load = () => {
+    const gen = ++shelvesGen.current;
     setShelves(null);
-    api.catalogShelves().then(setShelves, () => setShelves("error"));
+    api.catalogShelves().then(
+      (list) => {
+        if (shelvesGen.current === gen) setShelves(list);
+      },
+      () => {
+        if (shelvesGen.current === gen) setShelves("error");
+      },
+    );
   };
-  useEffect(load, [lang]);
+  useEffect(() => {
+    load();
+    return () => {
+      shelvesGen.current += 1;
+    };
+  }, [lang]);
   const edit = async () => {
     const next = (await askText({ title: t("catalog.searchTitle"), initial: query, placeholder: t("playerHub.gameNamePlaceholder"), submitLabel: t("common.search") }))?.trim();
     if (next === undefined) return;

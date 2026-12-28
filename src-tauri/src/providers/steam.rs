@@ -923,23 +923,28 @@ fn first_existing_file(dir: &Path, names: &[String]) -> Option<String> {
 }
 
 fn find_in_dir_or_hash_subdir(dir: &Path, candidates: &[&str]) -> Option<String> {
+    // Collect hashed subdirectories once (sorted for deterministic lookup across runs).
+    let mut subdirs: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+
+    // Respect candidate priority (including locale-preferred filenames) across both
+    // the parent directory and modern `<appid>/<sha1>/<filename>` hash subdirectories.
     for name in candidates {
         let direct = dir.join(name);
         if direct.is_file() {
             return Some(direct.to_string_lossy().into_owned());
         }
-    }
-    // Modern Steam also puts hashed subdirectories inside `<appid>/<sha1>/<filename>`
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let sub = entry.path();
-            if sub.is_dir() {
-                for name in candidates {
-                    let p = sub.join(name);
-                    if p.is_file() {
-                        return Some(p.to_string_lossy().into_owned());
-                    }
-                }
+        for sub in &subdirs {
+            let p = sub.join(name);
+            if p.is_file() {
+                return Some(p.to_string_lossy().into_owned());
             }
         }
     }
@@ -1306,5 +1311,25 @@ mod tests {
         assert!(is_suppressed_shortcut(&shortcuts[0]));
         assert!(is_suppressed_shortcut(&shortcuts[1]));
         assert!(!is_suppressed_shortcut(&shortcuts[2]));
+    }
+
+    #[test]
+    fn prefers_higher_priority_locale_candidate_in_hash_subdir_over_generic_in_parent() {
+        let dir = std::env::temp_dir().join(format!("fl_steam_art_{}", std::process::id()));
+        let sub = dir.join("deadbeef");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(dir.join("library_600x900.jpg"), b"generic").unwrap();
+        fs::write(sub.join("library_600x900_brazilian.jpg"), b"ptbr").unwrap();
+
+        let br_candidates = ["library_600x900_brazilian.jpg", "library_600x900.jpg"];
+        let picked_br = find_in_dir_or_hash_subdir(&dir, &br_candidates).unwrap();
+        assert!(picked_br.ends_with("library_600x900_brazilian.jpg"), "got {picked_br}");
+
+        let en_candidates = ["library_600x900.jpg", "library_600x900_brazilian.jpg"];
+        let picked_en = find_in_dir_or_hash_subdir(&dir, &en_candidates).unwrap();
+        assert!(picked_en.ends_with("library_600x900.jpg"), "got {picked_en}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -138,14 +138,86 @@ function isAllowed(relPath: string, value: string): boolean {
   return rules.some((re) => re.test(value.trim()));
 }
 
+function lineOfIndex(src: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index && i < src.length; i++) {
+    if (src[i] === "\n") line++;
+  }
+  return line;
+}
+
+/** Blank out only module specifier strings in `import ...` and `export ... from "..."` statements. */
+function stripModuleSpecifiersPreservingLines(src: string): string {
+  const blank = (m: string, prefix: string, quote: string, spec: string) =>
+    prefix + quote + spec.replace(/[^\n]/g, " ") + quote;
+  return src
+    .replace(/(\b(?:import|export)\b[^;\n]*?\bfrom\s*)(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g, blank)
+    .replace(/(\bimport\s*)(["'])((?:\\.|(?!\2)[^\\\n])*)\2/g, blank);
+}
+
+function scanSourceForHardcodedPt(rel: string, raw: string): string[] {
+  const violations: string[] = [];
+  const literalRe = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
+  const jsxTextRe = />([^<>{}]+)</g;
+  const cleaned = stripModuleSpecifiersPreservingLines(stripCommentsPreservingLines(raw));
+
+  for (const m of cleaned.matchAll(literalRe)) {
+    const val = m[2];
+    if (!val.trim() || isAllowed(rel, val)) continue;
+    const lineNo = lineOfIndex(cleaned, m.index ?? 0);
+    if (ACCENTED_RE.test(val)) {
+      violations.push(`${rel}:${lineNo}: accented literal "${val}"`);
+      continue;
+    }
+    for (const phrase of COMMON_UNACCENTED_PT_PHRASES) {
+      if (val.includes(phrase)) {
+        violations.push(`${rel}:${lineNo}: hardcoded PT phrase "${phrase}" in "${val}"`);
+      }
+    }
+  }
+
+  if (rel.endsWith(".tsx")) {
+    for (const m of cleaned.matchAll(jsxTextRe)) {
+      const txt = m[1].trim();
+      if (!txt || isAllowed(rel, txt)) continue;
+      const lineNo = lineOfIndex(cleaned, m.index ?? 0);
+      if (ACCENTED_RE.test(txt)) {
+        violations.push(`${rel}:${lineNo}: accented JSX text "${txt}"`);
+        continue;
+      }
+      for (const phrase of COMMON_UNACCENTED_PT_PHRASES) {
+        if (txt.includes(phrase)) {
+          violations.push(`${rel}:${lineNo}: hardcoded PT JSX text "${phrase}" in "${txt}"`);
+        }
+      }
+    }
+  }
+
+  return violations;
+}
+
 describe("no hardcoded Portuguese strings in views, ui, or shell", () => {
+  it("rejects Portuguese text in exported JSX and multiline literals while allowing comments and module specifiers", () => {
+    const exportedJsx = `export const Component = () => <button>Opções</button>;`;
+    expect(scanSourceForHardcodedPt("src/views/Sample.tsx", exportedJsx).length).toBeGreaterThan(0);
+
+    const multilineAttr = "const el = <div title={`Configuração\ndo controle`} />;";
+    expect(scanSourceForHardcodedPt("src/views/Sample.tsx", multilineAttr).length).toBeGreaterThan(0);
+
+    const safeCode = [
+      `// Opções de configuração`,
+      `/* Biblioteca e conquistas */`,
+      `import "./Opções";`,
+      `export { foo } from "./Configuração";`,
+      `export const Component = () => <button>{t("common.options")}</button>;`,
+    ].join("\n");
+    expect(scanSourceForHardcodedPt("src/views/Sample.tsx", safeCode)).toEqual([]);
+  });
+
   it("contains zero hardcoded Portuguese literals outside the justified allowlist", () => {
     const root = process.cwd();
     const dirs = ["src/views", "src/ui", "src/shell"];
     const violations: string[] = [];
-
-    const literalRe = /(["'`])((?:\\.|(?!\1)[^\\])*)\1/g;
-    const jsxTextRe = />([^<>{}]+)</g;
 
     for (const dir of dirs) {
       const absDir = path.join(root, dir);
@@ -153,44 +225,7 @@ describe("no hardcoded Portuguese strings in views, ui, or shell", () => {
       for (const file of walkSourceFiles(absDir)) {
         const rel = path.relative(root, file).replace(/\\/g, "/");
         const raw = fs.readFileSync(file, "utf8");
-        const cleaned = stripCommentsPreservingLines(raw);
-        const lines = cleaned.split("\n");
-
-        for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-          const line = lines[lineIdx];
-          // Skip import/export specifiers
-          if (/^\s*(import|export)\b/.test(line)) continue;
-
-          for (const m of line.matchAll(literalRe)) {
-            const val = m[2];
-            if (!val.trim() || isAllowed(rel, val)) continue;
-            if (ACCENTED_RE.test(val)) {
-              violations.push(`${rel}:${lineIdx + 1}: accented literal "${val}"`);
-              continue;
-            }
-            for (const phrase of COMMON_UNACCENTED_PT_PHRASES) {
-              if (val.includes(phrase)) {
-                violations.push(`${rel}:${lineIdx + 1}: hardcoded PT phrase "${phrase}" in "${val}"`);
-              }
-            }
-          }
-
-          if (file.endsWith(".tsx")) {
-            for (const m of line.matchAll(jsxTextRe)) {
-              const txt = m[1].trim();
-              if (!txt || isAllowed(rel, txt)) continue;
-              if (ACCENTED_RE.test(txt)) {
-                violations.push(`${rel}:${lineIdx + 1}: accented JSX text "${txt}"`);
-                continue;
-              }
-              for (const phrase of COMMON_UNACCENTED_PT_PHRASES) {
-                if (txt.includes(phrase)) {
-                  violations.push(`${rel}:${lineIdx + 1}: hardcoded PT JSX text "${phrase}" in "${txt}"`);
-                }
-              }
-            }
-          }
-        }
+        violations.push(...scanSourceForHardcodedPt(rel, raw));
       }
     }
 

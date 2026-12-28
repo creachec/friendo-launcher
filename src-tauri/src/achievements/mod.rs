@@ -984,6 +984,37 @@ pub async fn fetch_game_achievements(
     Ok(summary)
 }
 
+fn merge_localized_steam_achievements(
+    local: Vec<AchievementRecord>,
+    cached: Vec<AchievementRecord>,
+) -> Vec<AchievementRecord> {
+    if cached.is_empty() {
+        return local;
+    }
+    let mut prev_by_id: HashMap<String, AchievementRecord> =
+        cached.into_iter().map(|r| (r.id.clone(), r)).collect();
+    let mut merged = Vec::with_capacity(local.len().max(prev_by_id.len()));
+    for mut rec in local {
+        if let Some(prev) = prev_by_id.remove(&rec.id) {
+            rec.unlocked = rec.unlocked || prev.unlocked;
+            rec.unlocked_at = rec.unlocked_at.or(prev.unlocked_at);
+            rec.rarity_pct = rec.rarity_pct.or(prev.rarity_pct);
+            rec.hardcore = rec.hardcore || prev.hardcore;
+            if rec.icon_url.is_none() {
+                rec.icon_url = prev.icon_url;
+            }
+            if rec.icon_locked_url.is_none() {
+                rec.icon_locked_url = prev.icon_locked_url;
+            }
+        }
+        merged.push(rec);
+    }
+    for (_, leftover) in prev_by_id {
+        merged.push(leftover);
+    }
+    merged
+}
+
 /// Lists achievement summaries across all games in SQLite (automatically hydrating local Steam
 /// offline achievements when no cached records exist yet!).
 pub fn list_all_achievement_summaries(
@@ -1022,9 +1053,10 @@ pub fn list_all_achievement_summaries(
                     parse_steam_local_achievements(sp, *uid, appid, &game.id, &game.title, locale)
                 {
                     if !local.is_empty() {
-                        let _ = db.upsert_achievements(&game.id, &local);
+                        let merged = merge_localized_steam_achievements(local, records);
+                        let _ = db.upsert_achievements(&game.id, &merged);
                         let _ = db.set_kv(&locale_key, &locale);
-                        records = local;
+                        records = merged;
                     }
                 }
             }
@@ -1255,5 +1287,21 @@ mod tests {
         assert_eq!(parsed_en[0].title, "First Victory");
         // Single-string non-localized entries still fall back cleanly.
         assert_eq!(parsed_en[1].title, "Mestre Supremo");
+
+        // Regression: locale refresh without local stats must preserve API-cached progress.
+        let local_no_stats = parse_steam_stats_buffers(
+            &schema,
+            None,
+            730,
+            "steam:730",
+            "Counter-Strike 2",
+            "en",
+        );
+        assert!(!local_no_stats[0].unlocked);
+        let merged = merge_localized_steam_achievements(local_no_stats, parsed_pt);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].title, "First Victory");
+        assert!(merged[0].unlocked);
+        assert_eq!(merged[0].unlocked_at, Some(1_700_000_000_000));
     }
 }
