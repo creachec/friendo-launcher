@@ -242,8 +242,13 @@ async fn game_storage(state: State<'_, AppState>, game_id: String) -> Result<Opt
 
 #[tauri::command]
 fn open_game_folder(state: State<'_, AppState>, game_id: String) -> Result<(), String> {
-    let game = state.db.get_game(&game_id).map_err(err_str)?.ok_or("Jogo indisponível")?;
-    let folder = system::storage::folder(&game).ok_or("Pasta indisponível")?;
+    let game = state
+        .db
+        .get_game(&game_id)
+        .map_err(err_str)?
+        .ok_or_else(|| crate::i18n::msg("err.saves.game_not_found"))?;
+    let folder = system::storage::folder(&game)
+        .ok_or_else(|| crate::i18n::msg("err.provider.folder_unavailable"))?;
     system::open::open_target(&folder.to_string_lossy()).map_err(err_str)
 }
 
@@ -501,7 +506,7 @@ async fn fetch_game_insights(
         .db
         .get_game(&game_id)
         .map_err(err_str)?
-        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+        .ok_or_else(|| crate::i18n::msg("err.saves.game_not_found"))?;
     scrapers::fetch_game_insights(&game)
         .await
         .map_err(err_str)
@@ -522,7 +527,7 @@ async fn launch_game(
         .db
         .get_game(&game_id)
         .map_err(err_str)?
-        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+        .ok_or_else(|| crate::i18n::msg("err.saves.game_not_found"))?;
     let settings = state.db.get_settings();
 
     let title = game.title.clone();
@@ -721,7 +726,7 @@ async fn fetch_game_achievements(
         .db
         .get_game(&game_id)
         .map_err(err_str)?
-        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+        .ok_or_else(|| crate::i18n::msg("err.saves.game_not_found"))?;
     let settings = state.db.get_settings();
     achievements::fetch_game_achievements(&state.db, &state.vault, &settings, &game)
         .await
@@ -748,11 +753,11 @@ async fn hash_rom(
         .db
         .get_game(&game_id)
         .map_err(err_str)?
-        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+        .ok_or_else(|| crate::i18n::msg("err.saves.game_not_found"))?;
     let path_str = game
         .executable_path
         .clone()
-        .ok_or_else(|| "ROM sem caminho de arquivo".to_string())?;
+        .ok_or_else(|| crate::i18n::msg("err.provider.rom_path_missing"))?;
     let platform = game.platform_id.clone();
     let hash = tokio::task::spawn_blocking(move || {
         achievements::rcheevos_hash::hash_rom_for_platform(std::path::Path::new(&path_str), &platform)
@@ -861,17 +866,13 @@ async fn friendo_connect_from_app(
     let imported = tokio::task::spawn_blocking(social::friendo_voice::extract_installed_app_session)
         .await
         .map_err(err_str)?
-        .ok_or_else(|| {
-            "Nenhuma sessão ativa encontrada no aplicativo Friendo Voice instalado. Abra o Friendo Voice e faça login primeiro, ou entre com e-mail e senha abaixo.".to_string()
-        })?;
+        .ok_or_else(|| crate::i18n::msg("err.social.voice_app_no_session"))?;
 
     let user = state
         .friendo_voice
         .get_me(&imported.api_url, &imported.token)
         .await
-        .map_err(|_| {
-            "A sessão encontrada no aplicativo Friendo Voice expirou ou está inválida. Entre novamente no Friendo Voice ou use e-mail e senha.".to_string()
-        })?;
+        .map_err(|_| crate::i18n::msg("err.social.voice_app_session_expired"))?;
 
     state
         .vault
@@ -1085,7 +1086,7 @@ async fn sync_platform_stats(
     let settings = state.db.get_settings();
     let Some(token) = state.friendo_voice.load_token(&state.vault) else {
         return Ok(ps::PlatformSyncReport {
-            error: Some("Friendo Voice não conectado".into()),
+            error: Some(crate::i18n::msg("err.social.voice_not_connected")),
             ..Default::default()
         });
     };
@@ -1105,7 +1106,7 @@ async fn sync_platform_stats(
         .await
         .map_err(err_str)?.items;
     if state.friendo_voice.load_token(&state.vault).as_ref() != Some(&token) {
-        return Err("A conta do Friendo Voice mudou".into());
+        return Err(crate::i18n::msg("err.social.voice_account_changed"));
     }
     let mut providers: Vec<String> = items.iter().map(|i| i.provider.clone()).collect();
     providers.sort();
@@ -1181,17 +1182,17 @@ async fn start_game_stream_inner(
     let token = state
         .friendo_voice
         .load_token(&state.vault)
-        .ok_or("Entre no Friendo Voice para transmitir.")?;
+        .ok_or_else(|| crate::i18n::msg("err.stream.login_required"))?;
     let whole_screen = whole_screen.unwrap_or(false);
     // Only the game needs its window; the whole screen uses the game's monitor (or the main one).
     let hwnd = match session::main_window_of(&state.sessions.active_game_pids()) {
         Some(h) => h,
         None if whole_screen => 0,
-        None => return Err("Nenhuma janela de jogo aberta para transmitir.".into()),
+        None => return Err(crate::i18n::msg("err.stream.no_game_window")),
     };
-    let exe = gs::find_stream_exe().ok_or("O componente de transmissão (friendo-stream.exe) não está instalado.")?;
+    let exe = gs::find_stream_exe().ok_or_else(|| crate::i18n::msg("err.stream.exe_missing"))?;
     let (ffmpeg, audio_exe) = gs::find_voice_tools();
-    let ffmpeg = ffmpeg.ok_or("Instale o app do Friendo Voice: a transmissão usa o ffmpeg dele.")?;
+    let ffmpeg = ffmpeg.ok_or_else(|| crate::i18n::msg("err.stream.ffmpeg_missing"))?;
     let settings = state.db.get_settings();
     let vt = state
         .friendo_voice
@@ -1227,7 +1228,10 @@ async fn stop_game_stream(app: AppHandle, state: State<'_, AppState>) -> Result<
 #[tauri::command]
 async fn list_guilds(state: State<'_, AppState>) -> Result<Vec<social::friendo_voice::GuildSummary>, String> {
     let settings = state.db.get_settings();
-    let token = state.friendo_voice.load_token(&state.vault).ok_or("Entre no Friendo Voice em Ajustes › Contas")?;
+    let token = state
+        .friendo_voice
+        .load_token(&state.vault)
+        .ok_or_else(|| crate::i18n::msg("err.social.voice_sign_in_settings"))?;
     state
         .friendo_voice
         .list_guilds(&settings.friendo_voice_api_url, &token)
@@ -1241,7 +1245,10 @@ async fn list_guild_channels(
     guild_id: String,
 ) -> Result<Vec<social::friendo_voice::GuildChannel>, String> {
     let settings = state.db.get_settings();
-    let token = state.friendo_voice.load_token(&state.vault).ok_or("Entre no Friendo Voice em Ajustes › Contas")?;
+    let token = state
+        .friendo_voice
+        .load_token(&state.vault)
+        .ok_or_else(|| crate::i18n::msg("err.social.voice_sign_in_settings"))?;
     state
         .friendo_voice
         .list_guild_channels(&settings.friendo_voice_api_url, &token, &guild_id)
@@ -1293,8 +1300,11 @@ fn trigger_test_notification(
     let notif = DashNotification {
         id: format!("test-{}", uuid::Uuid::new_v4()),
         kind: "chirper".into(),
-        title: format!("{} · Chirper Ativo", settings.profile_display_name),
-        body: "Notificação Dash Bar do Friendo Launcher funcionando!".into(),
+        title: crate::i18n::msg_params(
+            "toast.testNotifTitleUser",
+            serde_json::json!({ "name": settings.profile_display_name }),
+        ),
+        body: crate::i18n::msg("toast.testNotifBody"),
         source_app: Some("Friendo Voice".into()),
         chirper_id: Some(settings.profile_chirper_id.clone()),
         icon_url: None,
@@ -1556,35 +1566,35 @@ async fn start_fast_screenshot(
     use system::toast_window::{emit_capture_save_error, emit_capture_toast, CaptureToastKind};
 
     let Some(busy) = AtomicFlagGuard::try_acquire(&SCREENSHOT_BUSY) else {
-        return Err("Captura já em andamento.".into());
+        return Err(crate::i18n::msg("err.capture.in_progress"));
     };
     let Ok(save_permit) = Arc::clone(screenshot_save_slots()).try_acquire_owned() else {
-        let msg = "Aguarde as capturas anteriores terminarem de gravar.";
+        let msg = crate::i18n::msg("err.capture.too_many");
         let _ = emit_capture_toast(
             &app,
             CaptureToastKind::Photo,
             None,
             true,
-            "Muitas capturas em andamento",
-            msg,
+            &crate::i18n::msg("toast.capture.tooManyTitle"),
+            &msg,
         );
-        return Err(msg.into());
+        return Err(msg);
     };
 
     let hud_gen = if settle_hud {
         let g = system::hud_focus::state_generation();
         settle_after_hud_hide().await;
         if hud_is_visible(&app) || system::hud_focus::state_generation() != g {
-            let msg = "Captura interrompida porque o HUD foi reaberto.";
+            let msg = crate::i18n::msg("err.capture.hud_reopened");
             let _ = emit_capture_toast(
                 &app,
                 CaptureToastKind::Photo,
                 None,
                 true,
-                "Captura cancelada",
-                msg,
+                &crate::i18n::msg("toast.capture.canceledTitle"),
+                &msg,
             );
-            return Err(msg.into());
+            return Err(msg);
         }
         Some(g)
     } else {
@@ -1609,16 +1619,16 @@ async fn start_fast_screenshot(
     // If the HUD reopened while grabbing the screen, discard the frame instead of saving the HUD.
     if let Some(g) = hud_gen {
         if hud_is_visible(&app) || system::hud_focus::state_generation() != g {
-            let msg = "Captura interrompida porque o HUD foi reaberto.";
+            let msg = crate::i18n::msg("err.capture.hud_reopened");
             let _ = emit_capture_toast(
                 &app,
                 CaptureToastKind::Photo,
                 None,
                 true,
-                "Captura cancelada",
-                msg,
+                &crate::i18n::msg("toast.capture.canceledTitle"),
+                &msg,
             );
-            return Err(msg.into());
+            return Err(msg);
         }
     }
 
@@ -1630,7 +1640,7 @@ async fn start_fast_screenshot(
                 CaptureToastKind::Photo,
                 None,
                 true,
-                "Captura não salva",
+                &crate::i18n::msg("toast.capture.notSavedTitle"),
                 &e,
             );
             return Err(e);
@@ -1652,7 +1662,7 @@ async fn start_fast_screenshot(
         CaptureToastKind::Photo,
         Some(&shot_key),
         false,
-        "Tela capturada",
+        &crate::i18n::msg("toast.capture.savedTitle"),
         &label,
     );
     drop(busy);
@@ -1679,7 +1689,7 @@ async fn start_fast_screenshot(
                     &app,
                     CaptureToastKind::Photo,
                     &shot_key,
-                    "Captura não salva",
+                    &crate::i18n::msg("toast.capture.notSavedTitle"),
                     e,
                 );
             }
@@ -1735,40 +1745,39 @@ fn notify_replay_outcome(app: &AppHandle, action: &str, res: &Result<NvidiaRepla
     use system::toast_window::{emit_capture_toast, CaptureToastKind};
     let is_record = action == "record";
     let err_title = if is_record {
-        "Gravação não iniciada"
+        crate::i18n::msg("toast.replay.recordNotStarted")
     } else {
-        "Repetição não salva"
+        crate::i18n::msg("toast.replay.notSaved")
     };
     match res {
         Ok(r) if !r.running => {
-            let body = r.message.as_deref().unwrap_or(
-                "Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar em Configurações › Jogos › Capturas.",
-            );
+            let fallback = crate::i18n::msg("err.replay.no_recorder");
+            let body = r.message.as_deref().unwrap_or(&fallback);
             let _ = emit_capture_toast(
                 app,
                 CaptureToastKind::Clip,
                 None,
                 true,
-                "Gravador não encontrado",
+                &crate::i18n::msg("toast.replay.recorderNotFound"),
                 body,
             );
         }
         Ok(r) => match (&r.message, &r.item) {
             (Some(msg), _) => {
-                let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, err_title, msg);
+                let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, &err_title, msg);
             }
             (None, _) if is_record && r.friendo_should_notify => {
                 let title = match r.recording {
-                    Some(true) => "Gravação iniciada",
-                    Some(false) => "Gravação parada",
-                    None => "Gravação alternada",
+                    Some(true) => crate::i18n::msg("toast.replay.recordingStarted"),
+                    Some(false) => crate::i18n::msg("toast.replay.recordingStopped"),
+                    None => crate::i18n::msg("toast.replay.recordingToggled"),
                 };
                 let _ = emit_capture_toast(
                     app,
                     CaptureToastKind::Clip,
                     None,
                     false,
-                    title,
+                    &title,
                     &r.provider_label,
                 );
             }
@@ -1778,7 +1787,7 @@ fn notify_replay_outcome(app: &AppHandle, action: &str, res: &Result<NvidiaRepla
                     CaptureToastKind::Clip,
                     Some(&item.id),
                     false,
-                    "Clipe salvo",
+                    &crate::i18n::msg("toast.replay.clipSaved"),
                     &item.folder_label,
                 );
             }
@@ -1788,25 +1797,28 @@ fn notify_replay_outcome(app: &AppHandle, action: &str, res: &Result<NvidiaRepla
                     CaptureToastKind::Clip,
                     None,
                     true,
-                    "Nenhum clipe recebido do AMD Adrenalin",
-                    "Confira se a Repetição Instantânea e o atalho estão ativos em Alt+R › Gravar e Transmitir.",
+                    &crate::i18n::msg("toast.replay.amdNoClipTitle"),
+                    &crate::i18n::msg("toast.replay.amdNoClipBody"),
                 );
             }
             (None, None) if !is_record && r.friendo_should_notify => {
-                let title = format!("Repetição pedida ({})", r.provider_label);
+                let title = crate::i18n::msg_params(
+                    "toast.replay.requestedTitle",
+                    serde_json::json!({ "provider": r.provider_label }),
+                );
                 let _ = emit_capture_toast(
                     app,
                     CaptureToastKind::Clip,
                     None,
                     false,
                     &title,
-                    "O clipe vai para a Galeria assim que terminar de salvar.",
+                    &crate::i18n::msg("toast.replay.requestedBody"),
                 );
             }
             (None, _) => {}
         },
         Err(e) => {
-            let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, err_title, e);
+            let _ = emit_capture_toast(app, CaptureToastKind::Clip, None, true, &err_title, e);
         }
     }
 }
@@ -1820,7 +1832,7 @@ async fn nvidia_replay(app: AppHandle, action: String, game_id: Option<String>) 
     let _busy = if is_save {
         match AtomicFlagGuard::try_acquire(&REPLAY_BUSY) {
             Some(g) => Some(g),
-            None => return Err("Salvamento de repetição já em andamento.".into()),
+            None => return Err(crate::i18n::msg("err.replay.in_progress")),
         }
     } else {
         None
@@ -1836,7 +1848,9 @@ async fn nvidia_replay(app: AppHandle, action: String, game_id: Option<String>) 
 async fn run_nvidia_replay(app: &AppHandle, action: &str, game_id: Option<String>) -> Result<NvidiaReplayResult, String> {
     use media::{nvidia, replay};
     let state = app.state::<AppState>();
-    let act = nvidia::ReplayAction::parse(action).ok_or_else(|| format!("ação desconhecida: {action}"))?;
+    let act = nvidia::ReplayAction::parse(action).ok_or_else(|| {
+        crate::i18n::msg_params("err.replay.unknown_action", serde_json::json!({ "action": action }))
+    })?;
     let root = capture::friendo_screenshots_root(&state.db.get_settings().screenshots_folder);
     let _ = app.asset_protocol_scope().allow_directory(&root, true);
     let title = capture_game_title(&state, game_id.as_deref());
@@ -2030,13 +2044,13 @@ async fn create_netplay_room(
         .db
         .get_game(&game_id)
         .map_err(err_str)?
-        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+        .ok_or_else(|| crate::i18n::msg("err.saves.game_not_found"))?;
     let db_for_emu = state.db.clone();
     let game_for_emu = game.clone();
     let emu_id = tokio::task::spawn_blocking(move || resolve_netplay_emulator_id(&db_for_emu, &game_for_emu))
         .await
         .map_err(err_str)?
-        .ok_or("Jogar online só funciona com jogos de emulador")?;
+        .ok_or_else(|| crate::i18n::msg("err.netplay.emulator_only"))?;
     let room = netplay::create_room(
         &settings.profile_display_name,
         &game_id,
@@ -2061,17 +2075,17 @@ async fn join_netplay_room(
     game_id: String,
 ) -> Result<NetplayRoom, String> {
     let (code, host) = netplay::parse_invite_code(&room_code).map_err(err_str)?;
-    let (host_ip, port) = host.ok_or("Abra a sala pelo convite recebido no Friendo Voice: o código sozinho não traz o endereço do host.")?;
+    let (host_ip, port) = host.ok_or_else(|| crate::i18n::msg("err.netplay.invite_needs_host"))?;
     let settings = state.db.get_settings();
     let game = state
         .db
         .get_game(&game_id)
         .map_err(err_str)?
-        .ok_or_else(|| format!("Jogo não encontrado: {game_id}"))?;
+        .ok_or_else(|| crate::i18n::msg("err.saves.game_not_found"))?;
     let ts = netplay::detect_tailscale_status().await;
     let my_ip = match (ts.running, ts.self_ip) {
         (true, Some(ip)) => ip,
-        _ => return Err("Conecte o Tailscale neste PC para entrar na sala.".into()),
+        _ => return Err(crate::i18n::msg("err.netplay.tailscale_join_required")),
     };
     let db_for_emu = state.db.clone();
     let game_for_emu = game.clone();
@@ -2124,12 +2138,12 @@ async fn launch_netplay_game(app: AppHandle, state: State<'_, AppState>) -> Resu
         .lock()
         .ok()
         .and_then(|g| g.clone())
-        .ok_or("Nenhuma sala aberta")?;
+        .ok_or_else(|| crate::i18n::msg("err.netplay.no_active_room"))?;
     let game = state
         .db
         .get_game(&room.game_id)
         .map_err(err_str)?
-        .ok_or("O jogo da sala não está na sua biblioteca")?;
+        .ok_or_else(|| crate::i18n::msg("err.netplay.game_not_in_library"))?;
     let is_host = room.status != "joined";
     let launch = netplay::build_netplay_launch_args(
         &room.emulator_id,
@@ -2207,7 +2221,9 @@ fn parse_overlay_shortcut(raw: &str) -> Result<tauri_plugin_global_shortcut::Sho
     let norm: String = raw.split('+').map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("+");
     let sc = norm
         .parse::<tauri_plugin_global_shortcut::Shortcut>()
-        .map_err(|_| format!("Atalho inválido: \"{raw}\". Use algo como Alt+Shift+G."))?;
+        .map_err(|_| {
+            crate::i18n::msg_params("err.system.shortcut_invalid", serde_json::json!({ "raw": raw }))
+        })?;
     let upper = norm.to_ascii_uppercase();
     let parts: Vec<&str> = upper.split('+').collect();
     let key = parts.last().copied().unwrap_or("");
@@ -2217,7 +2233,7 @@ fn parse_overlay_shortcut(raw: &str) -> Result<tauri_plugin_global_shortcut::Sho
         .iter()
         .any(|m| matches!(*m, "CTRL" | "CONTROL" | "ALT" | "OPTION" | "SUPER" | "CMD" | "COMMAND" | "COMMANDORCONTROL" | "CMDORCTRL"));
     if !strong_modifier && !is_fkey {
-        return Err("Use uma tecla com Ctrl ou Alt (ou uma tecla F), para não atrapalhar os jogos.".into());
+        return Err(crate::i18n::msg("err.system.shortcut_modifier"));
     }
     Ok(sc)
 }
@@ -2541,7 +2557,10 @@ async fn check_for_updates() -> Result<UpdateCheckUiPayload, String> {
             latest_version: current.clone(),
             update_available: false,
             release_url: None,
-            notes: Some(format!("Você está na versão {current} do Friendo Launcher.")),
+            notes: Some(crate::i18n::msg_params(
+                "err.system.update_current_version",
+                serde_json::json!({ "version": current }),
+            )),
         }),
     }
 }
@@ -2695,7 +2714,7 @@ fn app_power_action(app: AppHandle, action: String) -> Result<(), String> {
                     .spawn();
             }
         }
-        other => return Err(format!("Ação de energia desconhecida: {other}")),
+        _ => return Err(crate::i18n::msg("err.system.power_unknown")),
     }
     Ok(())
 }

@@ -203,10 +203,14 @@ pub fn list_files(folder: &Path, suggested: Option<&Path>) -> FoundFiles {
 /// the download's folder (no `..`, no link out of it).
 pub fn resolve_inside(folder: &Path, relative: &str) -> Result<PathBuf> {
     let parts: Vec<&str> = relative.split(['/', '\\']).collect();
-    let path = folder.join(safe_relative(parts).ok_or_else(|| anyhow!("arquivo inválido"))?);
-    let real = path.canonicalize().context("arquivo não encontrado")?;
+    let path = folder.join(
+        safe_relative(parts).ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.invalid_file")))?,
+    );
+    let real = path
+        .canonicalize()
+        .context(crate::i18n::msg("err.open.not_found"))?;
     if !real.starts_with(folder.canonicalize()?) || !real.is_file() {
-        bail!("arquivo fora da pasta do download");
+        bail!("{}", crate::i18n::msg("err.downloads.file_outside_folder"));
     }
     Ok(path)
 }
@@ -228,7 +232,7 @@ pub fn finish_extraction(staging: &Path, parent: &Path, stem: &str) -> Result<Pa
     let target = free_folder(parent, stem);
     if let Err(e) = fs::rename(staging, &target) {
         let _ = fs::remove_dir_all(staging);
-        bail!("não deu para concluir a extração: {e}");
+        return Err(anyhow!(e).context(crate::i18n::msg("err.downloads.extraction_failed")));
     }
     Ok(target)
 }
@@ -236,9 +240,12 @@ pub fn finish_extraction(staging: &Path, parent: &Path, stem: &str) -> Result<Pa
 /// Extracts a `.zip` into a new folder beside it. Refuses names that leave the folder,
 /// links, and archives that write more than they declare or than the disk has.
 pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
-    let parent = zip_path.parent().ok_or_else(|| anyhow!("pasta inválida"))?;
+    let parent = zip_path
+        .parent()
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.invalid_folder")))?;
     let stem = archive_stem(zip_path);
-    let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?).context("o arquivo .zip está danificado")?;
+    let mut archive = zip::ZipArchive::new(fs::File::open(zip_path)?)
+        .context(crate::i18n::msg("err.downloads.zip_corrupted"))?;
 
     let mut total = 0u64;
     let mut names = Vec::with_capacity(archive.len());
@@ -246,15 +253,18 @@ pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u6
         let entry = archive.by_index_raw(i)?;
         let raw = entry.name().replace('\\', "/");
         let raw = raw.trim_end_matches('/');
-        let path = safe_relative(raw.split('/').filter(|p| *p != ".")).ok_or_else(|| anyhow!("o .zip tem um nome de arquivo não permitido"))?;
+        let path = safe_relative(raw.split('/').filter(|p| *p != "."))
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.zip_bad_name")))?;
         if entry.is_symlink() {
-            bail!("o .zip tem um atalho para fora da pasta");
+            bail!("{}", crate::i18n::msg("err.downloads.zip_symlink"));
         }
-        total = total.checked_add(entry.size()).ok_or_else(|| anyhow!("tamanho inválido"))?;
+        total = total
+            .checked_add(entry.size())
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.invalid_size")))?;
         names.push((path, entry.is_dir()));
     }
     if free_space(parent).is_some_and(|free| free < total) {
-        bail!("não há espaço no disco para extrair");
+        bail!("{}", crate::i18n::msg("err.downloads.no_disk_space_extract"));
     }
 
     let staging = staging_folder(parent);
@@ -275,7 +285,7 @@ pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u6
                 Some(p) => archive.by_index_decrypt(i, p.as_bytes()),
                 None => archive.by_index(i),
             }
-            .map_err(|e| anyhow!("não deu para ler o .zip: {e}"))?;
+            .map_err(|e| anyhow!(e).context(crate::i18n::msg("err.downloads.zip_read_failed")))?;
             let declared = entry.size();
             let mut file = fs::File::create(&out)?;
             let mut written = 0u64;
@@ -286,7 +296,7 @@ pub fn extract_zip(zip_path: &Path, password: Option<&str>, progress: &dyn Fn(u6
                 }
                 written += n as u64;
                 if written > declared {
-                    bail!("o .zip tem mais dados do que declara");
+                    bail!("{}", crate::i18n::msg("err.downloads.zip_overflow"));
                 }
                 file.write_all(&buf[..n])?;
                 done += n as u64;

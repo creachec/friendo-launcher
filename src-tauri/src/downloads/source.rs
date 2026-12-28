@@ -104,12 +104,17 @@ fn entry(value: &Value) -> Option<Entry> {
 /// Reads a source. A broken download is skipped; a file that is not a source is an error.
 pub fn parse(bytes: &[u8]) -> Result<Feed> {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let json: Value = serde_json::from_slice(bytes).map_err(|_| anyhow!("o endereço não devolveu uma fonte (JSON inválido)"))?;
-    let name = text(json.get("name")).ok_or_else(|| anyhow!("a fonte não tem nome"))?;
-    let list = json.get("downloads").and_then(Value::as_array).ok_or_else(|| anyhow!("a fonte não tem a lista de downloads"))?;
+    let json: Value = serde_json::from_slice(bytes)
+        .map_err(|_| anyhow!(crate::i18n::msg("err.downloads.source_invalid_json")))?;
+    let name = text(json.get("name"))
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.source_no_name")))?;
+    let list = json
+        .get("downloads")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.source_no_list")))?;
     let entries: Vec<Entry> = list.iter().take(MAX_ENTRIES).filter_map(entry).collect();
     if entries.is_empty() && !list.is_empty() {
-        bail!("nenhum download desta fonte pôde ser lido");
+        bail!("{}", crate::i18n::msg("err.downloads.source_no_readable_items"));
     }
     Ok(Feed { name, entries })
 }
@@ -135,7 +140,8 @@ fn date_ms(raw: &str) -> Option<i64> {
 /// The address a source is stored under, so that adding it twice in two ways is still one:
 /// no fragment, no trailing slash, and a GitHub file page becomes the file itself.
 pub fn normalize_url(raw: &str) -> Result<Url> {
-    let mut url = link::web_url(raw).ok_or_else(|| anyhow!("use um endereço http ou https da internet"))?;
+    let mut url = link::web_url(raw)
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.source_http_only")))?;
     url.set_fragment(None);
     if url.host_str() == Some("github.com") {
         let parts: Vec<String> = url.path().trim_matches('/').splitn(4, '/').map(str::to_string).collect();

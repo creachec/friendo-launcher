@@ -421,10 +421,10 @@ pub fn launch_epic_game(game: &GameRecord, prefer_direct_exe: bool) -> Result<Op
         return Ok(Some(pid));
     }
 
-    Err(anyhow!(
-        "Não foi possível iniciar o jogo da Epic Games: {}",
-        game.title
-    ))
+    Err(anyhow!(crate::i18n::msg_params(
+        "err.provider.epic_launch_failed",
+        serde_json::json!({ "title": game.title })
+    )))
 }
 
 fn try_spawn_direct_exe(game: &GameRecord) -> Result<Option<u32>> {

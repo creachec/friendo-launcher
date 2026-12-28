@@ -305,15 +305,21 @@ impl Manager {
     }
 
     fn item(&self, id: &str) -> Result<Item> {
-        self.state().saved.items.iter().find(|i| i.id == id).cloned().ok_or_else(|| anyhow!("este download saiu da lista"))
+        self.state()
+            .saved
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.not_in_list")))
     }
 
     pub fn set_settings(self: &Arc<Self>, folder: &str, max_active: usize, limit_kbps: u32) -> Result<()> {
         let folder = PathBuf::from(folder.trim());
         if !folder.is_absolute() {
-            bail!("escolha uma pasta deste PC");
+            bail!("{}", crate::i18n::msg("err.downloads.pick_local_folder"));
         }
-        std::fs::create_dir_all(&folder).context("não deu para usar esta pasta")?;
+        std::fs::create_dir_all(&folder).context(crate::i18n::msg("err.downloads.folder_unusable"))?;
         self.state().saved.settings = Settings { folder, max_active: max_active.clamp(1, MAX_ACTIVE), limit_kbps: if limit_kbps == 0 { 0 } else { limit_kbps.max(MIN_LIMIT_KBPS) } };
         self.save_and_emit();
         self.schedule();
@@ -321,10 +327,14 @@ impl Manager {
     }
 
     pub fn start(self: &Arc<Self>, new: NewDownload) -> Result<String> {
-        let first = new.mirror.uris.first().ok_or_else(|| anyhow!("este download não tem link"))?;
-        let kind = link::classify(first).ok_or_else(|| anyhow!("link não permitido"))?;
+        let first = new
+            .mirror
+            .uris
+            .first()
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.no_link")))?;
+        let kind = link::classify(first).ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.link_not_allowed")))?;
         if kind == LinkKind::Page {
-            bail!("este link abre no navegador");
+            bail!("{}", crate::i18n::msg("err.downloads.opens_in_browser"));
         }
         self.add(new, kind)
     }
@@ -335,10 +345,10 @@ impl Manager {
             let mut st = self.state();
             let same = |i: &Item| i.status != Status::Completed && i.parts.iter().map(|p| &p.uri).eq(new.mirror.uris.iter());
             if st.saved.items.iter().any(same) {
-                bail!("este download já está na lista");
+                bail!("{}", crate::i18n::msg("err.downloads.already_in_list"));
             }
             let parent = st.saved.settings.folder.clone();
-            std::fs::create_dir_all(&parent).context("não deu para criar a pasta de downloads")?;
+            std::fs::create_dir_all(&parent).context(crate::i18n::msg("err.downloads.folder_create_failed"))?;
             st.saved.items.push(Item {
                 id: id.clone(),
                 title: new.title,
@@ -377,7 +387,7 @@ impl Manager {
                 i.status = Status::Paused;
             }
         })
-        .ok_or_else(|| anyhow!("este download saiu da lista"))?;
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.not_in_list")))?;
         if let Some(r) = self.state().running.get(id) {
             r.stop.cancel();
         }
@@ -394,7 +404,7 @@ impl Manager {
                 i.page_url = None;
             }
         })
-        .ok_or_else(|| anyhow!("este download saiu da lista"))?;
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.not_in_list")))?;
         self.save_and_emit();
         self.schedule();
         Ok(())
@@ -410,12 +420,12 @@ impl Manager {
     pub async fn choose_files(self: &Arc<Self>, id: &str, mut picked: Vec<usize>) -> Result<()> {
         let item = self.item(id)?;
         if item.complete || matches!(item.status, Status::Completed | Status::Extracting) {
-            bail!("este download já terminou");
+            bail!("{}", crate::i18n::msg("err.downloads.already_finished"));
         }
         picked.sort_unstable();
         picked.dedup();
         if picked.is_empty() || picked.iter().any(|i| *i >= item.torrent_files.len()) {
-            bail!("escolha pelo menos um arquivo");
+            bail!("{}", crate::i18n::msg("err.downloads.pick_at_least_one_file"));
         }
         let was_paused = item.status == Status::Paused;
         self.pause(id)?;
@@ -450,9 +460,14 @@ impl Manager {
     pub async fn remove(self: &Arc<Self>, id: &str) -> Result<()> {
         let running = {
             let mut st = self.state();
-            let item = st.saved.items.iter().find(|i| i.id == id).ok_or_else(|| anyhow!("este download saiu da lista"))?;
+            let item = st
+                .saved
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.not_in_list")))?;
             if item.status == Status::Extracting {
-                bail!("espere a extração terminar");
+                bail!("{}", crate::i18n::msg("err.downloads.wait_extraction"));
             }
             if !st.removing.iter().any(|r| r == id) {
                 st.removing.push(id.to_string());
@@ -641,11 +656,15 @@ impl Manager {
             item = self.item(id)?;
         }
         if !item.complete {
-            std::fs::create_dir_all(&work).context("não deu para criar a pasta do download")?;
+            std::fs::create_dir_all(&work).context(crate::i18n::msg("err.downloads.folder_create_failed"))?;
             if item.kind == LinkKind::Torrent {
                 live.checking.store(true, Relaxed);
                 let known: Vec<String> = self.state().saved.items.iter().filter(|i| i.status != Status::Completed).filter_map(|i| i.torrent_hash.clone()).collect();
-                let uri = &item.parts.first().ok_or_else(|| anyhow!("este download não tem link"))?.uri;
+                let uri = &item
+                    .parts
+                    .first()
+                    .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.no_link")))?
+                    .uri;
                 let host = TorrentHost { manager: self, id, live, ask: item.ask_files, only: item.only_files.clone() };
                 self.engine
                     .download(&self.net, uri, &work, &known, item.torrent_hash.as_deref(), item.only_files.as_deref(), &host, stop)
@@ -684,9 +703,12 @@ impl Manager {
 
     fn finished_folder(&self, id: &str) -> Result<PathBuf> {
         let item = self.item(id)?;
-        let folder = item.folder.filter(|_| item.status == Status::Completed).ok_or_else(|| anyhow!("este download ainda não terminou"))?;
+        let folder = item
+            .folder
+            .filter(|_| item.status == Status::Completed)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.not_finished")))?;
         if !folder.is_dir() {
-            bail!("a pasta deste download não existe mais");
+            bail!("{}", crate::i18n::msg("err.downloads.folder_missing"));
         }
         Ok(folder)
     }
@@ -700,7 +722,7 @@ impl Manager {
     pub fn require_completed(&self, id: &str) -> Result<()> {
         let item = self.item(id)?;
         if item.status != Status::Completed {
-            bail!("este download ainda não terminou");
+            bail!("{}", crate::i18n::msg("err.downloads.not_finished"));
         }
         Ok(())
     }
@@ -723,7 +745,7 @@ impl Manager {
         let path = files::resolve_inside(&self.finished_folder(id)?, relative)?;
         let ext = path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
         if ext != "exe" && ext != "msi" {
-            bail!("escolha um programa (.exe ou .msi)");
+            bail!("{}", crate::i18n::msg("err.downloads.pick_program_only"));
         }
         Ok(path)
     }
@@ -739,16 +761,25 @@ impl Manager {
         let (folder, item) = {
             let mut guard = self.state();
             let st = &mut *guard;
-            let item = st.saved.items.iter_mut().find(|i| i.id == id).ok_or_else(|| anyhow!("este download saiu da lista"))?;
+            let item = st
+                .saved
+                .items
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.not_in_list")))?;
             if item.status == Status::Extracting {
-                bail!("este download já está sendo extraído");
+                bail!("{}", crate::i18n::msg("err.downloads.already_extracting"));
             }
-            let folder = item.folder.clone().filter(|_| item.status == Status::Completed).ok_or_else(|| anyhow!("este download ainda não terminou"))?;
+            let folder = item
+                .folder
+                .clone()
+                .filter(|_| item.status == Status::Completed)
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.not_finished")))?;
             if !folder.is_dir() {
-                bail!("a pasta deste download não existe mais");
+                bail!("{}", crate::i18n::msg("err.downloads.folder_missing"));
             }
             if method == Method::HatchZip && item.unfinished.as_ref().is_some_and(|u| u.archive != relative) {
-                bail!("Termine antes a extração que o HatchZip começou.");
+                bail!("{}", crate::i18n::msg("err.downloads.finish_hatchzip_first"));
             }
             item.status = Status::Extracting;
             st.extracting.insert(id.to_string(), percent.clone());
@@ -756,10 +787,14 @@ impl Manager {
         };
         let resume = item.unfinished.clone().filter(|u| u.archive == relative);
         let archive = match (&resume, files::resolve_inside(&folder, relative)) {
-            (Some(_), _) if method != Method::HatchZip => Err(anyhow!("O HatchZip já usou parte deste arquivo. Continue com ele.")),
+            (Some(_), _) if method != Method::HatchZip => {
+                Err(anyhow!(crate::i18n::msg("err.downloads.continue_with_hatchzip")))
+            }
             (_, Ok(path)) => Ok(path),
             // HatchZip may have used up the archive just before the launcher closed.
-            (Some(_), Err(_)) => files::safe_relative(relative.split(['/', '\\'])).map(|r| folder.join(r)).ok_or_else(|| anyhow!("arquivo inválido")),
+            (Some(_), Err(_)) => files::safe_relative(relative.split(['/', '\\']))
+                .map(|r| folder.join(r))
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.invalid_file"))),
             (None, Err(e)) => Err(e),
         };
         let archive = match archive {
@@ -778,7 +813,8 @@ impl Manager {
             match method {
                 Method::Simple => files::extract_zip(&archive, password, &|done, all| shown.store(done * 100 / all.max(1), Relaxed)),
                 Method::SevenZip => {
-                    let program = seven_zip.ok_or_else(|| anyhow!("O 7-Zip não está instalado neste PC."))?;
+                    let program = seven_zip
+                        .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.seven_zip_missing")))?;
                     extract::seven_zip(&program, &archive, password, &shown)
                 }
                 Method::HatchZip => {
@@ -842,7 +878,7 @@ impl torrent::Host for TorrentHost<'_> {
         if self.ask && count > MAX_LISTED_FILES {
             self.manager.update(self.id, |i| i.ask_files = false);
             self.manager.save();
-            bail!(Fatal("Este torrent tem arquivos demais para escolher um a um. Tente de novo para baixar tudo.".into()));
+            bail!(Fatal(crate::i18n::msg("err.downloads.torrent_too_many_files")));
         }
         if self.ask && count > 1 {
             bail!(NeedsChoice);
@@ -876,7 +912,10 @@ fn finish(work: &Path, parent: &Path, title: &str, preferred: Option<PathBuf>) -
             Err(e) => last = Some(e),
         }
     }
-    bail!("O download terminou, mas o Windows não liberou a pasta ({}). Tente de novo.", last.map(|e| e.to_string()).unwrap_or_default())
+    if let Some(e) = last {
+        return Err(anyhow!(e).context(crate::i18n::msg("err.downloads.windows_locked_folder")));
+    }
+    bail!("{}", crate::i18n::msg("err.downloads.windows_locked_folder"))
 }
 
 struct Reporter<'a> {
@@ -1050,7 +1089,7 @@ mod tests {
         let id = b.manager.add(new("Nave", &[format!("{base}/a")]), LinkKind::Direct).unwrap();
         b.until(&id, Status::Completed).await;
         let missing = b.manager.extract(&id, "Meu Jogo.zip", Method::SevenZip, None).await;
-        assert!(missing.unwrap_err().to_string().contains("não está instalado"));
+        assert!(missing.unwrap_err().to_string().contains("err.downloads.seven_zip_missing"));
         assert_eq!(b.until(&id, Status::Completed).await.extract_percent, None);
         assert!(b.manager.extract(&id, "../x.zip", Method::HatchZip, None).await.is_err());
         b.manager.extract(&id, "Meu Jogo.zip", Method::Simple, None).await.unwrap();
@@ -1112,7 +1151,7 @@ mod tests {
         // HatchZip refuses extracting b.zip while a.zip is unfinished and keeps a.zip's record.
         b.manager.update(&id, |i| i.status = Status::Completed);
         let err = b.manager.extract(&id, "b.zip", Method::HatchZip, None).await.unwrap_err();
-        assert!(err.to_string().contains("Termine antes"), "{err}");
+        assert!(err.to_string().contains("err.downloads.finish_hatchzip_first"), "{err}");
         assert_eq!(b.manager.item(&id).unwrap().unfinished.as_ref().map(|u| u.archive.as_str()), Some("a.zip"));
 
         // Over-limit torrent disables ask_files so retrying downloads everything.

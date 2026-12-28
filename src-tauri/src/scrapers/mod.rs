@@ -60,7 +60,10 @@ pub async fn scrape_game_metadata_with_outcome(
 ) -> Result<ScrapeOutcome> {
     let mut game = db
         .get_game(game_id)?
-        .ok_or_else(|| anyhow!("Jogo não encontrado para scraping: {game_id}"))?;
+        .ok_or_else(|| anyhow!("{}", crate::i18n::msg("err.saves.game_not_found")))?;
+
+    let settings = db.get_settings();
+    let locale = crate::i18n::resolve_locale(&settings.language);
 
     // Stage 1: Skraper `gamelist.xml` beside ROM or inside install_dir
     apply_skraper_gamelist(&mut game);
@@ -68,7 +71,7 @@ pub async fn scrape_game_metadata_with_outcome(
     // Stage 2: Native Store Keyless APIs (Microsoft DisplayCatalog / Steam Store appdetails)
     if game.provider == GameProviderId::Xbox {
         if let Some(store_id) = game.store_id.clone() {
-            if let Ok(Some(meta)) = xbox::fetch_display_catalog_metadata(&store_id).await {
+            if let Ok(Some(meta)) = xbox::fetch_display_catalog_metadata(&store_id, locale).await {
                 if game.box_art_path.is_none() {
                     game.box_art_path = meta.poster_url;
                 }
@@ -97,11 +100,10 @@ pub async fn scrape_game_metadata_with_outcome(
         }
     } else if game.provider == GameProviderId::Steam {
         if let Ok(appid) = game.provider_game_id.parse::<u32>() {
-            let _ = apply_steam_appdetails(&mut game, appid).await;
+            let _ = apply_steam_appdetails(&mut game, appid, locale).await;
         }
     }
 
-    let settings = db.get_settings();
     let personal_sgdb = vault
         .get_secret("steamgriddb_key")
         .ok()
@@ -264,11 +266,11 @@ pub async fn search_game_artwork(
 ) -> Result<Vec<ArtworkChoice>> {
     let slot_norm = slot.trim().to_ascii_lowercase();
     if !matches!(slot_norm.as_str(), "cover" | "hero" | "logo" | "banner" | "icon") {
-        return Err(anyhow!("Slot de arte inválido: {slot}"));
+        return Err(anyhow!("{}", crate::i18n::msg("err.scraper.invalid_slot")));
     }
     let game = db
         .get_game(game_id)?
-        .ok_or_else(|| anyhow!("Jogo não encontrado: {game_id}"))?;
+        .ok_or_else(|| anyhow!("{}", crate::i18n::msg("err.saves.game_not_found")))?;
     let max_items = limit.unwrap_or(16).clamp(1, 24);
     let client = http_client()?;
 
@@ -441,17 +443,27 @@ fn child_text(node: roxmltree::Node<'_, '_>, tag: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-async fn apply_steam_appdetails(game: &mut GameRecord, appid: u32) -> Result<()> {
+async fn apply_steam_appdetails(game: &mut GameRecord, appid: u32, locale: &str) -> Result<()> {
     let client = http_client()?;
-    let url = format!(
-        "https://store.steampowered.com/api/appdetails?appids={appid}&l=portuguese"
-    );
-    let resp = client.get(&url).send().await?;
-    if !resp.status().is_success() {
-        return Ok(());
+    let langs = if crate::i18n::is_english(locale) {
+        ["english", "brazilian"]
+    } else {
+        ["brazilian", "english"]
+    };
+    for lang in langs {
+        let url = format!(
+            "https://store.steampowered.com/api/appdetails?appids={appid}&l={lang}&cc=BR"
+        );
+        let resp = client.get(&url).send().await?;
+        if !resp.status().is_success() {
+            continue;
+        }
+        let json: serde_json::Value = resp.json().await?;
+        apply_steam_appdetails_json(game, appid, &json);
+        if game.description.is_some() {
+            break;
+        }
     }
-    let json: serde_json::Value = resp.json().await?;
-    apply_steam_appdetails_json(game, appid, &json);
     Ok(())
 }
 

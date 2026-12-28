@@ -27,35 +27,39 @@ fn steam_link_ok(lower: &str) -> bool {
 pub fn check_target(target: &str) -> Result<()> {
     let t = target.trim();
     if t.is_empty() || t.contains('\0') || t.chars().any(|c| c.is_control()) {
-        bail!("endereço vazio");
+        bail!("{}", crate::i18n::msg("err.open.empty_url"));
     }
     let lower = t.to_ascii_lowercase();
     if lower.starts_with("steam:") {
-        return if steam_link_ok(&lower) { Ok(()) } else { bail!("link da Steam não permitido") };
+        return if steam_link_ok(&lower) {
+            Ok(())
+        } else {
+            bail!("{}", crate::i18n::msg("err.open.steam_disallowed"))
+        };
     }
     if SCHEMES.iter().any(|s| lower.starts_with(s)) {
         return Ok(());
     }
     if lower.contains(':') && !is_drive_path(t) {
-        bail!("tipo de link não permitido");
+        bail!("{}", crate::i18n::msg("err.open.link_disallowed"));
     }
     // Only "X:\..." on this PC: no network shares (\host\share, //host), whose
     // mere lookup would send the Windows login to that host.
     if !is_drive_path(t) {
-        bail!("só arquivos deste PC");
+        bail!("{}", crate::i18n::msg("err.open.local_only"));
     }
     // "x.exe." and "x.exe " are opened by Windows as "x.exe".
     if t.ends_with('.') || t.ends_with(' ') {
-        bail!("nome de arquivo inválido");
+        bail!("{}", crate::i18n::msg("err.open.invalid_filename"));
     }
     let p = Path::new(t);
     if !p.exists() {
-        bail!("arquivo não encontrado");
+        bail!("{}", crate::i18n::msg("err.open.not_found"));
     }
     if p.is_file() {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         if !MEDIA_EXT.contains(&ext.as_str()) {
-            bail!("o launcher só abre fotos, vídeos, músicas e documentos por aqui");
+            bail!("{}", crate::i18n::msg("err.open.unsupported_file"));
         }
     }
     Ok(())
@@ -76,7 +80,10 @@ pub fn open_target(target: &str) -> Result<()> {
         let r = ShellExecuteW(None, w!("open"), &HSTRING::from(target.trim()), None, None, SW_SHOWNORMAL);
         // ShellExecute returns a value > 32 on success.
         if r.0 as isize <= 32 {
-            bail!("o Windows não conseguiu abrir ({})", r.0 as isize);
+            bail!(
+                "{}",
+                crate::i18n::msg_params("err.open.windows_failed", serde_json::json!({ "code": r.0 as isize }))
+            );
         }
     }
     Ok(())
@@ -86,7 +93,7 @@ pub fn open_target(target: &str) -> Result<()> {
 /// that it is one of the files it offered.
 pub fn run_program(path: &Path) -> Result<()> {
     if !is_drive_path(&path.to_string_lossy()) || !path.is_file() {
-        bail!("programa não encontrado");
+        bail!("{}", crate::i18n::msg("err.open.program_not_found"));
     }
     #[cfg(windows)]
     unsafe {
@@ -97,8 +104,11 @@ pub fn run_program(path: &Path) -> Result<()> {
         let r = ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, &folder, SW_SHOWNORMAL);
         match r.0 as isize {
             // The user said no to the administrator question.
-            5 => bail!("o Windows não abriu o programa (sem permissão ou cancelado)"),
-            code if code <= 32 => bail!("o Windows não conseguiu abrir ({code})"),
+            5 => bail!("{}", crate::i18n::msg("err.open.permission_denied")),
+            code if code <= 32 => bail!(
+                "{}",
+                crate::i18n::msg_params("err.open.windows_failed", serde_json::json!({ "code": code }))
+            ),
             _ => {}
         }
     }

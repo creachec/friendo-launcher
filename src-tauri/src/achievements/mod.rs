@@ -165,11 +165,16 @@ fn read_cstr(bytes: &[u8], pos: &mut usize) -> Option<String> {
     Some(s)
 }
 
-fn pick_localized_text(val: Option<&BvdfVal>) -> String {
+fn pick_localized_text(val: Option<&BvdfVal>, locale: &str) -> String {
     match val {
         Some(BvdfVal::Str(s)) => s.trim().to_string(),
         Some(BvdfVal::Map(m)) => {
-            for lang in ["brazilian", "portuguese", "english"] {
+            let order = if crate::i18n::is_english(locale) {
+                ["english", "brazilian", "portuguese"]
+            } else {
+                ["brazilian", "portuguese", "english"]
+            };
+            for lang in order {
                 if let Some(s) = bvdf_get_ci(m, lang).and_then(|v| v.as_str()) {
                     if !s.trim().is_empty() {
                         return s.trim().to_string();
@@ -197,6 +202,7 @@ pub fn parse_steam_local_achievements(
     appid: u32,
     game_id: &str,
     game_title: &str,
+    locale: &str,
 ) -> Result<Vec<AchievementRecord>> {
     let stats_dir = steam_path.join("appcache").join("stats");
     let schema_path = stats_dir.join(format!("UserGameStatsSchema_{appid}.bin"));
@@ -213,6 +219,7 @@ pub fn parse_steam_local_achievements(
         appid,
         game_id,
         game_title,
+        locale,
     ))
 }
 
@@ -223,6 +230,7 @@ pub fn parse_steam_stats_buffers(
     appid: u32,
     game_id: &str,
     game_title: &str,
+    locale: &str,
 ) -> Vec<AchievementRecord> {
     let schema_root = parse_binary_vdf_root(schema_bytes);
     let user_root = user_stats_bytes.map(parse_binary_vdf_root);
@@ -295,11 +303,11 @@ pub fn parse_steam_stats_buffers(
             let display = bvdf_get_ci(bit_obj, "display").and_then(|v| v.as_map());
 
             let title = display
-                .map(|d| pick_localized_text(bvdf_get_ci(d, "name")))
+                .map(|d| pick_localized_text(bvdf_get_ci(d, "name"), locale))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| api_name.clone());
             let description = display
-                .map(|d| pick_localized_text(bvdf_get_ci(d, "desc")))
+                .map(|d| pick_localized_text(bvdf_get_ci(d, "desc"), locale))
                 .unwrap_or_default();
 
             let icon = display
@@ -356,6 +364,7 @@ async fn enrich_steam_achievements_web(
     steam_id64: Option<u64>,
     appid: u32,
     game: &GameRecord,
+    locale: &str,
     records: &mut Vec<AchievementRecord>,
 ) {
     let Ok(client) = reqwest::Client::builder()
@@ -410,70 +419,84 @@ async fn enrich_steam_achievements_web(
     });
 
     if let (Some(key), Some(sid)) = (api_key, sid64) {
-        let url = format!(
-            "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v0001/?appid={appid}&key={}&steamid={sid}&l=portuguese",
-            win_util::url_encode_component(&key)
-        );
-        if let Ok(resp) = client.get(&url).send().await {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(arr) = json
-                        .pointer("/playerstats/achievements")
-                        .and_then(|v| v.as_array())
-                    {
-                        let mut by_id: HashMap<String, usize> = records
-                            .iter()
-                            .enumerate()
-                            .map(|(i, r)| (r.id.to_lowercase(), i))
-                            .collect();
-
-                        for item in arr {
-                            let Some(apiname) = item.get("apiname").and_then(|v| v.as_str()) else {
-                                continue;
-                            };
-                            let achieved =
-                                item.get("achieved").and_then(|v| v.as_u64()).unwrap_or(0) != 0;
-                            let unlock_time = item
-                                .get("unlocktime")
-                                .and_then(|v| v.as_i64())
-                                .filter(|&t| t > 0)
-                                .map(|t| t * 1000);
-                            let full_id = format!("steam:{appid}:{apiname}");
-                            if let Some(&idx) = by_id.get(&full_id.to_lowercase()) {
-                                records[idx].unlocked = records[idx].unlocked || achieved;
-                                if records[idx].unlocked_at.is_none() {
-                                    records[idx].unlocked_at = unlock_time;
-                                }
-                            } else {
-                                let name = item
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(apiname)
-                                    .to_string();
-                                let desc = item
-                                    .get("description")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                by_id.insert(full_id.to_lowercase(), records.len());
-                                records.push(AchievementRecord {
-                                    id: full_id,
-                                    game_id: game.id.clone(),
-                                    game_title: game.title.clone(),
-                                    provider: "steam".into(),
-                                    title: name,
-                                    description: desc,
-                                    icon_url: None,
-                                    icon_locked_url: None,
-                                    points: 10,
-                                    rarity_pct: rarity_map.get(&apiname.to_lowercase()).copied(),
-                                    unlocked: achieved,
-                                    hardcore: false,
-                                    unlocked_at: unlock_time,
-                                });
+        let langs = if crate::i18n::is_english(locale) {
+            ["english", "brazilian"]
+        } else {
+            ["brazilian", "english"]
+        };
+        let mut fetched_arr: Option<Vec<serde_json::Value>> = None;
+        for lang in langs {
+            let url = format!(
+                "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v0001/?appid={appid}&key={}&steamid={sid}&l={lang}",
+                win_util::url_encode_component(&key)
+            );
+            if let Ok(resp) = client.get(&url).send().await {
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = json
+                            .pointer("/playerstats/achievements")
+                            .and_then(|v| v.as_array())
+                        {
+                            if !arr.is_empty() {
+                                fetched_arr = Some(arr.clone());
+                                break;
                             }
                         }
                     }
+                }
+            }
+        }
+        if let Some(arr) = fetched_arr {
+            let mut by_id: HashMap<String, usize> = records
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.id.to_lowercase(), i))
+                .collect();
+
+            for item in &arr {
+                let Some(apiname) = item.get("apiname").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let achieved =
+                    item.get("achieved").and_then(|v| v.as_u64()).unwrap_or(0) != 0;
+                let unlock_time = item
+                    .get("unlocktime")
+                    .and_then(|v| v.as_i64())
+                    .filter(|&t| t > 0)
+                    .map(|t| t * 1000);
+                let full_id = format!("steam:{appid}:{apiname}");
+                if let Some(&idx) = by_id.get(&full_id.to_lowercase()) {
+                    records[idx].unlocked = records[idx].unlocked || achieved;
+                    if records[idx].unlocked_at.is_none() {
+                        records[idx].unlocked_at = unlock_time;
+                    }
+                } else {
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(apiname)
+                        .to_string();
+                    let desc = item
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    by_id.insert(full_id.to_lowercase(), records.len());
+                    records.push(AchievementRecord {
+                        id: full_id,
+                        game_id: game.id.clone(),
+                        game_title: game.title.clone(),
+                        provider: "steam".into(),
+                        title: name,
+                        description: desc,
+                        icon_url: None,
+                        icon_locked_url: None,
+                        points: 10,
+                        rarity_pct: rarity_map.get(&apiname.to_lowercase()).copied(),
+                        unlocked: achieved,
+                        hardcore: false,
+                        unlocked_at: unlock_time,
+                    });
                 }
             }
         }
@@ -730,6 +753,7 @@ pub async fn fetch_ra_friends(
 pub async fn fetch_xbox_achievements(
     vault: &SecretVault,
     game: &GameRecord,
+    locale: &str,
 ) -> Result<Vec<AchievementRecord>> {
     let Some(title_id) = game.title_id.as_deref().filter(|s| !s.trim().is_empty()) else {
         return Ok(Vec::new());
@@ -752,6 +776,16 @@ pub async fn fetch_xbox_achievements(
         win_util::url_encode_component(&xuid),
         win_util::url_encode_component(title_id),
     );
+    let accept_lang = if crate::i18n::is_english(locale) {
+        "en-US,pt-BR"
+    } else {
+        "pt-BR,en-US"
+    };
+    let default_name = if crate::i18n::is_english(locale) {
+        "Xbox Achievement"
+    } else {
+        "Conquista Xbox"
+    };
     let client = reqwest::Client::builder()
         .user_agent("FriendoLauncher/1.0")
         .timeout(Duration::from_secs(12))
@@ -760,7 +794,7 @@ pub async fn fetch_xbox_achievements(
         .get(&url)
         .header("Authorization", auth_header)
         .header("x-xbl-contract-version", "2")
-        .header("Accept-Language", "pt-BR,en-US")
+        .header("Accept-Language", accept_lang)
         .send()
         .await?;
     if !resp.status().is_success() {
@@ -774,7 +808,7 @@ pub async fn fetch_xbox_achievements(
             let name = item
                 .get("name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("Conquista Xbox")
+                .unwrap_or(default_name)
                 .to_string();
             let unlocked = item
                 .get("progressState")
@@ -844,6 +878,7 @@ pub async fn fetch_game_achievements(
     settings: &ShellSettings,
     game: &GameRecord,
 ) -> Result<GameAchievementsSummary> {
+    let locale = crate::i18n::resolve_locale(&settings.language);
     let mut fetched: Vec<AchievementRecord> = Vec::new();
     let mut updated_game = game.clone();
     let mut game_dirty = false;
@@ -860,13 +895,14 @@ pub async fn fetch_game_achievements(
                             appid,
                             &game.id,
                             &game.title,
+                            locale,
                         ) {
                             fetched = local;
                         }
-                        enrich_steam_achievements_web(vault, Some(id64), appid, game, &mut fetched)
+                        enrich_steam_achievements_web(vault, Some(id64), appid, game, locale, &mut fetched)
                             .await;
                     } else {
-                        enrich_steam_achievements_web(vault, None, appid, game, &mut fetched).await;
+                        enrich_steam_achievements_web(vault, None, appid, game, locale, &mut fetched).await;
                     }
                 }
             }
@@ -917,17 +953,19 @@ pub async fn fetch_game_achievements(
             }
         }
         GameProviderId::Xbox => {
-            if let Ok(xbox_list) = fetch_xbox_achievements(vault, game).await {
+            if let Ok(xbox_list) = fetch_xbox_achievements(vault, game, locale).await {
                 fetched = xbox_list;
             }
         }
         _ => {}
     }
 
+    let locale_key = format!("achievements_locale:{}", game.id);
     if fetched.is_empty() {
         fetched = db.list_achievements(Some(&game.id)).unwrap_or_default();
     } else {
         let _ = db.upsert_achievements(&game.id, &fetched);
+        let _ = db.set_kv(&locale_key, &locale);
     }
 
     let summary = build_summary_from_records(&updated_game, fetched);
@@ -970,17 +1008,22 @@ pub fn list_all_achievement_summaries(
         Some((p, uid))
     });
 
+    let locale = crate::i18n::resolve_locale(&db.get_settings().language);
     let mut summaries = Vec::new();
     for game in games {
         let mut records = by_game.remove(&game.id).unwrap_or_default();
-        if records.is_empty() && game.provider == GameProviderId::Steam {
+        let locale_key = format!("achievements_locale:{}", game.id);
+        let cached_locale = db.get_kv::<String>(&locale_key).ok().flatten();
+        let locale_stale = game_id.is_some() && cached_locale.as_deref() != Some(locale);
+        if (records.is_empty() || locale_stale) && game.provider == GameProviderId::Steam {
             if let (Some((ref sp, uid)), Ok(appid)) = (&steam_ctx, game.provider_game_id.parse::<u32>())
             {
                 if let Ok(local) =
-                    parse_steam_local_achievements(sp, *uid, appid, &game.id, &game.title)
+                    parse_steam_local_achievements(sp, *uid, appid, &game.id, &game.title, locale)
                 {
                     if !local.is_empty() {
                         let _ = db.upsert_achievements(&game.id, &local);
+                        let _ = db.set_kv(&locale_key, &locale);
                         records = local;
                     }
                 }
@@ -1179,20 +1222,38 @@ mod tests {
         user.push(0x08); // end stat 2
         user.push(0x08); // end cache
 
-        let parsed =
-            parse_steam_stats_buffers(&schema, Some(&user), 730, "steam:730", "Counter-Strike 2");
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].title, "Primeira Vitória");
-        assert!(parsed[0].unlocked);
-        assert_eq!(parsed[0].unlocked_at, Some(1_700_000_000_000));
-        assert!(parsed[0]
+        let parsed_pt = parse_steam_stats_buffers(
+            &schema,
+            Some(&user),
+            730,
+            "steam:730",
+            "Counter-Strike 2",
+            "pt-BR",
+        );
+        assert_eq!(parsed_pt.len(), 2);
+        assert_eq!(parsed_pt[0].title, "Primeira Vitória");
+        assert!(parsed_pt[0].unlocked);
+        assert_eq!(parsed_pt[0].unlocked_at, Some(1_700_000_000_000));
+        assert!(parsed_pt[0]
             .icon_url
             .as_deref()
             .unwrap()
             .ends_with("/730/win.jpg"));
 
-        assert_eq!(parsed[1].title, "Mestre Supremo");
-        assert!(!parsed[1].unlocked);
-        assert_eq!(parsed[1].unlocked_at, None);
+        assert_eq!(parsed_pt[1].title, "Mestre Supremo");
+        assert!(!parsed_pt[1].unlocked);
+        assert_eq!(parsed_pt[1].unlocked_at, None);
+
+        let parsed_en = parse_steam_stats_buffers(
+            &schema,
+            Some(&user),
+            730,
+            "steam:730",
+            "Counter-Strike 2",
+            "en",
+        );
+        assert_eq!(parsed_en[0].title, "First Victory");
+        // Single-string non-localized entries still fall back cleanly.
+        assert_eq!(parsed_en[1].title, "Mestre Supremo");
     }
 }

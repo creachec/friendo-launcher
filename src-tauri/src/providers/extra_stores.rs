@@ -537,7 +537,7 @@ pub fn build_manual_game_record(
 ) -> Result<GameRecord> {
     let trimmed = raw_path.trim().trim_matches('"');
     if trimmed.is_empty() {
-        return Err(anyhow!("Caminho do executável não pode estar vazio"));
+        return Err(anyhow!(crate::i18n::msg("err.provider.empty_exe")));
     }
 
     let path = Path::new(trimmed);
@@ -633,17 +633,21 @@ pub fn import_playnite_library(db: &Database, custom_dir: Option<String>) -> Res
             .iter()
             .map(|p| PathBuf::from(win_util::expand_env_vars(p)))
             .find(|p| p.is_dir())
-            .ok_or_else(|| anyhow::anyhow!("Playnite não encontrado neste PC."))?,
+            .ok_or_else(|| anyhow::anyhow!(crate::i18n::msg("err.provider.playnite_missing")))?,
     };
     if !base_dir.is_dir() {
-        anyhow::bail!("Pasta do Playnite não encontrada: {}", base_dir.display());
+        anyhow::bail!(
+            "{}",
+            crate::i18n::msg_params(
+                "err.provider.playnite_folder_missing",
+                serde_json::json!({ "path": base_dir.display().to_string() })
+            )
+        );
     }
     // Playnite 9/10 store games in a LiteDB file, which this importer cannot
     // read: say so instead of reporting "0 games".
     if !base_dir.join("games").is_dir() && !base_dir.join("library.json").is_file() && base_dir.join("games.db").is_file() {
-        anyhow::bail!(
-            "Esta versão do Playnite guarda a biblioteca num formato que o launcher ainda não lê. Os jogos das lojas (Steam, Epic, GOG, Xbox…) já entram pela busca normal."
-        );
+        anyhow::bail!("{}", crate::i18n::msg("err.provider.playnite_unsupported_format"));
     }
 
     let files_dir = base_dir.join("files");
@@ -822,7 +826,10 @@ pub fn launch_extra_game(game: &GameRecord) -> Result<Option<u32>> {
         }
     }
 
-    Err(anyhow!("Não foi possível iniciar {}", game.title))
+    Err(anyhow!(crate::i18n::msg_params(
+        "err.provider.launch_failed",
+        serde_json::json!({ "title": game.title })
+    )))
 }
 
 fn find_primary_exe_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -898,7 +905,7 @@ mod playnite_tests {
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("games.db"), b"LiteDB").unwrap();
         let err = import_playnite_library(&db, Some(lib.to_string_lossy().into_owned())).unwrap_err();
-        assert!(err.to_string().contains("formato"), "{err}");
+        assert!(err.to_string().contains("err.provider.playnite_unsupported_format"), "{err}");
 
         // A JSON library with nothing new imports zero, without an error.
         std::fs::create_dir_all(lib.join("games")).unwrap();

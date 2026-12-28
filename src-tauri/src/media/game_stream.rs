@@ -230,7 +230,7 @@ pub fn apply_event(state: &mut GameStreamState, line: &str, now_ms: i64) {
             }
             state.started_at = Some(now_ms);
             if !state.first_frame_sent {
-                state.connection_note = Some("Conectado à sala · aguardando primeiro quadro…".to_string());
+                state.connection_note = Some(crate::i18n::msg("stream.note.waiting_first_frame"));
             }
         }
         Some("stats") => {
@@ -270,9 +270,9 @@ pub fn apply_event(state: &mut GameStreamState, line: &str, now_ms: i64) {
                 state.status = GameStreamPhase::Live;
                 state.error = None;
                 state.connection_note = if was_first {
-                    Some("Primeiro quadro confirmado · transmitindo".to_string())
+                    Some(crate::i18n::msg("stream.note.first_frame_live"))
                 } else if was_recovering {
-                    Some("Conexão restabelecida · transmitindo".to_string())
+                    Some(crate::i18n::msg("stream.note.reconnected_live"))
                 } else {
                     None
                 };
@@ -286,8 +286,8 @@ pub fn apply_event(state: &mut GameStreamState, line: &str, now_ms: i64) {
             state.error = Some(
                 v.get("message")
                     .and_then(|x| x.as_str())
-                    .unwrap_or("a transmissão falhou")
-                    .to_string(),
+                    .map(str::to_string)
+                    .unwrap_or_else(|| crate::i18n::msg("err.stream.failed")),
             );
         }
         Some("ended") => {
@@ -321,30 +321,30 @@ pub fn apply_log_line(state: &mut GameStreamState, line: &str, _now_ms: i64) -> 
     if lower.contains("fonte ") && lower.contains("codificador ") {
         parse_config_line(state, trimmed);
     } else if lower.contains("pion.ice") && lower.contains("failed to ping without candidate pairs") {
-        let msg = "Negociação ICE lenta (aguardando pares de rede)";
-        push_warning(state, msg, true);
+        let msg = crate::i18n::msg("stream.warn.ice_slow");
+        push_warning(state, &msg, true);
         state.packet_loss_warnings = state.packet_loss_warnings.saturating_add(1);
-        state.connection_note = Some(msg.to_string());
+        state.connection_note = Some(msg);
     } else if lower.contains("i/o timeout")
         || lower.contains("failed to read from candidate")
         || (lower.contains("ice") && (lower.contains("disconnected") || lower.contains("reconnecting")))
         || lower.contains("reconnecting to room")
     {
-        push_warning(state, "Timeout/instabilidade UDP na conexão ICE", true);
+        push_warning(state, &crate::i18n::msg("stream.warn.ice_udp_timeout"), true);
         state.packet_loss_warnings = state.packet_loss_warnings.saturating_add(1);
         if is_active_stream(state) {
             state.status = GameStreamPhase::Reconnecting;
             state.reconnect_count = state.reconnect_count.saturating_add(1);
-            state.connection_note = Some("Instabilidade ICE/UDP detectada — tentando reconectar…".to_string());
+            state.connection_note = Some(crate::i18n::msg("stream.note.ice_unstable"));
         }
     } else if lower.contains("pion.mux") {
-        push_warning(state, "Pacote DTLS/mux aguardando endpoint (aviso leve)", false);
+        push_warning(state, &crate::i18n::msg("stream.warn.dtls_mux"), false);
     } else if lower.contains("ffmpeg (vídeo) saiu") || lower.contains("ffmpeg (video) saiu") {
-        push_warning(state, "Captura de vídeo (ffmpeg) reiniciando", true);
+        push_warning(state, &crate::i18n::msg("stream.warn.ffmpeg_restarting"), true);
         if is_active_stream(state) {
             state.status = GameStreamPhase::Reconnecting;
             state.reconnect_count = state.reconnect_count.saturating_add(1);
-            state.connection_note = Some("Reiniciando captura de vídeo…".to_string());
+            state.connection_note = Some(crate::i18n::msg("stream.note.restarting_capture"));
         }
     } else if let Some((_, detail)) = trimmed
         .split_once("som da transmissão:")
@@ -354,10 +354,10 @@ pub fn apply_log_line(state: &mut GameStreamState, line: &str, _now_ms: i64) -> 
     {
         let clean = detail.trim();
         let msg = if clean.is_empty() {
-            "Aviso no som da transmissão".to_string()
+            crate::i18n::msg("stream.warn.audio_unavailable")
         } else {
             let short: String = clean.chars().take(120).collect();
-            format!("Som da transmissão: {short}")
+            crate::i18n::msg_params("stream.warn.audio_detail", serde_json::json!({ "detail": short }))
         };
         push_warning(state, &msg, true);
     } else if let Some(after_swap) = trimmed.split("trocando para ").nth(1) {
@@ -368,7 +368,11 @@ pub fn apply_log_line(state: &mut GameStreamState, line: &str, _now_ms: i64) -> 
             .trim();
         if !enc.is_empty() {
             state.encoder = Some(enc.to_string());
-            push_warning(state, &format!("Trocando codificador para {enc}"), true);
+            push_warning(
+                state,
+                &crate::i18n::msg_params("stream.warn.encoder_switch", serde_json::json!({ "encoder": enc })),
+                true,
+            );
         }
     }
 
@@ -397,16 +401,16 @@ pub fn check_startup_timeout(state: &mut GameStreamState, elapsed_since_start: D
         state.live = false;
         state.connection_note = None;
         state.error = Some(if has_ice_warning {
-            "Tempo esgotado ao conectar na sala (timeout ICE/UDP). Confira firewall/rede e tente novamente.".to_string()
+            crate::i18n::msg("err.stream.timeout_ice")
         } else {
-            "Tempo esgotado ao iniciar a transmissão. Tente novamente.".to_string()
+            crate::i18n::msg("err.stream.timeout_start")
         });
         return true;
     }
     if state.status == GameStreamPhase::Reconnecting {
-        let note = "Reconexão demorando — verifique sua rede ou reinicie a transmissão.";
-        if state.connection_note.as_deref() != Some(note) {
-            state.connection_note = Some(note.to_string());
+        let note = crate::i18n::msg("stream.note.reconnecting_slow");
+        if state.connection_note.as_deref() != Some(note.as_str()) {
+            state.connection_note = Some(note);
             return true;
         }
     }
@@ -553,7 +557,7 @@ impl GameStreamManager {
                 sync.state.starting = false;
                 sync.state.status = GameStreamPhase::Error;
                 sync.state.connection_note = None;
-                sync.state.error.get_or_insert_with(|| "a transmissão parou".into());
+                sync.state.error.get_or_insert_with(|| crate::i18n::msg("err.stream.stopped"));
                 sync.change_seq = sync.change_seq.saturating_add(1);
             }
         }
@@ -577,7 +581,9 @@ impl GameStreamManager {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = cmd.spawn().map_err(|e| format!("não abriu o friendo-stream: {e}"))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("{}: {e}", crate::i18n::msg("err.stream.launch_failed")))?;
         let mut stdin = child.stdin.take();
         if let Some(w) = stdin.as_mut() {
             writeln!(w, "{}", req.token).map_err(|e| e.to_string())?;
@@ -599,7 +605,7 @@ impl GameStreamManager {
                 audio: req.audio_exe.is_some(),
                 whole_screen: req.whole_screen,
                 first_frame_sent: false,
-                connection_note: Some("Conectando à sala de voz…".to_string()),
+                connection_note: Some(crate::i18n::msg("stream.note.connecting_voice")),
                 ..Default::default()
             };
             sync.state.clone()
@@ -646,7 +652,7 @@ impl GameStreamManager {
                         sync.state.starting = false;
                         sync.state.status = GameStreamPhase::Error;
                         sync.state.connection_note = None;
-                        sync.state.error.get_or_insert_with(|| "a transmissão parou".into());
+                        sync.state.error.get_or_insert_with(|| crate::i18n::msg("err.stream.stopped"));
                     }
                     if before != sync.state {
                         sync.change_seq = sync.change_seq.saturating_add(1);
@@ -811,7 +817,7 @@ mod tests {
         assert_eq!(s.encoder.as_deref(), Some("h264_nvenc"));
         assert_eq!(s.source.as_deref(), Some("TowerFall"));
         assert_eq!(s.started_at, Some(7));
-        assert!(s.connection_note.as_deref().unwrap_or("").contains("primeiro quadro"));
+        assert_eq!(s.connection_note.as_deref(), Some("@@i18n:stream.note.waiting_first_frame"));
 
         apply_event(&mut s, r#"{"event":"stats","stats":{}}"#, 8);
         assert!(s.live);
@@ -850,7 +856,7 @@ mod tests {
         let ice_ping = "2026-12-26T13:40:46.852-0300\tWARN\tpion.ice\tv4@v4.4.0/agent.go:796\tFailed to ping without candidate pairs. Connection is not possible yet.";
         assert!(apply_log_line(&mut s, ice_ping, 200));
         assert_eq!(s.packet_loss_warnings, 1);
-        assert_eq!(s.last_warning.as_deref(), Some("Negociação ICE lenta (aguardando pares de rede)"));
+        assert_eq!(s.last_warning.as_deref(), Some("@@i18n:stream.warn.ice_slow"));
         assert_eq!(s.status, GameStreamPhase::Connecting);
 
         let mux = "2026-12-26T13:40:47.085-0300\tWARN\tpion.mux\tmux/mux.go:176\tWarning: mux: no endpoint for packet starting with 22, adding to queue size(0)";
@@ -860,15 +866,15 @@ mod tests {
         // Repeated mux warning is deduplicated and does not overwrite last_warning.
         assert!(!apply_log_line(&mut s, mux, 301));
         assert_eq!(s.warnings.len(), 2);
-        assert_eq!(s.last_warning.as_deref(), Some("Negociação ICE lenta (aguardando pares de rede)"));
+        assert_eq!(s.last_warning.as_deref(), Some("@@i18n:stream.warn.ice_slow"));
 
         let udp_timeout = "2026-12-26T13:40:50.921-0300\tWARN\tpion.ice\tv4@v4.4.0/candidate_base.go:303\tFailed to read from candidate udp4 srflx 177.18.187.211:55905 related 0.0.0.0:55905 (resolved: 177.18.187.211:55905): read udp4 0.0.0.0:55905: i/o timeout";
         assert!(apply_log_line(&mut s, udp_timeout, 400));
         assert_eq!(s.status, GameStreamPhase::Reconnecting);
         assert_eq!(s.reconnect_count, 1);
         assert_eq!(s.packet_loss_warnings, 2);
-        assert_eq!(s.last_warning.as_deref(), Some("Timeout/instabilidade UDP na conexão ICE"));
-        assert!(s.connection_note.as_deref().unwrap_or("").contains("ICE/UDP"));
+        assert_eq!(s.last_warning.as_deref(), Some("@@i18n:stream.warn.ice_udp_timeout"));
+        assert_eq!(s.connection_note.as_deref(), Some("@@i18n:stream.note.ice_unstable"));
     }
 
     #[test]
@@ -955,7 +961,7 @@ mod tests {
         assert!(check_startup_timeout(&mut s, Duration::from_secs(25), Duration::from_secs(25)));
         assert_eq!(s.status, GameStreamPhase::Error);
         assert!(!s.starting && !s.live);
-        assert!(s.error.as_deref().unwrap_or("").contains("ICE/UDP"));
+        assert_eq!(s.error.as_deref(), Some("@@i18n:err.stream.timeout_ice"));
 
         // Without ICE warnings, error message uses generic startup timeout text.
         let mut plain = GameStreamState {
@@ -965,7 +971,7 @@ mod tests {
         };
         assert!(check_startup_timeout(&mut plain, Duration::from_secs(25), Duration::from_secs(25)));
         assert_eq!(plain.status, GameStreamPhase::Error);
-        assert!(plain.error.as_deref().unwrap_or("").contains("Tempo esgotado ao iniciar"));
+        assert_eq!(plain.error.as_deref(), Some("@@i18n:err.stream.timeout_start"));
 
         // Live stream WITHOUT confirmed first frame MUST still trigger startup timeout.
         let mut live_no_frame = GameStreamState {
@@ -1000,7 +1006,7 @@ mod tests {
         };
         assert!(check_startup_timeout(&mut recon, Duration::from_secs(30), Duration::from_secs(25)));
         assert_eq!(recon.status, GameStreamPhase::Reconnecting);
-        assert!(recon.connection_note.as_deref().unwrap_or("").contains("Reconexão demorando"));
+        assert_eq!(recon.connection_note.as_deref(), Some("@@i18n:stream.note.reconnecting_slow"));
     }
 
     #[test]
@@ -1014,12 +1020,12 @@ mod tests {
         assert!(apply_log_line(&mut s, "ffmpeg (vídeo) saiu: exit status 1", 100));
         assert_eq!(s.status, GameStreamPhase::Reconnecting);
         assert_eq!(s.reconnect_count, 1);
-        assert!(s.connection_note.as_deref().unwrap_or("").contains("captura de vídeo"));
+        assert_eq!(s.connection_note.as_deref(), Some("@@i18n:stream.note.restarting_capture"));
 
         s.status = GameStreamPhase::Live;
         assert!(apply_log_line(&mut s, "som da transmissão: friendo-audio falhou ao abrir", 200));
         assert_eq!(s.status, GameStreamPhase::Live, "audio warning does not drop video stream");
-        assert!(s.last_warning.as_deref().unwrap_or("").contains("Som da transmissão"));
+        assert!(s.last_warning.as_deref().unwrap_or("").contains("stream.warn.audio_detail"));
 
         // Cap warnings at MAX_STREAM_WARNINGS (5).
         for i in 0..8 {

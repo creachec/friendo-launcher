@@ -84,16 +84,18 @@ fn check_seven_zip_version(program: &Path) -> Result<()> {
         .arg("i")
         .stdin(Stdio::null())
         .output()
-        .context("não deu para verificar a versão do 7-Zip")?;
+        .context(crate::i18n::msg("err.downloads.seven_zip_check_failed"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let Some(ver) = parse_seven_zip_version(&text) else {
-        bail!("Não deu para verificar a versão do 7-Zip instalado. Atualize para a versão 25.01 ou mais nova.");
+        bail!("{}", crate::i18n::msg("err.downloads.seven_zip_old"));
     };
     if ver < MIN_SEVEN_ZIP {
         bail!(
-            "Seu 7-Zip ({}.{:02}) está desatualizado e tem falhas de segurança conhecidas. Atualize para a versão 25.01 ou mais nova.",
-            ver.0,
-            ver.1
+            "{}",
+            crate::i18n::msg_params(
+                "err.downloads.seven_zip_outdated",
+                serde_json::json!({ "version": format!("{}.{:02}", ver.0, ver.1) })
+            )
         );
     }
     Ok(())
@@ -114,7 +116,9 @@ fn quiet(program: &Path) -> Command {
 /// Runs the installed 7-Zip into a new folder beside the archive.
 pub fn seven_zip(program: &Path, archive: &Path, password: Option<&str>, percent: &Percent) -> Result<PathBuf> {
     check_seven_zip_version(program)?;
-    let parent = archive.parent().ok_or_else(|| anyhow!("pasta inválida"))?;
+    let parent = archive
+        .parent()
+        .ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.invalid_folder")))?;
     let output = files::staging_folder(parent);
     let mut switch = std::ffi::OsString::from("-o");
     switch.push(&output);
@@ -129,7 +133,7 @@ pub fn seven_zip(program: &Path, archive: &Path, password: Option<&str>, percent
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .context("não deu para abrir o 7-Zip")?;
+        .context(crate::i18n::msg("err.downloads.seven_zip_open_failed"))?;
     let errors = child.stderr.take().map(|mut e| {
         std::thread::spawn(move || {
             let mut text = Vec::new();
@@ -162,10 +166,10 @@ pub fn seven_zip(program: &Path, archive: &Path, password: Option<&str>, percent
         // Created by this run, so nothing of the user's is in it. The archive is untouched.
         let _ = std::fs::remove_dir_all(&output);
         bail!(match status.code() {
-            _ if errors.contains("password") || errors.contains("senha") => "A senha não abre este arquivo.",
-            _ if errors.contains("not enough space") || errors.contains("no space") || errors.contains("espaço") => "Faltou espaço no disco. Libere espaço ou use o HatchZip.",
-            Some(8) => "O 7-Zip ficou sem memória.",
-            _ => "O 7-Zip não conseguiu extrair. Confira se há espaço livre; o arquivo pode estar incompleto ou danificado e continua no disco.",
+            _ if errors.contains("password") || errors.contains("senha") => crate::i18n::msg("err.downloads.wrong_password"),
+            _ if errors.contains("not enough space") || errors.contains("no space") || errors.contains("espaço") => crate::i18n::msg("err.downloads.seven_zip_no_space"),
+            Some(8) => crate::i18n::msg("err.downloads.seven_zip_oom"),
+            _ => crate::i18n::msg("err.downloads.seven_zip_extract_failed"),
         });
     }
     remove_links(&output);
@@ -176,7 +180,7 @@ fn friendly(e: &anyhow::Error) -> String {
     let text = format!("{e:#}");
     let lower = text.to_lowercase();
     if lower.contains("password") {
-        "A senha não abre este arquivo.".into()
+        crate::i18n::msg("err.downloads.wrong_password")
     } else {
         text
     }
@@ -191,7 +195,7 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
     // HatchZip follows a file it leaves beside the archive. One that came inside the download
     // was not made here, and is not followed.
     if paths.exists() && resume.is_none() {
-        bail!("Há sinais de outra extração nesta pasta. Extraia com o 7-Zip.");
+        bail!("{}", crate::i18n::msg("err.downloads.other_extraction_in_folder"));
     }
     let output = match resume {
         Some(folder) if !paths.exists() && !primary.exists() => {
@@ -199,7 +203,10 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
             return Ok(folder.to_path_buf());
         }
         Some(folder) => folder.to_path_buf(),
-        None => files::free_folder(archive.parent().ok_or_else(|| anyhow!("pasta inválida"))?, &files::archive_stem(archive)),
+        None => files::free_folder(
+            archive.parent().ok_or_else(|| anyhow!(crate::i18n::msg("err.saves.invalid_folder")))?,
+            &files::archive_stem(archive),
+        ),
     };
     let (state, _) = session::open_encrypted(&primary, &paths, Output::Computed(output.clone()), None, true, password.map(str::to_string), &Arc::default(), |_| None)
         .map_err(|e| anyhow!(friendly(&e)))?;
@@ -208,7 +215,13 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
             return Ok(());
         }
         let human = |b: u64| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64);
-        Err(anyhow!("Mesmo com o HatchZip falta espaço: precisa de {} livres e há {}.", human(plan.needed + plan.keep_free), human(plan.free)))
+        Err(anyhow!(crate::i18n::msg_params(
+            "err.downloads.hatchzip_no_space",
+            serde_json::json!({
+                "needed": human(plan.needed + plan.keep_free),
+                "free": human(plan.free)
+            })
+        )))
     };
     let (job, journal) = match state {
         State::Orphan(mut journal) => {
@@ -224,7 +237,7 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
         State::Fresh(job, folder) => {
             if job.in_place_refusal().is_some() {
                 // Solid RAR, mostly: it can only be read from the start.
-                bail!("O HatchZip não extrai este tipo de arquivo liberando espaço. Use o 7-Zip.");
+                bail!("{}", crate::i18n::msg("err.downloads.hatchzip_unsupported"));
             }
             fits(session::plan(&job, &folder, false, KEEP_FREE, false)?)?;
             started(&output);
@@ -254,8 +267,14 @@ pub fn hatch(archive: &Path, password: Option<&str>, resume: Option<&Path>, perc
     protect_output(&output);
     match outcome {
         Ok(Outcome::Finished(_)) => {}
-        Ok(Outcome::Paused) => bail!("A extração parou."),
-        Err(e) => bail!("{}. Parte do arquivo já foi usada: só o HatchZip continua daqui.", friendly(&e).trim_end_matches('.')),
+        Ok(Outcome::Paused) => bail!("{}", crate::i18n::msg("err.downloads.extraction_stopped")),
+        Err(e) => bail!(
+            "{}",
+            crate::i18n::msg_params(
+                "err.downloads.hatchzip_partial_error",
+                serde_json::json!({ "reason": friendly(&e).trim_end_matches('.') })
+            )
+        ),
     }
     Ok(output)
 }
@@ -396,7 +415,7 @@ mod tests {
         assert!(ok_solid && solid.is_file());
         let before = std::fs::read(&solid).unwrap();
         let err = hatch(&solid, None, None, &Percent::default(), &|_| panic!("solid rar must fail before starting")).unwrap_err();
-        assert!(err.to_string().contains("7-Zip"), "{err}");
+        assert!(err.to_string().contains("err.downloads.hatchzip_unsupported"), "{err}");
         assert_eq!(std::fs::read(&solid).unwrap(), before, "refused solid .rar stays intact");
 
         std::fs::remove_dir_all(dir).unwrap();
@@ -452,7 +471,7 @@ mod tests {
         let missing_7z = dir.join("no-such-7z.exe");
         assert!(seven_zip(&missing_7z, &corrupt, None, &percent).is_err());
         assert_eq!(std::fs::read(&corrupt).unwrap(), raw);
-        assert_eq!(friendly(&anyhow!("Wrong password for entry")), "A senha não abre este arquivo.");
+        assert_eq!(friendly(&anyhow!("Wrong password for entry")), "@@i18n:err.downloads.wrong_password");
         assert_eq!(friendly(&anyhow!("disk read error")), "disk read error");
         std::fs::remove_dir_all(dir).unwrap();
     }

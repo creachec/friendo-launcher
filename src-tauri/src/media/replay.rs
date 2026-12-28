@@ -264,9 +264,7 @@ impl AmdDvrConfig {
     pub fn resolved_save_hotkey(&self) -> Result<KeyCombo, &'static str> {
         match self.save_hotkey {
             Some(AmdHotkeySetting::Bound(c)) => Ok(c),
-            Some(AmdHotkeySetting::Disabled) => Err(
-                "O atalho de repetição instantânea está desativado no AMD Adrenalin. Configure em Alt+R › Teclas de atalho.",
-            ),
+            Some(AmdHotkeySetting::Disabled) => Err("@@i18n:err.replay.amd_save_hotkey_disabled"),
             Some(AmdHotkeySetting::Unrecognized) | None => Ok(KeyCombo::AMD_DEFAULT_SAVE),
         }
     }
@@ -274,9 +272,7 @@ impl AmdDvrConfig {
     pub fn resolved_record_hotkey(&self) -> Result<KeyCombo, &'static str> {
         match self.record_hotkey {
             Some(AmdHotkeySetting::Bound(c)) => Ok(c),
-            Some(AmdHotkeySetting::Disabled) => Err(
-                "O atalho de gravação está desativado no AMD Adrenalin. Configure em Alt+R › Teclas de atalho.",
-            ),
+            Some(AmdHotkeySetting::Disabled) => Err("@@i18n:err.replay.amd_record_hotkey_disabled"),
             Some(AmdHotkeySetting::Unrecognized) | None => Ok(KeyCombo::AMD_DEFAULT_RECORD),
         }
     }
@@ -511,10 +507,7 @@ pub async fn dispatch_action(action: ReplayAction) -> anyhow::Result<DispatchOut
             friendo_should_notify: true,
             instant_replay_on: None,
             recording: None,
-            message: Some(
-                "Abra o AMD Adrenalin, o NVIDIA App ou ative a Xbox Game Bar em Configurações › Jogos › Capturas."
-                    .into(),
-            ),
+            message: Some(crate::i18n::msg("err.replay.no_recorder")),
             dispatched: false,
         }),
         ReplayProvider::Nvidia => {
@@ -527,9 +520,7 @@ pub async fn dispatch_action(action: ReplayAction) -> anyhow::Result<DispatchOut
                         friendo_should_notify,
                         instant_replay_on: Some(false),
                         recording,
-                        message: Some(
-                            "A repetição instantânea está desligada. Ligue na aba Capturar.".into(),
-                        ),
+                        message: Some(crate::i18n::msg("err.replay.off_capture_tab")),
                         dispatched: false,
                     });
                 }
@@ -565,10 +556,7 @@ pub async fn dispatch_action(action: ReplayAction) -> anyhow::Result<DispatchOut
                     friendo_should_notify: true,
                     instant_replay_on,
                     recording: None,
-                    message: Some(
-                        "No AMD Adrenalin, ligue ou desligue a Repetição Instantânea em Alt+R › Gravar e Transmitir."
-                            .into(),
-                    ),
+                    message: Some(crate::i18n::msg("err.replay.amd_toggle_hint")),
                     dispatched: false,
                 });
             }
@@ -578,10 +566,7 @@ pub async fn dispatch_action(action: ReplayAction) -> anyhow::Result<DispatchOut
                     friendo_should_notify: true,
                     instant_replay_on: Some(false),
                     recording: None,
-                    message: Some(
-                        "A repetição instantânea do AMD Adrenalin está desligada. Ative em Alt+R › Gravar e Transmitir."
-                            .into(),
-                    ),
+                    message: Some(crate::i18n::msg("err.replay.amd_off_hint")),
                     dispatched: false,
                 });
             }
@@ -623,10 +608,7 @@ pub async fn dispatch_action(action: ReplayAction) -> anyhow::Result<DispatchOut
                     friendo_should_notify: true,
                     instant_replay_on,
                     recording: None,
-                    message: Some(
-                        "Na Xbox Game Bar, ative \"Gravar o que aconteceu\" em Configurações › Jogos › Capturas do Windows."
-                            .into(),
-                    ),
+                    message: Some(crate::i18n::msg("err.replay.gamebar_toggle_hint")),
                     dispatched: false,
                 });
             }
@@ -636,10 +618,7 @@ pub async fn dispatch_action(action: ReplayAction) -> anyhow::Result<DispatchOut
                     friendo_should_notify: true,
                     instant_replay_on: Some(false),
                     recording: None,
-                    message: Some(
-                        "Ative \"Gravar o que aconteceu\" em Configurações › Jogos › Capturas do Windows para salvar os últimos minutos."
-                            .into(),
-                    ),
+                    message: Some(crate::i18n::msg("err.replay.gamebar_off_hint")),
                     dispatched: false,
                 });
             }

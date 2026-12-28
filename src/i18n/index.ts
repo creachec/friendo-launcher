@@ -280,47 +280,101 @@ export function createLocalizedError(key: TranslationKey, vars?: TranslationVars
   return new LocalizedError(t(key, vars));
 }
 
-function decodeMarker(segment: string): string | null {
+function findJsonObjectEnd(str: string, openIndex: number): number {
+  if (str[openIndex] !== "{") return -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = openIndex; i < str.length; i++) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function decodeMarker(segment: string): { text: string; trailing: string } | null {
   const trimmed = segment.trim();
   const idx = trimmed.indexOf(I18N_MARKER_PREFIX);
   if (idx < 0) return null;
   const payload = trimmed.slice(idx + I18N_MARKER_PREFIX.length);
-  const pipe = payload.indexOf("|");
-  const rawKey = (pipe >= 0 ? payload.slice(0, pipe) : payload).trim();
+  const keyMatch = /^([A-Za-z0-9_.-]+)/.exec(payload);
+  if (!keyMatch) return null;
+  const rawKey = keyMatch[1];
   if (!isTranslationKey(rawKey)) return null;
 
+  let pos = rawKey.length;
   let vars: TranslationVars | undefined;
-  if (pipe >= 0) {
-    const jsonText = payload.slice(pipe + 1).trim();
-    try {
-      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        vars = {};
-        for (const [k, v] of Object.entries(parsed)) {
-          if (typeof v === "string") {
-            vars[k] = v.includes(I18N_MARKER_PREFIX) ? localizeBackendText(v) : v;
-          } else if (typeof v === "number") {
-            vars[k] = v;
-          } else if (v !== null && v !== undefined) {
-            vars[k] = String(v);
+  if (payload[pos] === "|") {
+    const jsonStart = payload.indexOf("{", pos + 1);
+    const jsonEnd = jsonStart >= 0 ? findJsonObjectEnd(payload, jsonStart) : -1;
+    if (jsonStart >= 0 && jsonEnd > jsonStart) {
+      const jsonText = payload.slice(jsonStart, jsonEnd + 1);
+      pos = jsonEnd + 1;
+      try {
+        const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          vars = {};
+          for (const [k, v] of Object.entries(parsed)) {
+            if (typeof v === "string") {
+              vars[k] = v.includes(I18N_MARKER_PREFIX) ? localizeBackendText(v) : v;
+            } else if (typeof v === "number") {
+              vars[k] = v;
+            } else if (v !== null && v !== undefined) {
+              vars[k] = String(v);
+            }
           }
         }
+      } catch {
+        // Ignore malformed JSON params; fall back to key with no params.
       }
-    } catch {
-      // Ignore malformed JSON params; fall back to key with no params.
+    } else {
+      return null;
     }
   }
-  return t(rawKey, vars);
+
+  const trailing = payload.slice(pos).trim();
+  // Only accept end-of-string or anyhow `{e:#}` context chain separator (`: ...`).
+  if (trailing.length > 0 && !trailing.startsWith(":")) {
+    return null;
+  }
+  return { text: t(rawKey, vars), trailing: trailing.replace(/^:\s*/, "").trim() };
 }
 
 /**
- * Translates a string that may contain a `@@i18n:` marker emitted by Rust.
+ * Translates a string that may contain one or more `@@i18n:` markers emitted by Rust
+ * (including multi-line coded hints separated by `\n`).
  * Non-marker text (such as user chat messages or OS notifications) is returned unchanged.
  */
 export function localizeBackendText(raw: string | null | undefined): string {
   if (!raw) return "";
+  if (raw.includes("\n") && raw.includes(I18N_MARKER_PREFIX)) {
+    return raw
+      .split("\n")
+      .map((line) => {
+        const decoded = decodeMarker(line);
+        return decoded !== null ? decoded.text : line;
+      })
+      .join("\n");
+  }
   const direct = decodeMarker(raw);
-  if (direct !== null) return direct;
+  if (direct !== null) return direct.text;
   return raw;
 }
 
@@ -336,7 +390,12 @@ export function localizeError(err: unknown, opts?: { allowPlainMessage?: boolean
   const raw = (err instanceof Error ? err.message : String(err ?? "")).replace(/^Error:\s*/i, "").trim();
   if (!raw) return t("errors.generic");
   const decoded = decodeMarker(raw);
-  if (decoded !== null) return decoded;
+  if (decoded !== null) {
+    if (decoded.trailing) {
+      console.error("[Friendo Launcher error cause]", decoded.trailing);
+    }
+    return decoded.text;
+  }
   if (opts?.allowPlainMessage) return raw;
   console.error("[Friendo Launcher error detail]", raw);
   return t("errors.generic");

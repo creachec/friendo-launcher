@@ -114,7 +114,9 @@ impl Engine {
                     blocklist_url,
                     ..Default::default()
                 };
-                let session = Session::new_with_opts(self.folder.clone(), options).await.context("o motor de torrent não iniciou")?;
+                let session = Session::new_with_opts(self.folder.clone(), options)
+                    .await
+                    .context(crate::i18n::msg("err.downloads.torrent_engine_failed"))?;
                 session.ratelimits.set_download_bps(NonZeroU32::new(self.limit.load(Ordering::Relaxed)));
                 let restored: Vec<_> = session.with_torrents(|all| all.map(|(id, t)| (id, t.clone())).collect());
                 for (id, torrent) in restored {
@@ -187,10 +189,13 @@ impl Engine {
             }
             let stats = torrent.stats();
             if let TorrentStatsState::Error = stats.state {
-                let why = stats.error.unwrap_or_else(|| "erro no torrent".into());
+                let why = stats.error.unwrap_or_default();
                 // Forget it: trying again opens the files from the start.
                 let _ = session.delete(torrent.id().into(), false).await;
-                bail!("o torrent parou: {why}");
+                if why.is_empty() {
+                    bail!("{}", crate::i18n::msg("err.downloads.torrent_stopped"));
+                }
+                return Err(anyhow!(why).context(crate::i18n::msg("err.downloads.torrent_stopped")));
             }
             let live = stats.live.as_ref();
             host.live(Live {
@@ -221,21 +226,21 @@ impl Engine {
         let list = AddTorrentOptions { list_only: true, ..Default::default() };
         let found = tokio::time::timeout(FIND_TIMEOUT, session.add_torrent(source, Some(list)))
             .await
-            .map_err(|_| anyhow!("Ninguém está compartilhando este torrent agora."))?
-            .map_err(|e| anyhow!("não deu para abrir o torrent: {e:#}"))?;
+            .map_err(|_| anyhow!(crate::i18n::msg("err.downloads.torrent_no_peers")))?
+            .map_err(|e| anyhow!(e).context(crate::i18n::msg("err.downloads.torrent_open_failed")))?;
         let found = match found {
             AddTorrentResponse::ListOnly(found) => found,
-            _ => bail!("o torrent não foi aberto"),
+            _ => bail!("{}", crate::i18n::msg("err.downloads.torrent_open_failed")),
         };
         let hash = found.info_hash.as_string();
         if !host.hash(&hash) {
-            bail!(Fatal("Este torrent já está na lista de downloads.".into()));
+            bail!(Fatal(crate::i18n::msg("err.downloads.torrent_already_listed")));
         }
         let mut inside = Vec::new();
         for file in found.info.iter_file_details() {
             let parts: Vec<_> = file.filename.iter_components().collect();
             if files::safe_relative(parts.iter().map(|p| p.as_ref())).is_none() {
-                bail!(Fatal("O torrent tem um nome de arquivo que o Windows não aceita.".into()));
+                bail!(Fatal(crate::i18n::msg("err.downloads.torrent_invalid_filename")));
             }
             inside.push(TorrentFile { path: parts.join("/"), size: file.len });
         }
@@ -248,7 +253,7 @@ impl Engine {
         let dir = folder.to_path_buf();
         let (free, used) = tokio::task::spawn_blocking(move || (files::free_space(&dir), files::folder_size(&dir))).await?;
         if free.is_some_and(|free| free < total.saturating_sub(used)) {
-            bail!(Fatal("Não há espaço no disco para este download.".into()));
+            bail!(Fatal(crate::i18n::msg("err.downloads.no_disk_space")));
         }
         let seen_peers = if self.allow_local {
             found.seen_peers
@@ -273,9 +278,9 @@ impl Engine {
             AddTorrentResponse::AlreadyManaged(_, t) if t.output_folder() == folder => Ok(t),
             AddTorrentResponse::AlreadyManaged(_, t) => {
                 session.delete(t.id().into(), false).await?;
-                bail!("o torrent estava em outra pasta, tente de novo")
+                bail!("{}", crate::i18n::msg("err.downloads.torrent_other_folder"))
             }
-            AddTorrentResponse::ListOnly(_) => bail!("o torrent não foi aberto"),
+            AddTorrentResponse::ListOnly(_) => bail!("{}", crate::i18n::msg("err.downloads.torrent_open_failed")),
         }
     }
 
@@ -326,7 +331,8 @@ async fn tracker_is_public(raw: &str) -> bool {
 }
 
 async fn sanitize_magnet(raw: &str) -> Result<String> {
-    let mut url = reqwest::Url::parse(raw.trim()).map_err(|_| anyhow!("link magnet inválido"))?;
+    let mut url = reqwest::Url::parse(raw.trim())
+        .map_err(|_| anyhow!(crate::i18n::msg("err.downloads.invalid_magnet")))?;
     let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     let mut kept: Vec<(String, String)> = Vec::with_capacity(pairs.len());
     for (k, v) in pairs {
@@ -412,14 +418,16 @@ fn write_bencode_str(out: &mut Vec<u8>, s: &[u8]) {
 /// `info` dictionary byte-for-byte so the info hash never changes.
 async fn sanitize_torrent_bytes(data: &[u8]) -> Result<Vec<u8>> {
     if data.first() != Some(&b'd') {
-        bail!("arquivo .torrent inválido");
+        bail!("{}", crate::i18n::msg("err.downloads.invalid_torrent"));
     }
     let mut cur = 1usize;
     let mut trackers: Vec<String> = Vec::new();
     let mut preserved: Vec<(&[u8], &[u8])> = Vec::new();
     while cur < data.len() && data[cur] != b'e' {
-        let (key, val_start) = bencode_bytes(data, cur).ok_or_else(|| anyhow!("arquivo .torrent inválido"))?;
-        let val_end = bencode_value_end(data, val_start, 0).ok_or_else(|| anyhow!("arquivo .torrent inválido"))?;
+        let (key, val_start) = bencode_bytes(data, cur)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.invalid_torrent")))?;
+        let val_end = bencode_value_end(data, val_start, 0)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.downloads.invalid_torrent")))?;
         match key {
             b"announce" | b"announce-list" => {
                 let _ = collect_bencode_strings(data, val_start, &mut trackers, 0);

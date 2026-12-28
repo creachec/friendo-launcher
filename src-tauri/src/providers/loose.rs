@@ -158,11 +158,11 @@ fn normalize_path(path: &Path) -> PathBuf {
 /// a whole drive or a Windows folder would fill the library with programs.
 pub fn check_folder(path: &Path) -> Result<(), &'static str> {
     if !path.is_absolute() || path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return Err("Escolha uma pasta, não o disco inteiro.");
+        return Err("@@i18n:err.provider.loose_whole_disk");
     }
     let norm = normalize_path(path);
     if !norm.is_absolute() || norm.parent().is_none() {
-        return Err("Escolha uma pasta, não o disco inteiro.");
+        return Err("@@i18n:err.provider.loose_whole_disk");
     }
     let key = path_key(&norm);
     let has = |name: &str| std::env::var_os(name).is_some_and(|v| path_key(&normalize_path(Path::new(&v))) == key);
@@ -171,7 +171,7 @@ pub fn check_folder(path: &Path) -> Result<(), &'static str> {
         key == root || key.starts_with(&format!("{root}\\"))
     });
     if system || ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA"].iter().any(|n| has(n)) {
-        return Err("Esta pasta é do Windows ou tem outros programas. Escolha uma só de jogos.");
+        return Err("@@i18n:err.provider.loose_system_folder");
     }
     Ok(())
 }

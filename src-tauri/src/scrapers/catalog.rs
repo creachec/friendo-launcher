@@ -3,12 +3,48 @@
 use anyhow::{bail, Result};
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const UA: &str = "FriendoLauncher/1.0 (personal game launcher; catalogue)";
 const FRESH: Duration = Duration::from_secs(30 * 60);
-const SHELVES: [(&str, &str); 4] = [("top_sellers", "Mais vendidos"), ("new_releases", "Lançamentos"), ("specials", "Em promoção"), ("coming_soon", "Em breve")];
+const SHELVES_PT: [(&str, &str); 4] = [
+    ("top_sellers", "Mais vendidos"),
+    ("new_releases", "Lançamentos"),
+    ("specials", "Em promoção"),
+    ("coming_soon", "Em breve"),
+];
+const SHELVES_EN: [(&str, &str); 4] = [
+    ("top_sellers", "Top sellers"),
+    ("new_releases", "New releases"),
+    ("specials", "Specials"),
+    ("coming_soon", "Coming soon"),
+];
+
+pub fn steam_store_lang(locale: &str) -> &'static str {
+    if crate::i18n::is_english(locale) {
+        "english"
+    } else {
+        "brazilian"
+    }
+}
+
+fn free_label(locale: &str) -> &'static str {
+    if crate::i18n::is_english(locale) {
+        "Free"
+    } else {
+        "Grátis"
+    }
+}
+
+fn shelves_for_locale(locale: &str) -> &'static [(&'static str, &'static str); 4] {
+    if crate::i18n::is_english(locale) {
+        &SHELVES_EN
+    } else {
+        &SHELVES_PT
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,10 +84,10 @@ fn image(app_id: u32) -> String {
 }
 
 /// Cents to "R$ 59,90".
-fn price(cents: Option<u64>, currency: Option<&str>) -> Option<String> {
+fn price(cents: Option<u64>, currency: Option<&str>, locale: &str) -> Option<String> {
     let cents = cents?;
     if cents == 0 {
-        return Some("Grátis".into());
+        return Some(free_label(locale).into());
     }
     let amount = format!("{},{:02}", cents / 100, cents % 100);
     Some(match currency {
@@ -90,7 +126,11 @@ fn push(games: &mut Vec<CatalogGame>, game: Option<CatalogGame>) {
 }
 
 pub fn parse_shelves(json: &Value) -> Vec<Shelf> {
-    SHELVES
+    parse_shelves_for_locale(json, crate::i18n::LOCALE_PT_BR)
+}
+
+pub fn parse_shelves_for_locale(json: &Value, locale: &str) -> Vec<Shelf> {
+    shelves_for_locale(locale)
         .iter()
         .filter_map(|(id, title)| {
             let mut games = Vec::new();
@@ -105,7 +145,7 @@ pub fn parse_shelves(json: &Value) -> Vec<Shelf> {
                     title: plain(item["name"].as_str().unwrap_or("")),
                     image: picture(&item["header_image"]).unwrap_or_else(|| image(app_id)),
                     // "Coming soon" comes with a zero that is not "free".
-                    price: price(item["final_price"].as_u64().filter(|p| *p > 0), item["currency"].as_str()),
+                    price: price(item["final_price"].as_u64().filter(|p| *p > 0), item["currency"].as_str(), locale),
                     discount: item["discount_percent"].as_u64().unwrap_or(0) as u32,
                 }));
             }
@@ -115,6 +155,10 @@ pub fn parse_shelves(json: &Value) -> Vec<Shelf> {
 }
 
 pub fn parse_search(json: &Value) -> Vec<CatalogGame> {
+    parse_search_for_locale(json, crate::i18n::LOCALE_PT_BR)
+}
+
+pub fn parse_search_for_locale(json: &Value, locale: &str) -> Vec<CatalogGame> {
     let mut games = Vec::new();
     for item in json["items"].as_array().into_iter().flatten().filter(|i| i["type"].as_str().is_none_or(|t| t == "app")) {
         let app_id = item["id"].as_u64().and_then(|n| u32::try_from(n).ok());
@@ -122,7 +166,7 @@ pub fn parse_search(json: &Value) -> Vec<CatalogGame> {
             app_id,
             title: plain(item["name"].as_str().unwrap_or("")),
             image: image(app_id),
-            price: price(item["price"]["final"].as_u64(), item["price"]["currency"].as_str()),
+            price: price(item["price"]["final"].as_u64(), item["price"]["currency"].as_str(), locale),
             discount: 0,
         }));
     }
@@ -130,6 +174,10 @@ pub fn parse_search(json: &Value) -> Vec<CatalogGame> {
 }
 
 pub fn parse_details(app_id: u32, json: &Value) -> Option<CatalogDetails> {
+    parse_details_for_locale(app_id, json, crate::i18n::LOCALE_PT_BR)
+}
+
+pub fn parse_details_for_locale(app_id: u32, json: &Value, locale: &str) -> Option<CatalogDetails> {
     let entry = &json[app_id.to_string()];
     if entry["success"].as_bool() != Some(true) {
         return None;
@@ -145,7 +193,7 @@ pub fn parse_details(app_id: u32, json: &Value) -> Option<CatalogDetails> {
         genres: d["genres"].as_array().into_iter().flatten().filter_map(|g| text(&g["description"])).take(4).collect(),
         developer: first(&d["developers"]),
         release: text(&d["release_date"]["date"]),
-        price: if d["is_free"].as_bool() == Some(true) { Some("Grátis".into()) } else { text(&d["price_overview"]["final_formatted"]) },
+        price: if d["is_free"].as_bool() == Some(true) { Some(free_label(locale).into()) } else { text(&d["price_overview"]["final_formatted"]) },
         score: d["metacritic"]["score"].as_u64(),
         screenshots: d["screenshots"].as_array().into_iter().flatten().filter_map(|s| picture(&s["path_full"])).take(12).collect(),
     })
@@ -155,34 +203,54 @@ async fn get(url: &str, query: &[(&str, &str)]) -> Result<Value> {
     let http = reqwest::Client::builder().user_agent(UA).timeout(Duration::from_secs(20)).build()?;
     let resp = http.get(url).query(query).send().await?;
     if resp.status().as_u16() == 429 {
-        bail!("a loja pediu para esperar um pouco. Tente de novo em alguns minutos");
+        bail!("{}", crate::i18n::msg("err.catalog.rate_limited"));
     }
     Ok(resp.error_for_status()?.json().await?)
 }
 
-pub async fn shelves() -> Result<Vec<Shelf>> {
-    static CACHE: Mutex<Option<(Instant, Vec<Shelf>)>> = Mutex::new(None);
-    if let Some((at, shelves)) = &*CACHE.lock().unwrap_or_else(|e| e.into_inner()) {
+type ShelvesCache = Mutex<HashMap<String, (Instant, Vec<Shelf>)>>;
+
+fn shelves_cache() -> &'static ShelvesCache {
+    static CACHE: OnceLock<ShelvesCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_key(locale: &str) -> String {
+    if crate::i18n::is_english(locale) {
+        crate::i18n::LOCALE_EN.to_string()
+    } else {
+        crate::i18n::LOCALE_PT_BR.to_string()
+    }
+}
+
+pub async fn shelves(locale: &str) -> Result<Vec<Shelf>> {
+    let key = cache_key(locale);
+    if let Some((at, shelves)) = shelves_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         if at.elapsed() < FRESH {
             return Ok(shelves.clone());
         }
     }
-    let json = get("https://store.steampowered.com/api/featuredcategories/", &[("l", "brazilian"), ("cc", "BR")]).await?;
-    let shelves = parse_shelves(&json);
+    let lang = steam_store_lang(&key);
+    let json = get("https://store.steampowered.com/api/featuredcategories/", &[("l", lang), ("cc", "BR")]).await?;
+    let shelves = parse_shelves_for_locale(&json, &key);
     if shelves.is_empty() {
-        bail!("a loja não devolveu nenhuma lista");
+        bail!("{}", crate::i18n::msg("err.catalog.empty"));
     }
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), shelves.clone()));
+    shelves_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (Instant::now(), shelves.clone()));
     Ok(shelves)
 }
 
-pub async fn search(text: &str) -> Result<Vec<CatalogGame>> {
-    Ok(parse_search(&get("https://store.steampowered.com/api/storesearch/", &[("term", text), ("l", "brazilian"), ("cc", "BR")]).await?))
+pub async fn search(text: &str, locale: &str) -> Result<Vec<CatalogGame>> {
+    let key = cache_key(locale);
+    let lang = steam_store_lang(&key);
+    Ok(parse_search_for_locale(&get("https://store.steampowered.com/api/storesearch/", &[("term", text), ("l", lang), ("cc", "BR")]).await?, &key))
 }
 
-pub async fn details(app_id: u32) -> Result<Option<CatalogDetails>> {
+pub async fn details(app_id: u32, locale: &str) -> Result<Option<CatalogDetails>> {
+    let key = cache_key(locale);
+    let lang = steam_store_lang(&key);
     let id = app_id.to_string();
-    Ok(parse_details(app_id, &get("https://store.steampowered.com/api/appdetails", &[("appids", &id), ("l", "brazilian"), ("cc", "BR")]).await?))
+    Ok(parse_details_for_locale(app_id, &get("https://store.steampowered.com/api/appdetails", &[("appids", &id), ("l", lang), ("cc", "BR")]).await?, &key))
 }
 
 #[cfg(test)]
@@ -224,5 +292,24 @@ mod tests {
         } } })).unwrap();
         assert_eq!((d.description.as_str(), d.price.as_deref(), d.screenshots.len()), ("Um jogo \"bom\"", Some("Grátis"), 1));
         assert!(parse_details(5, &json!({ "5": { "success": false } })).is_none());
+    }
+
+    #[test]
+    fn english_locale_uses_english_labels_and_separate_cache_key() {
+        assert_eq!(steam_store_lang("pt-BR"), "brazilian");
+        assert_eq!(steam_store_lang("en"), "english");
+        assert_ne!(cache_key("pt-BR"), cache_key("en"));
+
+        let sample = json!({
+            "top_sellers": { "items": [{ "id": 10, "type": 0, "name": "Test Game", "final_price": 5990, "currency": "BRL", "discount_percent": 0 }] }
+        });
+        let pt = parse_shelves_for_locale(&sample, "pt-BR");
+        let en = parse_shelves_for_locale(&sample, "en");
+        assert_eq!(pt[0].title, "Mais vendidos");
+        assert_eq!(en[0].title, "Top sellers");
+
+        let free_details = json!({ "20": { "success": true, "data": { "name": "Freebie", "is_free": true } } });
+        assert_eq!(parse_details_for_locale(20, &free_details, "pt-BR").unwrap().price.as_deref(), Some("Grátis"));
+        assert_eq!(parse_details_for_locale(20, &free_details, "en").unwrap().price.as_deref(), Some("Free"));
     }
 }

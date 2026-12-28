@@ -733,9 +733,11 @@ pub fn resolve_steam_artwork(
     account_id: Option<u32>,
     appid: u32,
     cdn_fallback: bool,
+    locale: &str,
 ) -> SteamArtwork {
     let mut art = SteamArtwork::default();
     let id_str = appid.to_string();
+    let prefer_br = !crate::i18n::is_english(locale);
 
     // 1. Custom user grid overrides (`userdata/<uid>/config/grid/`)
     if let Some(uid) = account_id {
@@ -786,8 +788,16 @@ pub fn resolve_steam_artwork(
     // 2. Modern per-AppID directory layout (Steam 2024+ verified on host: appcache/librarycache/<appid>/)
     if modern_dir.is_dir() {
         if art.box_art.is_none() {
-            art.box_art = find_in_dir_or_hash_subdir(
-                &modern_dir,
+            let candidates: &[&str] = if prefer_br {
+                &[
+                    "library_600x900_brazilian.jpg",
+                    "library_600x900_2x.jpg",
+                    "library_600x900.jpg",
+                    "library_capsule.jpg",
+                    "library_capsule_2x.jpg",
+                    "library_600x900.png",
+                ]
+            } else {
                 &[
                     "library_600x900_2x.jpg",
                     "library_600x900.jpg",
@@ -795,61 +805,79 @@ pub fn resolve_steam_artwork(
                     "library_capsule.jpg",
                     "library_capsule_2x.jpg",
                     "library_600x900.png",
-                ],
-            );
+                ]
+            };
+            art.box_art = find_in_dir_or_hash_subdir(&modern_dir, candidates);
         }
         if art.hero.is_none() {
-            art.hero = find_in_dir_or_hash_subdir(
-                &modern_dir,
-                &[
-                    "library_hero.jpg",
-                    "library_hero_brazilian.jpg",
-                    "library_hero.png",
-                ],
-            );
+            let candidates: &[&str] = if prefer_br {
+                &["library_hero_brazilian.jpg", "library_hero.jpg", "library_hero.png"]
+            } else {
+                &["library_hero.jpg", "library_hero_brazilian.jpg", "library_hero.png"]
+            };
+            art.hero = find_in_dir_or_hash_subdir(&modern_dir, candidates);
         }
         if art.logo.is_none() {
-            art.logo = find_in_dir_or_hash_subdir(
-                &modern_dir,
-                &["logo.png", "logo_brazilian.png", "logo.jpg"],
-            );
+            let candidates: &[&str] = if prefer_br {
+                &["logo_brazilian.png", "logo.png", "logo.jpg"]
+            } else {
+                &["logo.png", "logo_brazilian.png", "logo.jpg"]
+            };
+            art.logo = find_in_dir_or_hash_subdir(&modern_dir, candidates);
         }
         if art.icon.is_none() {
-            art.icon = find_in_dir_or_hash_subdir(
-                &modern_dir,
-                &["header.jpg", "header_brazilian.jpg", "icon.jpg", "icon.png"],
-            );
+            let candidates: &[&str] = if prefer_br {
+                &["header_brazilian.jpg", "header.jpg", "icon.jpg", "icon.png"]
+            } else {
+                &["header.jpg", "header_brazilian.jpg", "icon.jpg", "icon.png"]
+            };
+            art.icon = find_in_dir_or_hash_subdir(&modern_dir, candidates);
         }
     }
 
     // 3. Legacy flat layout (`appcache/librarycache/<appid>_library_600x900.jpg`)
     if cache_dir.is_dir() {
         if art.box_art.is_none() {
-            art.box_art = first_existing_file(
-                &cache_dir,
-                &[
+            let candidates = if prefer_br {
+                [
+                    format!("{id_str}_library_600x900_brazilian.jpg"),
+                    format!("{id_str}_library_600x900.jpg"),
+                ]
+            } else {
+                [
                     format!("{id_str}_library_600x900.jpg"),
                     format!("{id_str}_library_600x900_brazilian.jpg"),
-                ],
-            );
+                ]
+            };
+            art.box_art = first_existing_file(&cache_dir, &candidates);
         }
         if art.hero.is_none() {
-            art.hero = first_existing_file(
-                &cache_dir,
-                &[
+            let candidates = if prefer_br {
+                [
+                    format!("{id_str}_library_hero_brazilian.jpg"),
+                    format!("{id_str}_library_hero.jpg"),
+                ]
+            } else {
+                [
                     format!("{id_str}_library_hero.jpg"),
                     format!("{id_str}_library_hero_brazilian.jpg"),
-                ],
-            );
+                ]
+            };
+            art.hero = first_existing_file(&cache_dir, &candidates);
         }
         if art.logo.is_none() {
-            art.logo = first_existing_file(
-                &cache_dir,
-                &[
+            let candidates = if prefer_br {
+                [
+                    format!("{id_str}_logo_brazilian.png"),
+                    format!("{id_str}_logo.png"),
+                ]
+            } else {
+                [
                     format!("{id_str}_logo.png"),
                     format!("{id_str}_logo_brazilian.png"),
-                ],
-            );
+                ]
+            };
+            art.logo = first_existing_file(&cache_dir, &candidates);
         }
         if art.icon.is_none() {
             art.icon = first_existing_file(
@@ -1008,7 +1036,8 @@ pub fn scan_steam_games(settings: &ShellSettings) -> Result<(Vec<GameRecord>, Ve
                 rec.last_played_at = manifest.last_played;
             }
 
-            let art = resolve_steam_artwork(&steam_path, account_id, manifest.appid, true);
+            let active_locale = crate::i18n::resolve_locale(&settings.language);
+            let art = resolve_steam_artwork(&steam_path, account_id, manifest.appid, true, active_locale);
             rec.box_art_path = art.box_art;
             rec.hero_path = art.hero;
             rec.logo_path = art.logo;
@@ -1056,7 +1085,8 @@ pub fn scan_steam_games(settings: &ShellSettings) -> Result<(Vec<GameRecord>, Ve
                 }
                 rec.launch_uri = Some(format!("steam://rungameid/{game_id64}"));
 
-                let art = resolve_steam_artwork(&steam_path, Some(uid), sc.appid, false);
+                let active_locale = crate::i18n::resolve_locale(&settings.language);
+                let art = resolve_steam_artwork(&steam_path, Some(uid), sc.appid, false, active_locale);
                 rec.box_art_path = art.box_art;
                 rec.hero_path = art.hero;
                 rec.logo_path = art.logo;
