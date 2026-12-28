@@ -125,7 +125,7 @@ All optional and local-first:
 |---|---|
 | **Achievements** | Steam + RetroAchievements in one place (`rcheevos` hash, hardcore mode) |
 | **Music** | Local player with synced lyrics and control through Windows SMTC; 9 original menu tracks and 122 sound effects across the themes |
-| **Game music** | Music for the selected game: your own file or automatic search (see [Optional programs](#optional-programs)) |
+| **Game music** | Music for the selected game: your own file or automatic search (see [Optional programs](#-optional-programs)) |
 | **Gallery** | Screenshots and videos with thumbnails, HDR files included |
 | **News** | RSS reader for gaming feeds |
 | **Netplay** | Emulator rooms over Tailscale, with an invite code |
@@ -451,7 +451,7 @@ Tudo opcional e local-first:
 |---|---|
 | **Conquistas** | Steam + RetroAchievements unificados (hash `rcheevos`, modo hardcore) |
 | **Música** | Player local com letras sincronizadas e controle pelo SMTC do Windows; 9 trilhas originais de menu e 122 efeitos sonoros no conjunto dos temas |
-| **Prévias** | Música do jogo selecionado: um arquivo seu ou a busca automática (veja [Programas opcionais](#programas-opcionais)) |
+| **Prévias** | Música do jogo selecionado: um arquivo seu ou a busca automática (veja [Programas opcionais](#-programas-opcionais)) |
 | **Galeria** | Capturas e vídeos com miniaturas, inclusive de arquivos HDR |
 | **Notícias** | Leitor de feeds RSS de games |
 | **Netplay** | Salas para emuladores via Tailscale, com convite por código |
