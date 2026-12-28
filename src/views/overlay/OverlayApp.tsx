@@ -39,6 +39,8 @@ const now = signal(Date.now());
 const friendsHud = signal<FriendEntry[]>([]);
 const profileHud = signal<Partial<SocialProfile>>({});
 let volSeq = 0;
+/** Incremented whenever a live `settings-changed` event arrives so an older in-flight `refresh()` never clobbers newer settings. */
+let settingsRev = 0;
 /**
  * Is this window on screen? Controller events reach every window, and the
  * hidden overlay used to act on them: navigating the launcher moved its focus
@@ -57,6 +59,7 @@ async function syncShown(): Promise<void> {
 }
 
 async function refresh(): Promise<void> {
+  const rev = settingsRev;
   const [osLocale, s, sess, social, vol, med, rep, st] = await Promise.all([
     api.getSystemLocale().catch(() => ""),
     api.getSettings(),
@@ -68,8 +71,10 @@ async function refresh(): Promise<void> {
     api.getGameStream().catch(() => null),
   ]);
   if (osLocale) setSystemLocale(osLocale);
-  applyLanguageSetting(s.language, osLocale || undefined);
-  settings.value = s;
+  if (settingsRev === rev) {
+    applyLanguageSetting(s.language, osLocale || undefined);
+    settings.value = s;
+  }
   session.value = sess;
   call.value = social.voiceCall;
   friendsHud.value = social.friends;
@@ -1104,6 +1109,7 @@ export function OverlayApp() {
     });
     const unsubs: Array<Promise<() => void>> = [
       api.subscribeEvent<ShellSettings>("settings-changed", (next) => {
+        settingsRev += 1;
         const normalized = api.normalizeLoadedSettings(next as Partial<ShellSettings> & Record<string, unknown>);
         settings.value = normalized;
         applyLanguageSetting(normalized.language);

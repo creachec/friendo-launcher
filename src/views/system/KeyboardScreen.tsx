@@ -29,7 +29,7 @@ const SYMBOLS = [
 
 type Icon = ComponentType<{ strokeWidth?: number | string }>;
 
-function Key(p: { id: string; label?: string; icon?: Icon; wide?: number; active?: boolean; primary?: boolean; hint?: string; onPress: () => void }) {
+function Key(p: { id: string; label?: string; ariaLabel?: string; icon?: Icon; wide?: number; active?: boolean; primary?: boolean; hint?: string; onPress: () => void }) {
   const { ref, props } = useFocusable<HTMLButtonElement>({ id: p.id, group: "kb", onConfirm: p.onPress });
   const I = p.icon;
   return (
@@ -38,6 +38,7 @@ function Key(p: { id: string; label?: string; icon?: Icon; wide?: number; active
       {...props}
       type="button"
       class={`kb-key ${p.primary ? "kb-primary" : ""}`}
+      aria-label={p.ariaLabel}
       aria-pressed={p.active ? "true" : undefined}
       style={p.wide ? { gridColumn: `span ${p.wide}` } : undefined}
       data-hint-confirm={p.hint ?? t("common.type")}
@@ -203,7 +204,7 @@ export function KeyboardScreen({ entry }: ScreenProps) {
           />
           <Key id="kb:paste" icon={ClipboardPaste} label={t("keyboard.paste")} wide={2} hint={t("keyboard.pasteBtnHint")} onPress={() => void pasteFromClipboard()} />
           <Key id="kb:space" icon={Space} label={t("keyboard.space")} wide={2} onPress={() => type(" ")} />
-          <Key id="kb:del" icon={Delete} label={t("keyboard.erase")} wide={1} hint={t("keyboard.erase")} onPress={erase} />
+          <Key id="kb:del" icon={Delete} ariaLabel={t("keyboard.erase")} wide={1} hint={t("keyboard.erase")} onPress={erase} />
           <Key id="kb:ok" icon={Check} label={p.submitLabel} wide={2} primary hint={p.submitLabel} onPress={submit} />
         </div>
       </div>

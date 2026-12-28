@@ -354,7 +354,9 @@ html[data-surface="glass"] .form-row {
   gap: 0.625rem;
 }
 .kb-key {
+  min-inline-size: 0;
   min-height: 4.25rem;
+  padding-inline: 0.5rem;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -369,6 +371,7 @@ html[data-surface="glass"] .form-row {
     background var(--dur);
 }
 .kb-key svg {
+  flex: none;
   width: 1.75rem;
   height: 1.75rem;
 }

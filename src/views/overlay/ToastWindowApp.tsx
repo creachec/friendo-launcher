@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import * as api from "../../api/tauri";
 import { applyLanguageSetting, locale, localizeBackendText, setSystemLocale, t } from "../../i18n";
 import { applyTheme, resolveTheme } from "../../theme/manifest";
@@ -24,6 +24,7 @@ export function enqueueToast(queue: DashNotification[], n: DashNotification): Da
  */
 export function ToastWindowApp() {
   const [queue, setQueue] = useState<DashNotification[]>([]);
+  const settingsRev = useRef(0);
   // The main window owns notification audio, even when this window is visible.
   const current = queue[0] ?? null;
 
@@ -42,9 +43,12 @@ export function ToastWindowApp() {
 
   useLayoutEffect(() => {
     document.documentElement.dataset.window = "toast";
+    const rev = settingsRev.current;
     void Promise.all([api.getSystemLocale().catch(() => ""), api.getSettings()]).then(([osLocale, s]) => {
       if (osLocale) setSystemLocale(osLocale);
-      applyWindowSettings(s, osLocale || undefined);
+      if (settingsRev.current === rev) {
+        applyWindowSettings(s, osLocale || undefined);
+      }
     });
   }, []);
 
@@ -52,6 +56,7 @@ export function ToastWindowApp() {
     const add = (n: DashNotification) => setQueue((q) => enqueueToast(q, n));
     const unsubs = [
       api.subscribeEvent<ShellSettings>("settings-changed", (next) => {
+        settingsRev.current += 1;
         const normalized = api.normalizeLoadedSettings(next as Partial<ShellSettings> & Record<string, unknown>);
         applyWindowSettings(normalized);
       }),
