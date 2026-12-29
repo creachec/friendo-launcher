@@ -93,7 +93,7 @@ The launcher only opens emulators you have already installed. It doesn't distrib
 
 Available directly from every theme's main navigation:
 
-- **Offline catalog of 99,510 games**: explore PC games and console classics (built from Steam public data, Wikidata CC0 and libretro CC BY-SA 4.0) with fast faceted filters by genre, tag, year range, developer, publisher, features, **Couch 2 / 3 / 4+ players**, plus a **Surprise me** picker.
+- **Offline catalog with 99,510 PC games and 32,551 console entries**: explore PC games and console classics (built from Steam public data, Wikidata CC0 and libretro CC BY-SA 4.0) with fast faceted filters by genre, tag, year range, developer, publisher, features, **Couch 2 / 3 / 4+ players**, plus a **Surprise me** picker.
 - **Your Steam library**: view owned Steam games and trigger installation through the official Steam client (`steam://install`) — Steam handles the download and progress appears right inside the launcher.
 - **PC Recomps & mods**: browse and install **32 open-source PC recompilation and decompilation projects** directly from their official GitHub Releases (with origin verification and SHA-256 checks when provided), manage optional **Thunderstore** mods, and point each project to your own legal ROM/disc files. Friendo never distributes ROMs, ISOs or copyrighted game assets.
 - **Built-in download queue**: supports user-supplied JSON lists, torrents (magnet and `.torrent`) and direct links with pause, resume after restart, folder choice, up to 3 concurrent transfers, speed limit, file selection inside a torrent, and extraction via **7-Zip 25.01+** or **[HatchZip](https://github.com/xevrion/hatchzip)** (in-place extraction). The launcher never ships or recommends download sources, and no downloaded file runs without your confirmation.
@@ -195,7 +195,7 @@ Besides the ten built-in themes, Friendo imports `.zip` themes compatible with t
 
 ## ✦ Screenshots
 
-| **Desk (Mesa)** theme (keyboard & mouse) | **Get games** (99,510-game catalog, Steam & Recomps) |
+| **Desk (Mesa)** theme (keyboard & mouse) | **Get games** (99,510 PC games, Steam & Recomps) |
 |---|---|
 | ![Desk theme](./docs/screenshots/mesa.png) | ![Get games](./docs/screenshots/baixar-jogos.png) |
 
@@ -418,7 +418,7 @@ O launcher só abre os emuladores que você já instalou. Ele não distribui emu
 
 Acessível direto no menu principal de todos os temas:
 
-- **Catálogo offline de 99.510 jogos**: explore jogos de PC e clássicos de console (montado com dados públicos da Steam, Wikidata CC0 e libretro CC BY-SA 4.0) com filtros combinados por gênero, tag, período, estúdio, publicadora, recursos, **Jogos de sofá (2, 3, 4 ou mais)** e botão **Surpreenda-me**.
+- **Catálogo offline com 99.510 jogos de PC e 32.551 registros de console**: explore jogos de PC e clássicos de console (montado com dados públicos da Steam, Wikidata CC0 e libretro CC BY-SA 4.0) com filtros combinados por gênero, tag, período, estúdio, publicadora, recursos, **Jogos de sofá (2, 3, 4 ou mais)** e botão **Surpreenda-me**.
 - **Sua biblioteca Steam**: veja os jogos da sua conta e dispare a instalação pelo cliente oficial da Steam (`steam://install`) — a Steam faz o download e o progresso aparece no launcher.
 - **Recomps e mods**: encontre e instale **32 projetos open source de recompilação e descompilação para PC** direto das GitHub Releases oficiais (com conferência de origem e digest SHA-256 quando disponível), gerencie mods opcionais do **Thunderstore** e aponte a sua própria cópia legal (ROM/disco). O Friendo não distribui ROMs, ISOs nem arquivos protegidos.
 - **Fila de downloads própria**: aceita listas JSON do usuário, torrents (magnet e `.torrent`) e links diretos com pausa, retomada após reiniciar, escolha de pasta, até 3 simultâneos, limite de velocidade, seleção de arquivos no torrent e extração via **7-Zip 25.01+** ou **[HatchZip](https://github.com/xevrion/hatchzip)**. O launcher não traz nem indica fontes de download, e nenhum arquivo baixado é executado sem a sua confirmação.
@@ -520,7 +520,7 @@ Além dos dez temas nativos, o Friendo importa temas em `.zip` compatíveis com 
 
 ## ✦ Visual
 
-| Tema **Mesa** (teclado e mouse) | **Baixar jogos** (catálogo de 99.510 jogos, Steam e Recomps) |
+| Tema **Mesa** (teclado e mouse) | **Baixar jogos** (99.510 jogos de PC, Steam e Recomps) |
 |---|---|
 | ![Tema Mesa](./docs/screenshots/mesa.png) | ![Baixar jogos](./docs/screenshots/baixar-jogos.png) |
 
