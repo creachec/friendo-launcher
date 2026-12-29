@@ -1,6 +1,6 @@
 [package]
 name = "friendo-launcher"
-version = "1.3.0"
+version = "1.4.0"
 description = "Friendo Launcher — Console-grade Windows game, emulator, media & social launcher"
 authors = ["Binho (@creachec)"]
 license = "MIT"

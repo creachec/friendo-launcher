@@ -96,7 +96,7 @@ Available directly from every theme's main navigation:
 - **Offline catalog with 99,510 PC games and 32,551 console entries**: explore PC games and console classics (built from Steam public data, Wikidata CC0 and libretro CC BY-SA 4.0) with fast faceted filters by genre, tag, year range, developer, publisher, features, **Couch 2 / 3 / 4+ players**, plus a **Surprise me** picker.
 - **Your Steam library**: view owned Steam games and trigger installation through the official Steam client (`steam://install`) — Steam handles the download and progress appears right inside the launcher.
 - **PC Recomps & mods**: browse and install **32 open-source PC recompilation and decompilation projects** directly from their official GitHub Releases (with origin verification and SHA-256 checks when provided), manage optional **Thunderstore** mods, and point each project to your own legal ROM/disc files. Friendo never distributes ROMs, ISOs or copyrighted game assets.
-- **Built-in download queue**: supports user-supplied JSON lists, torrents (magnet and `.torrent`) and direct links with pause, resume after restart, folder choice, up to 3 concurrent transfers, speed limit, file selection inside a torrent, and extraction via **7-Zip 25.01+** or **[HatchZip](https://github.com/xevrion/hatchzip)** (in-place extraction). The launcher never ships or recommends download sources, and no downloaded file runs without your confirmation.
+- **Built-in download queue**: supports user-supplied JSON lists (the same format Hydra reads; add yours in *Settings → Download sources*), torrents (magnet and `.torrent`) and direct links with pause, resume after restart, folder choice, up to 3 concurrent transfers, speed limit, file selection inside a torrent, and extraction via **7-Zip 25.01+** or **[HatchZip](https://github.com/xevrion/hatchzip)** (in-place extraction). The launcher never ships or recommends download sources, and no downloaded file runs without your confirmation.
 
 ### 💾 Save backups
 
@@ -221,10 +221,10 @@ Download the latest version from the **[Releases](https://github.com/creachec/fr
 
 | File | What it is for |
 |---|---|
-| `Friendo-Launcher_1.3.0_x64-setup.exe` | Installer for Windows 10/11 (x64) |
-| `Friendo-Launcher_1.3.0_x64-setup.zip` | The same installer, zipped |
+| `Friendo-Launcher_1.4.0_x64-setup.exe` | Installer for Windows 10/11 (x64) |
+| `Friendo-Launcher_1.4.0_x64-setup.zip` | The same installer, zipped |
 | `SHA256SUMS.txt` | SHA-256 hashes to check the files |
-| `latest.json` + `Friendo-Launcher_1.3.0_x64-setup.exe.sig` | Signed metadata for automatic updates |
+| `latest.json` + `Friendo-Launcher_1.4.0_x64-setup.exe.sig` | Signed metadata for automatic updates |
 
 ### Automatic updates
 
@@ -244,7 +244,7 @@ Every release goes through two layers of cryptographic verification.
 It proves that the installer was built by this repository's CI from the public code. To check it, with the [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.3.0_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.4.0_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Updater signature**
@@ -254,7 +254,7 @@ Every update package is signed. The launcher refuses any update whose signature 
 **Manual hash check**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.3.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.4.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare the result with the matching line in `SHA256SUMS.txt`.
@@ -421,7 +421,7 @@ Acessível direto no menu principal de todos os temas:
 - **Catálogo offline com 99.510 jogos de PC e 32.551 registros de console**: explore jogos de PC e clássicos de console (montado com dados públicos da Steam, Wikidata CC0 e libretro CC BY-SA 4.0) com filtros combinados por gênero, tag, período, estúdio, publicadora, recursos, **Jogos de sofá (2, 3, 4 ou mais)** e botão **Surpreenda-me**.
 - **Sua biblioteca Steam**: veja os jogos da sua conta e dispare a instalação pelo cliente oficial da Steam (`steam://install`) — a Steam faz o download e o progresso aparece no launcher.
 - **Recomps e mods**: encontre e instale **32 projetos open source de recompilação e descompilação para PC** direto das GitHub Releases oficiais (com conferência de origem e digest SHA-256 quando disponível), gerencie mods opcionais do **Thunderstore** e aponte a sua própria cópia legal (ROM/disco). O Friendo não distribui ROMs, ISOs nem arquivos protegidos.
-- **Fila de downloads própria**: aceita listas JSON do usuário, torrents (magnet e `.torrent`) e links diretos com pausa, retomada após reiniciar, escolha de pasta, até 3 simultâneos, limite de velocidade, seleção de arquivos no torrent e extração via **7-Zip 25.01+** ou **[HatchZip](https://github.com/xevrion/hatchzip)**. O launcher não traz nem indica fontes de download, e nenhum arquivo baixado é executado sem a sua confirmação.
+- **Fila de downloads própria**: aceita listas JSON do usuário (o mesmo formato que o Hydra lê; adicione as suas em *Ajustes → Fontes de download*), torrents (magnet e `.torrent`) e links diretos com pausa, retomada após reiniciar, escolha de pasta, até 3 simultâneos, limite de velocidade, seleção de arquivos no torrent e extração via **7-Zip 25.01+** ou **[HatchZip](https://github.com/xevrion/hatchzip)**. O launcher não traz nem indica fontes de download, e nenhum arquivo baixado é executado sem a sua confirmação.
 
 ### 💾 Backup dos saves
 
@@ -546,10 +546,10 @@ Baixe a versão mais recente na página de **[Releases](https://github.com/creac
 
 | Arquivo | Para que serve |
 |---|---|
-| `Friendo-Launcher_1.3.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
-| `Friendo-Launcher_1.3.0_x64-setup.zip` | O mesmo instalador, compactado |
+| `Friendo-Launcher_1.4.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
+| `Friendo-Launcher_1.4.0_x64-setup.zip` | O mesmo instalador, compactado |
 | `SHA256SUMS.txt` | Hashes SHA-256 para conferir os arquivos |
-| `latest.json` + `Friendo-Launcher_1.3.0_x64-setup.exe.sig` | Metadados assinados da atualização automática |
+| `latest.json` + `Friendo-Launcher_1.4.0_x64-setup.exe.sig` | Metadados assinados da atualização automática |
 
 ### Atualização automática
 
@@ -569,7 +569,7 @@ Cada release passa por duas camadas de verificação criptográfica.
 Prova que o instalador foi gerado pelo CI deste repositório, a partir do código público. Para conferir, com o [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.3.0_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.4.0_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Assinatura do updater**
@@ -579,7 +579,7 @@ Cada pacote de atualização é assinado. O launcher recusa qualquer atualizaç�
 **Conferência manual do hash**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.3.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.4.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare o resultado com a linha correspondente em `SHA256SUMS.txt`.
