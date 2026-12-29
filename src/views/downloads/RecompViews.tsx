@@ -205,7 +205,15 @@ export function RecompScreen({ entry }: ScreenProps) {
       </div>
       {hasMods && <Mods r={r} />}
       <FormSection title={t("recomp.about")}>
-        <ActionRow id="rc:home" icon={ExternalLink} label={t("recomp.projectPage")} desc={[r.repo, r.license].filter(Boolean).join(" · ")} onConfirm={() => void api.openExternalUrl(r.homepage ?? `https://github.com/${r.repo}`)} />
+        {(r.homepage || r.repo) && (
+          <ActionRow
+            id="rc:home"
+            icon={ExternalLink}
+            label={t("recomp.projectPage")}
+            desc={[r.repo, r.license].filter(Boolean).join(" · ")}
+            onConfirm={() => void api.openExternalUrl(r.homepage ?? `https://github.com/${r.repo}`)}
+          />
+        )}
         {r.installed && <ActionRow id="rc:remove" icon={Trash2} danger label={t("recomp.remove")} desc={t("recomp.removeDesc")} onConfirm={remove} />}
       </FormSection>
       <p class="t-caption dl-note"><ShieldCheck class="inline-icon" /> {t("recomp.legal")}</p>
@@ -218,7 +226,25 @@ function Mods({ r }: { r: Recomp }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [shown, setShown] = useState(12);
-  const load = () => api.recompMods(r.id).then(setMods, () => setMods("error"));
+  const reqSeq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const load = () => {
+    const seq = ++reqSeq.current;
+    return api.recompMods(r.id).then(
+      (res) => {
+        if (mounted.current && seq === reqSeq.current) setMods(res);
+      },
+      () => {
+        if (mounted.current && seq === reqSeq.current) setMods("error");
+      },
+    );
+  };
   useEffect(() => {
     void load();
   }, [r.id, r.installed]);
@@ -280,8 +306,12 @@ function ModRow(p: { m: RecompMod; busy: boolean; onToggle: (on: boolean) => voi
 function ModCard(p: { m: OnlineRecompMod; have: boolean; busy: boolean; disabled: boolean; onConfirm: () => void }) {
   const [broken, setBroken] = useState(false);
   const name = p.m.name.replaceAll("_", " ");
-  const page = () => openMenu({ kicker: p.m.owner, title: name, items: [{ id: "page", icon: ExternalLink, label: t("recomp.modPage"), onConfirm: () => void api.openExternalUrl(p.m.url) }] });
-  const { ref, props } = useFocusable<HTMLButtonElement>({ id: `rc:on:${p.m.owner}/${p.m.name}`, group: "rc-online", onConfirm: () => (p.disabled || p.have ? page() : p.onConfirm()), onOptions: page });
+  const safeUrl = /^https?:\/\//i.test(p.m.url.trim()) ? p.m.url.trim() : "";
+  const page = () => {
+    if (!safeUrl) return;
+    openMenu({ kicker: p.m.owner, title: name, items: [{ id: "page", icon: ExternalLink, label: t("recomp.modPage"), onConfirm: () => void api.openExternalUrl(safeUrl) }] });
+  };
+  const { ref, props } = useFocusable<HTMLButtonElement>({ id: `rc:on:${p.m.owner}/${p.m.name}`, group: "rc-online", onConfirm: () => (p.disabled || p.have ? page() : p.onConfirm()), onOptions: safeUrl ? page : undefined });
   return (
     <button ref={ref} {...props} type="button" class="mod-card" data-hint-confirm={p.have || p.disabled ? t("common.open") : t("common.download")} data-hint-options={t("common.options")}>
       <span class="mod-icon">{p.m.icon && !broken ? <img src={p.m.icon} alt="" loading="lazy" onError={() => setBroken(true)} /> : <Puzzle strokeWidth={iconStroke()} />}</span>

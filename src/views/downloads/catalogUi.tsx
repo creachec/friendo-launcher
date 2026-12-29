@@ -1,4 +1,4 @@
-import { signal, useComputed } from "@preact/signals";
+import { computed, signal, useComputed } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ArrowRight, Info, Library, Search, ShoppingCart, Sofa, Users } from "lucide-preact";
 import * as api from "../../api/tauri";
@@ -17,8 +17,30 @@ import { openGameDetails } from "../games/gameActions";
 
 const plainTitle = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
+const libraryLookup = computed(() => {
+  const bySteam = new Map<string, GameRecord>();
+  const byTitle = new Map<string, GameRecord>();
+  for (const g of libraryGames.value) {
+    if (g.provider === "steam" && g.providerGameId && !bySteam.has(g.providerGameId)) {
+      bySteam.set(g.providerGameId, g);
+    }
+    const pt = plainTitle(g.title);
+    if (pt && !byTitle.has(pt)) byTitle.set(pt, g);
+  }
+  return { bySteam, byTitle };
+});
+
 /** The same game in the library, by Steam id or by name. */
 export function ownedGame(game: { appId: number | null; title: string }, library: GameRecord[]): GameRecord | undefined {
+  if (library === libraryGames.peek()) {
+    const { bySteam, byTitle } = libraryLookup.peek();
+    if (game.appId !== null) {
+      const byId = bySteam.get(String(game.appId));
+      if (byId) return byId;
+    }
+    const title = plainTitle(game.title);
+    return title ? byTitle.get(title) : undefined;
+  }
   const title = plainTitle(game.title);
   return library.find((g) => game.appId !== null && g.provider === "steam" && g.providerGameId === String(game.appId)) ?? library.find((g) => title !== "" && plainTitle(g.title) === title);
 }
@@ -155,6 +177,10 @@ export function Clip({ src, paused = false, class: cls = "" }: { src: string; pa
 
   useEffect(() => {
     setReadySrc((cur) => (cur === src ? cur : null));
+    ref.current?.load?.();
+  }, [src]);
+
+  useEffect(() => {
     const v = ref.current;
     if (!v) return;
     return () => {
@@ -162,7 +188,7 @@ export function Clip({ src, paused = false, class: cls = "" }: { src: string; pa
       v.removeAttribute("src");
       v.load?.();
     };
-  }, [src]);
+  }, [reduced]);
 
   useEffect(() => {
     const v = ref.current;

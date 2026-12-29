@@ -322,6 +322,11 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
       <Grid2X2 /><span>{compact ? t("library.compact") : t("library.standard")}</span>
     </Action>
   </div>;
+  const focusTarget = list.some((g) => `lib:${g.id}` === consoleLibFocus)
+    ? consoleLibFocus
+    : list[0]
+      ? `lib:${list[0].id}`
+      : null;
   return <div class="console-library" data-compact={compact}>
     {tabs}
     <div class="collection-body">
@@ -339,12 +344,12 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
           consoleLibScroll = e.currentTarget.scrollTop;
         }}
       >
-        {list.map((g, i) => (
+        {list.map((g) => (
           <Tile
             key={g.id}
             id={`lib:${g.id}`}
             group="lib-grid"
-            autoFocus={consoleLibFocus ? consoleLibFocus === `lib:${g.id}` : i === 0}
+            autoFocus={focusTarget === `lib:${g.id}`}
             game={g}
             {...tileHandlers(g)}
             onFocus={() => {

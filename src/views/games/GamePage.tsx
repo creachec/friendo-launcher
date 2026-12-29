@@ -108,10 +108,6 @@ export function GamePage({ entry }: ScreenProps) {
       .catch(() => {});
     if (game.provider !== "windows_app") {
       void api
-        .savesState(game.id)
-        .then((st) => alive && setSavesInfo({ of: game.id, state: st }))
-        .catch(() => {});
-      void api
         .gameStorage(game.id)
         .then((info) => alive && setStorageInfo({ of: game.id, info }))
         .catch(() => {});

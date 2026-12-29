@@ -85,9 +85,13 @@ export function TourScreen({ entry }: ScreenProps) {
   // B leaves the tour through the router: the section it changed goes back too.
   useEffect(() => () => void (homeSection.value = cameFrom.current), []);
 
+  const [viewport, setViewport] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }));
   useEffect(() => {
     homeSection.value = stop.section;
-    const look = () => setBox(find(stop.light));
+    const look = () => {
+      setBox(find(stop.light));
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
     // The section behind has just changed: its covers land a moment later.
     const timers = [60, 320].map((ms) => window.setTimeout(look, ms));
     window.addEventListener("resize", look);
@@ -108,7 +112,7 @@ export function TourScreen({ entry }: ScreenProps) {
     const clamp = (v: number, max: number) => Math.max(24, Math.min(v, max - 24));
     if (below || above) setCard({ left: clamp(box.left + box.width / 2 - w / 2, W - w), top: below ? box.bottom + gap : box.top - gap - h });
     else setCard({ left: clamp(box.right + gap + w < W ? box.right + gap : box.left - gap - w, W - w), top: clamp(box.top, H - h) });
-  }, [box, step]);
+  }, [box, step, viewport.w, viewport.h]);
 
   const desk = homeLayout.value === "mesa";
   const key = (part: "title" | "body") => `tour.${stop.id}.${part}` as TranslationKey;

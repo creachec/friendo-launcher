@@ -197,9 +197,13 @@ export function OnboardingScreen({ entry }: ScreenProps) {
     if (at === "accounts") void api.listSecretKeys().then(setSecretKeys).catch(() => {});
   }, [at]);
 
+  const pickedPlace = useRef<string | null>(null);
   const pickPlace = (themeId: string) => {
     // Coming back to this step must not throw away a theme picked by hand.
-    if (settings.peek().themeId !== themeId) void updateSettingsPatch({ themeId, themeVariant: "", layoutOverride: "" });
+    if (pickedPlace.current !== themeId) {
+      pickedPlace.current = themeId;
+      if (settings.peek().themeId !== themeId) void updateSettingsPatch({ themeId, themeVariant: "", layoutOverride: "" });
+    }
     setStep(1);
   };
   const pickDownloads = async () => {
@@ -229,7 +233,20 @@ export function OnboardingScreen({ entry }: ScreenProps) {
 
   const hasSecret = (k: string) => secretKeys.includes(k);
 
-  const covers = libraryGames.value.flatMap((g) => resolveGameArtwork(g, "card") ?? []).slice(0, 26);
+  const covers = (() => {
+    if (at !== "games") return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const g of libraryGames.value) {
+      const art = resolveGameArtwork(g, "card");
+      if (art && !seen.has(art)) {
+        seen.add(art);
+        out.push(art);
+        if (out.length >= 26) break;
+      }
+    }
+    return out;
+  })();
   const connected = profile.value.connectedFriendoVoice;
   return (
     <div class="onb" data-step={step}>
@@ -241,7 +258,7 @@ export function OnboardingScreen({ entry }: ScreenProps) {
             <li key={id} data-state={i < step ? "done" : i === step ? "now" : "next"} aria-current={i === step ? "step" : undefined}>{t(`onboarding.step.${id}`)}</li>
           ))}
         </ol>
-        <Button id="ob:skip" group="ob-head" label={t("onboarding.skip")} onConfirm={() => finish()} />
+        <Button id="ob:skip" group="ob-head" label={t("onboarding.skip")} onConfirm={() => finish(false)} />
       </header>
       <div class={`onb-body ${at === "place" || at === "voice" ? "center" : ""}`} key={step} data-focus-region="content" data-scroll-pad-y="3rem">
         {at === "place" && (

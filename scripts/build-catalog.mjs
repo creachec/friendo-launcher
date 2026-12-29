@@ -9,7 +9,7 @@
 //    and database (CC BY-SA 4.0). Both are credited in CREDITS.md.
 // What was fetched is kept in the cache folder, so a run that stopped can continue.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,14 +22,23 @@ mkdirSync(cache, { recursive: true });
 
 async function get(url, kind = "json") {
   const file = join(cache, createHash("sha1").update(url).digest("hex"));
-  if (existsSync(file)) return kind === "json" ? JSON.parse(readFileSync(file, "utf8")) : readFileSync(file, "utf8");
+  if (existsSync(file)) {
+    try {
+      const raw = readFileSync(file, "utf8");
+      return kind === "json" ? JSON.parse(raw) : raw;
+    } catch {
+      try { rmSync(file, { force: true }); } catch {}
+    }
+  }
   for (let tryNo = 1; ; tryNo++) {
     try {
       const res = await fetch(url, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(90_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
       const value = kind === "json" ? JSON.parse(text) : text;
-      writeFileSync(file, text);
+      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+      writeFileSync(tmp, text);
+      renameSync(tmp, file);
       return value;
     } catch (err) {
       if (tryNo >= 4) throw new Error(`${url.slice(0, 160)}: ${err.message}`);
@@ -56,11 +65,19 @@ async function pool(items, size, fn) {
 const SINGLE = 1, COOP_ONLINE = 2, PVP_ONLINE = 4, COOP_LOCAL = 8, PVP_LOCAL = 16, CONTROLLER = 32, FREE = 64, PT_BR = 128, PT_BR_AUDIO = 256;
 const TAG = { fourLocal: 4840, local: [7368, 3841, 10816], adult: [9130, 24904] };
 
-/** "for up to 4 players" → 4. Only trusted together with a local mode. */
+/** "for up to 4 local players" → 4. Only counts numbers tied to local/couch play, never online. */
 function playersInText(text) {
   const words = { two: 2, three: 3, four: 4, five: 5, six: 6, eight: 8 };
+  const low = text.toLowerCase();
+  const localHint = /\b(?:local(?:ly)?|couch|split[\s-]?screen|shared[\s-]?screen|same[\s-]?(?:screen|pc|keyboard|couch)|offline|hot[\s-]?seat)\b/;
   let most = 0;
-  for (const m of text.toLowerCase().matchAll(/(?:up to|for|\d\s*(?:-|–|to))\s*(\d{1,2}|two|three|four|five|six|eight)\+?\s*(?:local\s+|couch\s+)?(?:friends|players)/g)) {
+  for (const m of low.matchAll(/(?:up to|for|\d\s*(?:-|–|to))\s*(\d{1,2}|two|three|four|five|six|eight)\+?\s*(?:local\s+|couch\s+|split[\s-]?screen\s+)?(?:friends|players)/g)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const after = low.slice(end, end + 24);
+    if (/^\s*(?:online|over the internet|network)\b/.test(after)) continue;
+    const windowText = low.slice(Math.max(0, start - 36), Math.min(low.length, end + 36));
+    if (!localHint.test(windowText)) continue;
     const n = words[m[1]] ?? Number(m[1]);
     if (n >= 2 && n <= 16) most = Math.max(most, n);
   }

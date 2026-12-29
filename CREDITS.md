@@ -170,7 +170,7 @@ A aba **Recomps** em **Baixar jogos** apenas baixa o pacote oficial de código a
 | **Lost Odyssey Recomp** | Lost Odyssey (Xbox 360) | [freefrank/LostOdysseyRecomp](https://github.com/freefrank/LostOdysseyRecomp) | GPL-3.0 |
 | **Hell's Gate** | Dante's Inferno (Xbox 360) | [florinp93/hells-gate-recomp](https://github.com/florinp93/hells-gate-recomp) | Ver repositório |
 | **VCS Recomp** | Grand Theft Auto: Vice City Stories (PS2) | [gothamor/gta-vcs-recomp](https://github.com/gothamor/gta-vcs-recomp) | GPL-3.0 |
-| **GoldenEye Recomp** | GoldenEye 007 (N64) | [SunJaycy/GoldenEye-Recomp](https://github.com/SunJaycy/GoldenEye-Recomp) | Unlicense |
+| **GoldenEye Recomp** | GoldenEye 007 (Xbox 360 / XBLA) | [SunJaycy/GoldenEye-Recomp](https://github.com/SunJaycy/GoldenEye-Recomp) | Unlicense |
 | **zelda3** | The Legend of Zelda: A Link to the Past (SNES) | [snesrev/zelda3](https://github.com/snesrev/zelda3) | Ver repositório |
 | **smw** | Super Mario World (SNES) | [snesrev/smw](https://github.com/snesrev/smw) | Ver repositório |
 

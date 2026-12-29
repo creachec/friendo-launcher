@@ -36,7 +36,10 @@ export function GetGames() {
     return () => clipAfter(null);
   }, []);
   useEffect(() => {
-    if (shelvesOf === lang && kept.length) return;
+    if (shelvesOf === lang && kept.length) {
+      setShelves(kept);
+      return;
+    }
     let alive = true;
     setShelves(null);
     api.catalogShelves().then(

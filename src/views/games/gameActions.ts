@@ -70,7 +70,11 @@ export async function playGame(game: GameRecord): Promise<void> {
 /** "Played today", "3 days ago"... */
 export function playedWhen(ts?: number | null): string {
   if (!ts) return t("game.neverPlayed");
-  const days = Math.floor((Date.now() - ts) / 86_400_000);
+  const now = new Date();
+  const then = new Date(ts);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startThen = new Date(then.getFullYear(), then.getMonth(), then.getDate()).getTime();
+  const days = Math.round((startToday - startThen) / 86_400_000);
   if (days <= 0) return t("game.playedToday");
   if (days === 1) return t("game.playedYesterday");
   if (days < 30) return t("game.playedDaysAgo", { days });

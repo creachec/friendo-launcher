@@ -64,7 +64,6 @@ export function TextField(p: {
       {p.value ? (
         <button
           type="button"
-          tabIndex={-1}
           class="text-field-clear"
           aria-label={t("common.clear")}
           onClick={(e) => {

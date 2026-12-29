@@ -63,7 +63,7 @@ function actions(): Row[] {
   });
   return [
     go("biblioteca", LibraryBig, t("nav.library")),
-    go("baixar", Download, t("nav.getGames"), "hydra"),
+    go("baixar", Download, t("nav.getGames"), "catalog store downloads"),
     open("queue", Download, t("downloads.nav.queue"), "downloads", { section: "queue" }, "downloads"),
     open("steam", Library, t("getGames.steamTitle"), "downloads", { section: "steam" }),
     open("recomps", Cpu, t("recomp.title"), "downloads", { section: "recomps" }, "mods n64"),
@@ -157,7 +157,7 @@ export function PaletteScreen({ entry }: ScreenProps) {
     }));
     const doing = matchRows(every, term).slice(0, term ? 6 : 7);
     // What is already in the library is one line above.
-    const get = term.length < 2 ? [] : found.cards.filter((c) => !ownedGame(c, libraryGames.value)).slice(0, 4).map((c): Row => ({
+    const get = term.length < 2 || found.of !== term ? [] : found.cards.filter((c) => !ownedGame(c, libraryGames.value)).slice(0, 4).map((c): Row => ({
       id: c.key, group: "get", label: c.title, note: [c.year, c.developer].filter(Boolean).join(" · "), art: c.image, icon: Download, run: () => void openCatalogGame(c),
     }));
     return [...games, ...doing, ...get];

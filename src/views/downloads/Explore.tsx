@@ -101,25 +101,28 @@ function CheckList<T extends string | number>(p: {
   chosen: T[];
   name?: (o: CatalogCount<T>) => string;
   search?: boolean;
+  /** Controlled search query when `onSearch` filters outside. */
+  searchValue?: string;
   /** The list is searched outside (thousands of studios). */
   onSearch?: (text: string) => void;
   onToggle: (id: T) => void;
 }) {
   const [text, setText] = useState("");
   const [shown, setShown] = useState(PAGE);
+  const query = p.onSearch ? (p.searchValue ?? text) : text;
   const name = p.name ?? ((o) => o.name);
   const list = useMemo(() => {
-    const term = p.onSearch ? "" : fold(text.trim());
+    const term = p.onSearch ? "" : fold(query.trim());
     const found = term ? p.list.filter((o) => fold(name(o)).includes(term)) : p.list;
     const missing = p.chosen.filter((id) => !p.list.some((o) => o.id === id)).map((id) => ({ id, name: String(id), count: 0 }));
     const on = (o: CatalogCount<T>) => (p.chosen.includes(o.id) ? 0 : 1);
     return [...missing, ...found].sort((a, b) => on(a) - on(b));
-  }, [p.list, p.chosen, text]);
+  }, [p.list, p.chosen, query]);
   const visible = list.slice(0, Math.max(shown, p.chosen.length));
   return (
     <>
       {p.search !== false && (p.onSearch || p.list.length > PAGE) && (
-        <TextField id={`ff:${p.id}:find`} group="ff" class="ff-find" value={text} placeholder={t("explore.find")} onInput={(v) => {
+        <TextField id={`ff:${p.id}:find`} group="ff" class="ff-find" value={query} placeholder={t("explore.find")} onInput={(v) => {
           setText(v);
           setShown(PAGE);
           p.onSearch?.(v);
@@ -278,11 +281,11 @@ function Panel() {
           <CheckList id="tags" list={facets?.tags ?? []} chosen={f.tags} onToggle={(id) => toggleFilter("tags", id)} />
         </FilterCard>
       )}
-      <FilterCard id="developers" icon={Building2} color="#38c99a" title={t("explore.developers")} note={available(facets?.developersTotal)} active={f.developers.length} onClear={() => setFilters({ developers: [] })}>
-        <CheckList id="developers" list={facets?.developers ?? []} chosen={f.developers} onSearch={(v) => setFilters({ developerText: v }, true)} onToggle={(id) => toggleFilter("developers", id)} />
+      <FilterCard id="developers" icon={Building2} color="#38c99a" title={t("explore.developers")} note={available(facets?.developersTotal)} active={f.developers.length} onClear={() => setFilters({ developers: [], developerText: "" })}>
+        <CheckList id="developers" list={facets?.developers ?? []} chosen={f.developers} searchValue={f.developerText} onSearch={(v) => setFilters({ developerText: v }, true)} onToggle={(id) => toggleFilter("developers", id)} />
       </FilterCard>
-      <FilterCard id="publishers" icon={Store} color="#6c7bff" title={t("explore.publishers")} note={available(facets?.publishersTotal)} active={f.publishers.length} onClear={() => setFilters({ publishers: [] })}>
-        <CheckList id="publishers" list={facets?.publishers ?? []} chosen={f.publishers} onSearch={(v) => setFilters({ publisherText: v }, true)} onToggle={(id) => toggleFilter("publishers", id)} />
+      <FilterCard id="publishers" icon={Store} color="#6c7bff" title={t("explore.publishers")} note={available(facets?.publishersTotal)} active={f.publishers.length} onClear={() => setFilters({ publishers: [], publisherText: "" })}>
+        <CheckList id="publishers" list={facets?.publishers ?? []} chosen={f.publishers} searchValue={f.publisherText} onSearch={(v) => setFilters({ publisherText: v }, true)} onToggle={(id) => toggleFilter("publishers", id)} />
       </FilterCard>
     </aside>
   );
@@ -406,7 +409,7 @@ export function Explore() {
             if (!patch) return null;
             const wanted = { ...base, ...patch };
             const on = same({ ...f, page: 0, text: "" }, wanted);
-            return <Pill key={x.id} id={`ex:p:${x.id}`} label={t(x.label)} on={on} onConfirm={() => setFilters(on ? base : { ...wanted, text: f.text })} />;
+            return <Pill key={x.id} id={`ex:p:${x.id}`} label={t(x.label)} on={on} onConfirm={() => setFilters(on ? { ...base, text: f.text } : { ...wanted, text: f.text })} />;
           })}
         </div>
         <div class="ex-status">

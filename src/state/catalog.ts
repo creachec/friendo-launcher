@@ -60,7 +60,12 @@ async function load(page: number): Promise<void> {
   }
 }
 
-export const reloadCatalog = (): Promise<void> => load(0);
+export function reloadCatalog(): Promise<void> {
+  if (catalogFilters.peek().page !== 0) {
+    catalogFilters.value = { ...catalogFilters.peek(), page: 0 };
+  }
+  return load(0);
+}
 
 /** Changes the filters and searches again. Typing waits for a pause. */
 export function setFilters(patch: Partial<CatalogFilters>, typing = false): void {
