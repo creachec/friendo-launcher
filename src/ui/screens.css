@@ -675,7 +675,7 @@ html[data-surface="glass"] .form-row {
   background: color-mix(in srgb, var(--surface-strong) 82%, transparent);
   border: 1px solid var(--border);
   backdrop-filter: blur(0.6rem);
-  max-width: 62rem;
+  max-width: 72rem;
 }
 .before-kicker {
   font-size: 0.95rem;
@@ -692,7 +692,7 @@ html[data-surface="glass"] .form-row {
   align-items: center;
   gap: 0.6rem;
   min-width: 0;
-  max-width: 24rem;
+  max-width: 32rem;
   padding: 0.35rem 0.6rem;
   border-radius: calc(var(--r-pill) * 0.5);
   color: var(--text);

@@ -41,13 +41,25 @@ fn guard_slot() -> &'static Mutex<Option<SingleInstanceGuard>> {
 /// cleanly while the previous process exits; if another live instance still holds the lock,
 /// brings its main window to the foreground and returns `false`.
 pub fn install() -> bool {
-    if let Some(guard) = acquire_with_retry(MUTEX_NAME, RESTART_RETRY_ATTEMPTS, RESTART_RETRY_DELAY) {
+    install_with_suffix(None)
+}
+
+/// Same single-instance lock under a separate mutex suffix (used for debug-only isolated QA runs
+/// so they keep single-instance protection without focusing or colliding with the owner's instance).
+pub fn install_with_suffix(suffix: Option<&str>) -> bool {
+    let mutex_name = match suffix {
+        Some(s) if !s.is_empty() => format!("{MUTEX_NAME}_{s}"),
+        _ => MUTEX_NAME.to_string(),
+    };
+    if let Some(guard) = acquire_with_retry(&mutex_name, RESTART_RETRY_ATTEMPTS, RESTART_RETRY_DELAY) {
         if let Ok(mut slot) = guard_slot().lock() {
             *slot = Some(guard);
         }
         true
     } else {
-        focus_existing_window();
+        if suffix.is_none() {
+            focus_existing_window();
+        }
         false
     }
 }
