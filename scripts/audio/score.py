@@ -54,6 +54,8 @@ SCORES = [
      "ka-h ed-o n-b- kahf","glass","wood","brush",2.4),
     ("nuke","Massa crítica",90,-6,"bbGG eebf bbDs GAbb eeGG ssbf bbGA eGbb",
      "m-j- a-mo j-ne m-a-","bow","tine","fission",4.2),
+    ("desk","Abajur aceso",80,-3,"GDbr eAfb Grea bGDA DGef GrCA GDbr eGAa",
+     "nf-e j-ob d-gm nf-o","felt","nylon","late",2.4),
 ]
 
 # Sixteenth-note drum patterns. Offbeat ghost strokes vary over the form.

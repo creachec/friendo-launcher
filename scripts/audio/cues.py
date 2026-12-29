@@ -15,6 +15,7 @@ SURFACES = {
     "bubble": ("glass", 5, 1750, "crystal_tick crystal_select crystal_back nav_page_swipe nav_open crystal_close"),
     "chiptune": ("chip", -7, 945, "pixel_tick pixel_select pixel_back pixel_tab pixel_open pixel_close"),
     "nuke": ("reactor", -8, 262, "nuke_tick nuke_select nuke_back nuke_tab nuke_open nuke_close"),
+    "desk": ("wood", -1, 1080, "desk_tick desk_select desk_back desk_tab desk_open desk_close"),
 }
 
 
