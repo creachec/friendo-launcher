@@ -13,6 +13,7 @@ import { MenuSheet } from "../../ui/MenuSheet";
 import { dismissToast, toasts } from "../../ui/toast";
 import { settleText } from "../../ui/keyboard";
 import { ConfirmDialog } from "../system/ConfirmDialog";
+import { SettingsScreen } from "../system/SettingsScreen";
 import { GamePage } from "../games/GamePage";
 import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "./DownloadsScreen";
 import { CatalogGameScreen } from "./CatalogScreens";
@@ -59,6 +60,7 @@ async function show(route: string, params: Record<string, unknown> = {}) {
     downloads: DownloadsScreen, "download-options": DownloadOptionsScreen, "download-files": DownloadFilesScreen,
     "torrent-files": TorrentFilesScreen, extract: ExtractDialog, "catalog-game": CatalogGameScreen,
     recomp: RecompScreen,
+    settings: SettingsScreen,
     game: GamePage, menu: MenuSheet, confirm: ConfirmDialog, keyboard: () => null,
   }} />, root));
   await settle();
@@ -151,6 +153,23 @@ it("começa sem nenhuma fonte, avisa da responsabilidade e adiciona a do usuári
   await type(" https://example.org/f.json ");
   expect(add).toHaveBeenCalledExactlyOnceWith("https://example.org/f.json");
   expect(button("dl:s:s1")?.textContent).toContain("Livres");
+});
+
+it("adiciona e remove uma fonte também pelos Ajustes", async () => {
+  const add = vi.spyOn(api, "addDownloadSource").mockResolvedValue(source);
+  const remove = vi.spyOn(api, "removeDownloadSource").mockResolvedValue([]);
+  await show("settings", { section: "fontes" });
+  expect(root.textContent).toContain("Fontes de download");
+  expect(root.textContent).toContain("não oferece nem indica fontes");
+  await click("dl:add");
+  vi.mocked(api.listDownloadSources).mockResolvedValue([source]);
+  await type("https://example.org/f.json");
+  expect(add).toHaveBeenCalledExactlyOnceWith("https://example.org/f.json");
+  await click("dl:s:s1");
+  await click("menu:remove");
+  await click("confirm:ok");
+  expect(remove).toHaveBeenCalledExactlyOnceWith("s1");
+  expect(button("dl:s:s1")).toBeNull();
 });
 
 it("procura nas fontes e mostra a última busca", async () => {

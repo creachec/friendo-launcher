@@ -14,6 +14,7 @@ import {
   HelpCircle,
   Image as ImageIcon,
   KeyRound,
+  Layers,
   LibraryBig,
   Link2,
   LogIn,
@@ -61,6 +62,7 @@ import { useHints } from "../../ui/hints";
 import { askText } from "../../ui/keyboard";
 import { SplitPage, type NavEntry } from "../../ui/Page";
 import { pushToast } from "../../ui/toast";
+import { SourceList } from "../downloads/SourceList";
 import { scanLibraries } from "../games/gameActions";
 import { ReadBlock } from "../games/GamePage";
 import { askConfirm } from "./ConfirmDialog";
@@ -75,6 +77,7 @@ function settingsSections(): NavEntry[] {
     { id: "som", label: t("settings.section.som"), icon: Volume2 },
     { id: "controle", label: t("settings.section.controle"), icon: Gamepad2 },
     { id: "bibliotecas", label: t("settings.section.bibliotecas"), icon: LibraryBig },
+    { id: "fontes", label: t("settings.section.fontes"), icon: Layers },
     { id: "contas", label: t("settings.section.contas"), icon: UserRound },
     { id: "notificacoes", label: t("settings.section.notificacoes"), icon: Bell },
     { id: "sistema", label: t("settings.section.sistema"), icon: Wrench },
@@ -1207,6 +1210,7 @@ const CONTENT: Record<string, () => preact.JSX.Element> = {
   som: Som,
   controle: Controle,
   bibliotecas: Bibliotecas,
+  fontes: SourceList,
   contas: Contas,
   notificacoes: Notificacoes,
   sistema: Sistema,

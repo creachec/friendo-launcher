@@ -279,6 +279,7 @@ function itemsFor(category: string): XbItem[] {
         settingsItem("som", t("settings.section.som"), t("home.settingsSoundMeta"), Volume2),
         settingsItem("controle", t("settings.section.controle"), t("home.settingsControllerMeta"), Gamepad2),
         settingsItem("bibliotecas", t("settings.section.bibliotecas"), t("home.settingsLibrariesMeta"), LibraryBig),
+        settingsItem("fontes", t("settings.section.fontes"), t("home.settingsSourcesMeta"), Layers),
         settingsItem("contas", t("settings.section.contas"), t("home.settingsAccountsMeta"), UserRound),
         settingsItem("notificacoes", t("settings.section.notificacoes"), t("home.settingsNotifsMeta"), Bell),
         settingsItem("sistema", t("settings.section.sistema"), t("home.settingsSystemMeta"), Wrench),
