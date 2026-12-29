@@ -945,6 +945,7 @@ export interface RecompMods {
   dir: string | null;
   installed: RecompMod[];
   online: OnlineRecompMod[];
+  onlineError?: string | null;
 }
 
 // ----------------------------------------------------------------------------

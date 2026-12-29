@@ -99,6 +99,9 @@ pub struct Fresh {
     id: u32,
     title: String,
     day: i64,
+    /// When this entry was fetched from the store, in days since 1970 (0 for legacy overlays).
+    #[serde(default)]
+    fetched_day: i64,
     reviews: u32,
     score: u8,
     tags: Vec<u32>,
@@ -108,10 +111,24 @@ pub struct Fresh {
     flags: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct RefreshResume {
+    next_page: u32,
+    since: i64,
+    target_day: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Overlay {
-    /// When it was read, in days since 1970.
+    /// When the last completed daily refresh finished, in days since 1970.
     day: i64,
+    /// Latest day through which the newest-releases window was scanned completely without
+    /// hitting the 12-page cap. Used to compute `since` safely instead of `max(g.day)`.
+    #[serde(default)]
+    covered_until: i64,
+    /// Saved progress when the 12-page cap interrupted scanning before reaching `since`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<RefreshResume>,
     /// The store's popularity order, the first of it.
     popular: Vec<u32>,
     games: Vec<Fresh>,
@@ -406,6 +423,7 @@ fn parse_store_item(item: &Value) -> Option<Fresh> {
         id,
         title,
         day: released / DAY,
+        fetched_day: 0,
         reviews: review["review_count"].as_u64().unwrap_or(0) as u32,
         score: review["percent_positive"].as_u64().unwrap_or(0).min(100) as u8,
         tags: tags.iter().take(15).map(|t| *t as u32).collect(),
@@ -441,7 +459,7 @@ impl Index {
             games.push(Game { app_id, plain: plain(&title), title, year: year_of(day), day, reviews, score, tags, dev, publisher, couch, flags, platform: None, cover: String::new() });
         }
         if let Some(o) = overlay {
-            merge(&mut games, o, &tags, &mut names);
+            merge(&mut games, o, raw.day, &tags, &mut names);
         }
         let mut consoles = Vec::with_capacity(m);
         let columns = c.platform.into_iter().zip(c.title).zip(c.year).zip(c.cover).zip(c.tags).zip(c.dev).zip(c.publisher).zip(c.couch).zip(c.flags);
@@ -704,7 +722,8 @@ fn encode(text: &str) -> String {
 }
 
 /// Puts what the refresh read on top of the index.
-fn merge(games: &mut Vec<Game>, overlay: Overlay, tags: &[Tag], names: &mut Vec<String>) {
+/// Entries fetched before `built` never overwrite games already present in the newer embedded index.
+fn merge(games: &mut Vec<Game>, overlay: Overlay, built: i64, tags: &[Tag], names: &mut Vec<String>) {
     let tag_at: HashMap<u32, u16> = tags.iter().enumerate().map(|(i, t)| (t.id, i as u16)).collect();
     let mut name_at: HashMap<String, u32> = names.iter().enumerate().map(|(i, n)| (n.clone(), i as u32)).collect();
     let mut name = |n: &String| {
@@ -716,6 +735,10 @@ fn merge(games: &mut Vec<Game>, overlay: Overlay, tags: &[Tag], names: &mut Vec<
     let mut at: HashMap<u32, usize> = games.iter().enumerate().map(|(i, g)| (g.app_id, i)).collect();
     let known = games.len();
     for f in overlay.games {
+        let seen_day = if f.fetched_day > 0 { f.fetched_day } else { overlay.day };
+        if at.contains_key(&f.id) && seen_day < built {
+            continue;
+        }
         let game = Game {
             app_id: f.id,
             plain: plain(&f.title),
@@ -740,9 +763,13 @@ fn merge(games: &mut Vec<Game>, overlay: Overlay, tags: &[Tag], names: &mut Vec<
             }
         }
     }
-    // Today's popular games first, then the order of the index. A game that is in neither
-    // goes next to the first one with no more reviews than it.
-    let popular: HashMap<u32, usize> = overlay.popular.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    // Today's popular games first, then the order of the index. Ignore popularity ordering from an
+    // overlay older than the embedded index so an app update's fresher ranking is preserved.
+    let popular: HashMap<u32, usize> = if overlay.day >= built {
+        overlay.popular.iter().enumerate().map(|(i, id)| (*id, i)).collect()
+    } else {
+        HashMap::new()
+    };
     let mut order: Vec<(usize, usize, bool)> = Vec::with_capacity(games.len());
     for (i, g) in games.iter().enumerate() {
         let place = if i < known { i } else { games[..known].iter().position(|k| k.reviews <= g.reviews).unwrap_or(known) };
@@ -824,31 +851,10 @@ impl Catalog {
     pub async fn refresh(&self) -> Result<bool> {
         let _one = self.refreshing.lock().await;
         let old = self.overlay().unwrap_or_default();
-        if old.day >= today() {
+        let built = self.index()?.built;
+        let Some(overlay) = compute_refresh_overlay(old, built, today(), store_page).await? else {
             return Ok(false);
-        }
-        let since = old.games.iter().map(|g| g.day).max().unwrap_or(0).max(self.index()?.built) - 7;
-        let mut games: HashMap<u32, Fresh> = old.games.into_iter().map(|g| (g.id, g)).collect();
-        let popular = store_page(10, 0).await?;
-        if popular.is_empty() {
-            return Ok(false);
-        }
-        let mut order = Vec::with_capacity(popular.len());
-        for g in popular {
-            order.push(g.id);
-            games.insert(g.id, g);
-        }
-        for page in 0..12 {
-            let new = store_page(40, page * 500).await?;
-            let done = new.is_empty() || new.iter().any(|g| g.day < since);
-            games.extend(new.into_iter().map(|g| (g.id, g)));
-            if done {
-                break;
-            }
-        }
-        let mut games: Vec<Fresh> = games.into_values().collect();
-        games.sort_by_key(|g| g.id);
-        let overlay = Overlay { day: today(), popular: order, games };
+        };
         let part = self.file.with_extension("part");
         std::fs::write(&part, serde_json::to_vec(&overlay)?)?;
         std::fs::rename(&part, &self.file)?;
@@ -857,6 +863,97 @@ impl Catalog {
         lock(&self.presence).clear();
         Ok(true)
     }
+}
+
+const MAX_NEWEST_PAGES_PER_RUN: u32 = 12;
+
+/// Pure refresh step: fetches popular + up to `MAX_NEWEST_PAGES_PER_RUN` newest pages.
+/// Tracks `covered_until` (never inferred from `max(g.day)`) and saves `resume` when the
+/// 12-page cap stops before reaching `since` so the unread gap is completed on the next run.
+async fn compute_refresh_overlay<F, Fut>(
+    old: Overlay,
+    built: i64,
+    now_day: i64,
+    mut fetch_page: F,
+) -> Result<Option<Overlay>>
+where
+    F: FnMut(u32, u32) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<Fresh>>>,
+{
+    if old.day >= now_day && old.resume.is_none() {
+        return Ok(None);
+    }
+
+    let (start_page, since, target_day) = match old.resume {
+        Some(r) => (r.next_page, r.since, r.target_day),
+        None => (0, old.covered_until.max(built) - 7, now_day),
+    };
+
+    let mut games: HashMap<u32, Fresh> = old
+        .games
+        .into_iter()
+        .map(|mut g| {
+            if g.fetched_day == 0 {
+                g.fetched_day = old.day;
+            }
+            (g.id, g)
+        })
+        .collect();
+
+    let order = if old.resume.is_some() && !old.popular.is_empty() && old.day >= now_day {
+        old.popular
+    } else {
+        let popular = fetch_page(10, 0).await?;
+        if popular.is_empty() {
+            return Ok(None);
+        }
+        let mut order = Vec::with_capacity(popular.len());
+        for mut g in popular {
+            g.fetched_day = now_day;
+            order.push(g.id);
+            games.insert(g.id, g);
+        }
+        order
+    };
+
+    let mut completed = false;
+    for step in 0..MAX_NEWEST_PAGES_PER_RUN {
+        let page = start_page + step;
+        let new = fetch_page(40, page * 500).await?;
+        let done = new.is_empty() || new.iter().any(|g| g.day < since);
+        for mut g in new {
+            g.fetched_day = now_day;
+            games.insert(g.id, g);
+        }
+        if done {
+            completed = true;
+            break;
+        }
+    }
+
+    let (next_day, next_covered_until, next_resume) = if completed {
+        (target_day, old.covered_until.max(target_day), None)
+    } else {
+        (
+            old.day,
+            old.covered_until,
+            Some(RefreshResume {
+                next_page: start_page + MAX_NEWEST_PAGES_PER_RUN,
+                since,
+                target_day,
+            }),
+        )
+    };
+
+    let mut games: Vec<Fresh> = games.into_values().collect();
+    games.sort_by_key(|g| g.id);
+    Ok(Some(Overlay {
+        day: next_day,
+        covered_until: next_covered_until,
+        resume: next_resume,
+        popular: order,
+        games,
+    }))
 }
 
 /// 500 games of the store: sort 10 = most popular, 40 = newest.
@@ -1051,10 +1148,191 @@ mod tests {
         soon["release"]["is_coming_soon"] = json!(true);
         assert_eq!(parse_store_item(&soon), None);
 
-        let Index { tags, mut names, pc: Table { mut games, .. }, .. } = sample();
-        merge(&mut games, Overlay { day: 1, popular: vec![30], games: vec![fresh] }, &tags, &mut names);
+        let Index { built, tags, mut names, pc: Table { mut games, .. }, .. } = sample();
+        let mut fresh = fresh;
+        fresh.fetched_day = built + 1;
+        merge(&mut games, Overlay { day: built + 1, covered_until: built + 1, resume: None, popular: vec![30], games: vec![fresh] }, built, &tags, &mut names);
         assert_eq!(games.iter().map(|g| g.app_id).collect::<Vec<_>>(), [30, 10, 50, 20, 40][..].iter().copied().collect::<Vec<u32>>());
         assert_eq!(names.last().map(String::as_str), Some("Estúdio C"));
+    }
+
+    #[test]
+    fn stale_overlay_entry_does_not_overwrite_newer_embedded_index_metadata() {
+        let Index { built, tags, mut names, pc: Table { mut games, .. }, .. } = sample();
+        let stale_existing = Fresh {
+            id: 10,
+            title: "Título Antigo do Overlay".into(),
+            day: 18_300,
+            fetched_day: built - 10,
+            reviews: 12,
+            score: 40,
+            tags: vec![],
+            dev: vec![],
+            publisher: vec![],
+            couch: 0,
+            flags: 0,
+        };
+        let legacy_stale_existing = Fresh {
+            id: 20,
+            title: "Legado Sem FetchedDay".into(),
+            day: 18_800,
+            fetched_day: 0, // falls back to overlay.day (built - 5) < built
+            reviews: 1,
+            score: 10,
+            tags: vec![],
+            dev: vec![],
+            publisher: vec![],
+            couch: 0,
+            flags: 0,
+        };
+        let fresher_existing = Fresh {
+            id: 30,
+            title: "Livre Nave 2 Atualizado".into(),
+            day: 19_800,
+            fetched_day: built + 2,
+            reviews: 1200,
+            score: 98,
+            tags: vec![122],
+            dev: vec!["Estúdio A".into()],
+            publisher: vec![],
+            couch: 4,
+            flags: FREE,
+        };
+        let missing_from_embedded = Fresh {
+            id: 99,
+            title: "Jogo Novo Ausente".into(),
+            day: 19_900,
+            fetched_day: built - 1,
+            reviews: 50,
+            score: 90,
+            tags: vec![],
+            dev: vec![],
+            publisher: vec![],
+            couch: 0,
+            flags: SINGLE,
+        };
+
+        let overlay = Overlay {
+            day: built - 5,
+            covered_until: built - 5,
+            resume: None,
+            popular: vec![40], // stale popularity must not reorder newer embedded index
+            games: vec![stale_existing, legacy_stale_existing, fresher_existing, missing_from_embedded],
+        };
+        merge(&mut games, overlay, built, &tags, &mut names);
+
+        let by_id = |id: u32| games.iter().find(|g| g.app_id == id).unwrap();
+        // Existing games with older overlay fetched_day keep embedded metadata intact.
+        assert_eq!(by_id(10).title, "Pokémon Fã");
+        assert_eq!(by_id(10).reviews, 9000);
+        assert_eq!(by_id(20).title, "Nave Livre");
+        assert_eq!(by_id(20).reviews, 500);
+        // Existing game with fetched_day >= built IS updated.
+        assert_eq!(by_id(30).title, "Livre Nave 2 Atualizado");
+        assert_eq!(by_id(30).reviews, 1200);
+        // Brand-new game absent from embedded index is still appended.
+        assert_eq!(by_id(99).title, "Jogo Novo Ausente");
+        // Stale overlay.popular did not push app 40 ahead of app 10.
+        assert_eq!(games[0].app_id, 10);
+    }
+
+    #[tokio::test]
+    async fn refresh_saves_resume_after_12_pages_and_completes_gap_without_advancing_since_prematurely() {
+        let built = 20_000;
+        let now_day = 20_100;
+        let make_fresh = |id: u32, day: i64| Fresh {
+            id,
+            title: format!("Game {id}"),
+            day,
+            fetched_day: 0,
+            reviews: 10,
+            score: 80,
+            tags: vec![],
+            dev: vec![],
+            publisher: vec![],
+            couch: 0,
+            flags: SINGLE,
+        };
+
+        // Simulate 15 pages of newest releases: pages 0..14 span days 20_100 down to 19_990.
+        // Page 11 only reaches day 20_040 (> since = 19_993), so Run 1 hits the 12-page cap!
+        let fake_store = |sort: u32, start: u32| {
+            let items = if sort == 10 {
+                vec![make_fresh(1, now_day)]
+            } else {
+                let page = start / 500;
+                if page < 14 {
+                    // Page 0 -> day 20_100, ..., Page 11 -> 20_045, Page 12 -> 20_010, Page 13 -> 19_990 (< 19_993)
+                    let day = match page {
+                        0..=11 => now_day - i64::from(page) * 5,
+                        12 => 20_010,
+                        _ => 19_990,
+                    };
+                    vec![make_fresh(1000 + page, day)]
+                } else {
+                    vec![]
+                }
+            };
+            async move { Ok(items) }
+        };
+
+        // Run 1: stops at 12-page cap; must NOT advance covered_until or day, and must store resume at page 12.
+        let mut seen_starts_1 = Vec::new();
+        let ov1 = compute_refresh_overlay(Overlay::default(), built, now_day, |sort, start| {
+            if sort == 40 {
+                seen_starts_1.push(start);
+            }
+            fake_store(sort, start)
+        })
+        .await
+        .unwrap()
+        .expect("run 1 should produce partial overlay");
+        assert_eq!(seen_starts_1.len(), 12);
+        assert_eq!(seen_starts_1[0], 0);
+        assert_eq!(seen_starts_1[11], 11 * 500);
+        assert_eq!(ov1.covered_until, 0, "must not advance covered_until while gap remains");
+        assert_eq!(ov1.day, 0, "must not mark day complete while resume is pending");
+        assert_eq!(
+            ov1.resume,
+            Some(RefreshResume {
+                next_page: 12,
+                since: built - 7,
+                target_day: now_day,
+            })
+        );
+        assert!(ov1.games.iter().all(|g| g.fetched_day == now_day));
+
+        // Run 2: resumes from page 12 (not page 0, and not using max(g.day) == 20_100 as since!),
+        // reads gap pages 12 and 13, clears resume, and advances covered_until to target_day.
+        let mut seen_starts_2 = Vec::new();
+        let ov2 = compute_refresh_overlay(ov1, built, now_day, |sort, start| {
+            if sort == 40 {
+                seen_starts_2.push(start);
+            }
+            fake_store(sort, start)
+        })
+        .await
+        .unwrap()
+        .expect("run 2 should complete remaining gap");
+        assert_eq!(seen_starts_2, vec![12 * 500, 13 * 500]);
+        assert_eq!(ov2.resume, None);
+        assert_eq!(ov2.covered_until, now_day);
+        assert_eq!(ov2.day, now_day);
+        // Every page 0..=13 (including the previously unread gap 12 & 13) is present!
+        for p in 0..=13u32 {
+            assert!(
+                ov2.games.iter().any(|g| g.id == 1000 + p),
+                "missing game from page {p}"
+            );
+        }
+
+        // Run 3 on the same day with resume cleared -> skips cleanly (returns None).
+        let ov3 = compute_refresh_overlay(ov2, built, now_day, |_, _| async {
+            panic!("should not fetch once covered for today")
+        })
+        .await
+        .unwrap();
+        assert!(ov3.is_none());
     }
 
     #[test]

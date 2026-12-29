@@ -2,7 +2,7 @@ import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Check, Disc3, Download, ExternalLink, FilePlus2, Info, Library, Play, Puzzle, RefreshCw, ShieldCheck, Trash2, WandSparkles } from "lucide-preact";
 import * as api from "../../api/tauri";
-import { t, type TranslationKey } from "../../i18n";
+import { localizeError, t, type TranslationKey } from "../../i18n";
 import { focusById, useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
@@ -281,6 +281,18 @@ function Mods({ r }: { r: Recomp }) {
         {r.installed && list?.dir && <ActionRow id="rc:mods:add" icon={FilePlus2} label={t("recomp.addMod")} desc={t("recomp.addModDesc")} disabled={busy !== null} onConfirm={() => void addFile()} />}
         {r.installed && r.gamebanana && <ActionRow id="rc:mods:gb" icon={ExternalLink} label="GameBanana" desc={t("recomp.gamebananaDesc")} onConfirm={() => void api.openExternalUrl(`https://gamebanana.com/games/${r.gamebanana}`)} />}
       </FormSection>
+      {list && list.onlineError && (
+        <FormSection title={t("recomp.onlineMods")}>
+          <ActionRow
+            id="rc:mods:online-retry"
+            icon={RefreshCw}
+            label={t("recomp.onlineModsError")}
+            desc={localizeError(list.onlineError)}
+            hint={t("catalog.tryHint")}
+            onConfirm={() => void load()}
+          />
+        </FormSection>
+      )}
       {list && list.online.length > 0 && (
         <FormSection title={t("recomp.onlineMods")} desc={t("recomp.onlineModsDesc", { count: list.online.length })}>
           <TextField id="rc:mods:find" value={text} placeholder={t("recomp.findMod")} onInput={(v) => { setText(v); setShown(12); }} />

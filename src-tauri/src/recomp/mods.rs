@@ -64,12 +64,36 @@ pub struct OnlineRecompMod {
     pub dependencies: Vec<String>,
 }
 
+/// External mod loaders / managers commonly declared in Thunderstore manifests that are not
+/// downloadable mod archives in the target community (the host recompilation loads mod files
+/// directly, so absent loader entries are harmless and preserved for compatibility).
+const IGNORED_EXTERNAL_DEPS: &[&str] = &[
+    "bepinex-bepinexpack",
+    "ebkr-r2modman",
+    "lavagang-melonloader",
+];
+
+fn is_ignored_external_dep(dep_str: &str) -> bool {
+    let trimmed = dep_str.trim();
+    let prefix = trimmed
+        .rsplit_once('-')
+        .map(|(p, _)| p)
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    IGNORED_EXTERNAL_DEPS
+        .iter()
+        .any(|exc| prefix == *exc || prefix.starts_with(&format!("{exc}_")))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecompModsView {
     pub dir: Option<String>,
     pub installed: Vec<InstalledRecompMod>,
     pub online: Vec<OnlineRecompMod>,
+    /// Coded i18n error when fetching the online Thunderstore listing failed (local mods still load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -504,29 +528,48 @@ fn resolve_install_plan<'a>(
 
     while let Some((_, ver)) = queue.pop_front() {
         for dep in &ver.dependencies {
-            if let Some((dep_pkg, dep_ver_str)) = find_dep_in(pkgs, dep) {
-                if let Some(dep_ver) = pick_ver_in(dep_pkg, dep_ver_str) {
-                    let key = (
-                        dep_pkg.owner.to_ascii_lowercase(),
-                        dep_pkg.name.to_ascii_lowercase(),
-                    );
-                    if key == root_key {
-                        continue;
-                    }
-                    let should_update = match chosen.get(&key) {
-                        None => true,
-                        Some((_, prev_ver)) => {
-                            version_gt(&dep_ver.version_number, &prev_ver.version_number)
-                        }
-                    };
-                    if should_update {
-                        chosen.insert(key, (dep_pkg, dep_ver));
-                        if chosen.len() > MAX_DEPENDENCY_PACKAGES {
-                            bail!("{}", crate::i18n::msg("err.mods.too_many_dependencies"));
-                        }
-                        queue.push_back((dep_pkg, dep_ver));
-                    }
+            let trimmed_dep = dep.trim();
+            if trimmed_dep.is_empty() {
+                continue;
+            }
+            let resolved = find_dep_in(pkgs, trimmed_dep)
+                .and_then(|(dep_pkg, dep_ver_str)| pick_ver_in(dep_pkg, dep_ver_str).map(|v| (dep_pkg, v)));
+            let Some((dep_pkg, dep_ver)) = resolved else {
+                if is_ignored_external_dep(trimmed_dep) {
+                    continue;
                 }
+                let safe_dep: String = trimmed_dep
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(120)
+                    .collect();
+                bail!(
+                    "{}",
+                    crate::i18n::msg_params(
+                        "err.mods.missing_dependency",
+                        serde_json::json!({ "dep": safe_dep })
+                    )
+                );
+            };
+            let key = (
+                dep_pkg.owner.to_ascii_lowercase(),
+                dep_pkg.name.to_ascii_lowercase(),
+            );
+            if key == root_key {
+                continue;
+            }
+            let should_update = match chosen.get(&key) {
+                None => true,
+                Some((_, prev_ver)) => {
+                    version_gt(&dep_ver.version_number, &prev_ver.version_number)
+                }
+            };
+            if should_update {
+                chosen.insert(key, (dep_pkg, dep_ver));
+                if chosen.len() > MAX_DEPENDENCY_PACKAGES {
+                    bail!("{}", crate::i18n::msg("err.mods.too_many_dependencies"));
+                }
+                queue.push_back((dep_pkg, dep_ver));
             }
         }
     }
@@ -805,32 +848,49 @@ fn extract_thunderstore_zip_into_mods_dir(
 // Public Operations
 // ============================================================================
 
-pub async fn list_mods(
-    net: &Net,
-    cache: &ThunderstoreCache,
+fn build_mods_view(
     entry: &RecompEntry,
     state: Option<&InstalledRecompState>,
-) -> Result<RecompModsView> {
+    online_fetch: Option<Result<Vec<TsPackage>>>,
+) -> RecompModsView {
     let dir = resolve_mods_dir(entry, state);
     let allowed = allowed_extensions(entry);
     let installed = match &dir {
         Some(d) => list_installed_mods(d, &allowed),
         None => Vec::new(),
     };
-
-    let online = match entry.thunderstore.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(community) => fetch_community_packages(net, cache, community)
-            .await
-            .map(|pkgs| to_online_mods(&pkgs))
-            .unwrap_or_default(),
-        None => Vec::new(),
+    let (online, online_error) = match online_fetch {
+        Some(Ok(pkgs)) => (to_online_mods(&pkgs), None),
+        Some(Err(_)) => (
+            Vec::new(),
+            Some(crate::i18n::msg("err.mods.online_fetch_failed")),
+        ),
+        None => (Vec::new(), None),
     };
-
-    Ok(RecompModsView {
+    RecompModsView {
         dir: dir.map(|d| d.to_string_lossy().into_owned()),
         installed,
         online,
-    })
+        online_error,
+    }
+}
+
+pub async fn list_mods(
+    net: &Net,
+    cache: &ThunderstoreCache,
+    entry: &RecompEntry,
+    state: Option<&InstalledRecompState>,
+) -> Result<RecompModsView> {
+    let online_fetch = match entry
+        .thunderstore
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(community) => Some(fetch_community_packages(net, cache, community).await),
+        None => None,
+    };
+    Ok(build_mods_view(entry, state, online_fetch))
 }
 
 pub async fn install_online_mod(
@@ -1300,5 +1360,147 @@ mod tests {
         .is_ok());
         assert!(verify_thunderstore_download_url("https://evil.example/mod.zip", false).is_err());
         assert!(verify_thunderstore_download_url("http://thunderstore.io/mod.zip", false).is_err());
+    }
+
+    #[tokio::test]
+    async fn missing_dependency_fails_with_name_while_documented_loader_exception_is_allowed() {
+        let tmp = std::env::temp_dir().join(format!("friendo-mods-dep-{}", uuid::Uuid::new_v4()));
+        let install_dir = tmp.join("recomp");
+        fs::create_dir_all(&install_dir).unwrap();
+
+        let entry = RecompEntry {
+            id: "zelda64-recomp".into(),
+            title: "Zelda 64: Recompiled".into(),
+            mods_dir: Some("<install>\\mods".into()),
+            mod_extensions: vec![".nrm".into()],
+            thunderstore: Some("zelda-64-recompiled".into()),
+            ..Default::default()
+        };
+        let state = InstalledRecompState {
+            id: "zelda64-recomp".into(),
+            installed: true,
+            install_dir: Some(install_dir.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+
+        let ok_zip = make_zip(&[("ok_mod.nrm", b"NRM-OK")]);
+        let mut routes = HashMap::new();
+        routes.insert("/ok.zip".to_string(), ok_zip);
+        let base = serve_routes(routes).await;
+
+        let pkgs = vec![
+            TsPackage {
+                name: "NeedsMissing".into(),
+                full_name: "AuthorA-NeedsMissing".into(),
+                owner: "AuthorA".into(),
+                package_url: "https://thunderstore.io/p/AuthorA/NeedsMissing/".into(),
+                is_deprecated: false,
+                versions: vec![TsVersion {
+                    version_number: "1.0.0".into(),
+                    description: "Depends on absent library".into(),
+                    icon: None,
+                    download_url: format!("{base}/ok.zip"),
+                    downloads: 10,
+                    dependencies: vec!["AuthorX-MissingLib-2.1.0".into()],
+                    is_active: true,
+                }],
+            },
+            TsPackage {
+                name: "WithLoaderDep".into(),
+                full_name: "AuthorB-WithLoaderDep".into(),
+                owner: "AuthorB".into(),
+                package_url: "https://thunderstore.io/p/AuthorB/WithLoaderDep/".into(),
+                is_deprecated: false,
+                versions: vec![TsVersion {
+                    version_number: "1.0.0".into(),
+                    description: "Declares external loader".into(),
+                    icon: None,
+                    download_url: format!("{base}/ok.zip"),
+                    downloads: 20,
+                    dependencies: vec!["BepInEx-BepInExPack-5.4.2100".into()],
+                    is_active: true,
+                }],
+            },
+        ];
+
+        // Missing real dependency -> fails loudly with dependency name and installs nothing.
+        let err = install_from_package_list(
+            &Net::for_tests(),
+            &entry,
+            Some(&state),
+            &pkgs,
+            "AuthorA",
+            "NeedsMissing",
+            Some("1.0.0"),
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("err.mods.missing_dependency"), "unexpected error: {msg}");
+        assert!(msg.contains("AuthorX-MissingLib-2.1.0"), "missing dep name in error: {msg}");
+        assert!(list_installed_mods(&install_dir.join("mods"), &["nrm".into()]).is_empty());
+
+        // Documented external loader dependency not in community index -> still installs cleanly.
+        let installed = install_from_package_list(
+            &Net::for_tests(),
+            &entry,
+            Some(&state),
+            &pkgs,
+            "AuthorB",
+            "WithLoaderDep",
+            Some("1.0.0"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].file, "ok_mod.nrm");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn list_mods_keeps_local_mods_and_surfaces_safe_online_error_on_failure() {
+        let tmp = std::env::temp_dir().join(format!("friendo-mods-err-{}", uuid::Uuid::new_v4()));
+        let mods_dir = tmp.join("recomp").join("mods");
+        fs::create_dir_all(&mods_dir).unwrap();
+        fs::write(mods_dir.join("local_pack.nrm"), b"LOCAL").unwrap();
+
+        let entry = RecompEntry {
+            id: "zelda64-recomp".into(),
+            mods_dir: Some("<install>\\mods".into()),
+            mod_extensions: vec![".nrm".into()],
+            thunderstore: Some("zelda-64-recompiled".into()),
+            ..Default::default()
+        };
+        let state = InstalledRecompState {
+            id: "zelda64-recomp".into(),
+            installed: true,
+            install_dir: Some(tmp.join("recomp").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+
+        let failed = build_mods_view(
+            &entry,
+            Some(&state),
+            Some(Err(anyhow!("raw internal socket error 10.0.0.1:443"))),
+        );
+        assert_eq!(failed.installed.len(), 1);
+        assert_eq!(failed.installed[0].file, "local_pack.nrm");
+        assert!(failed.online.is_empty());
+        assert_eq!(
+            failed.online_error.as_deref(),
+            Some("@@i18n:err.mods.online_fetch_failed"),
+            "must expose only safe coded error, never raw internal network details"
+        );
+
+        let ok_empty = build_mods_view(&entry, Some(&state), Some(Ok(Vec::new())));
+        assert_eq!(ok_empty.installed.len(), 1);
+        assert!(ok_empty.online.is_empty());
+        assert_eq!(ok_empty.online_error, None);
+        // Wire compatibility: `onlineError` is omitted when None.
+        let serialized = serde_json::to_string(&ok_empty).unwrap();
+        assert!(!serialized.contains("onlineError"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

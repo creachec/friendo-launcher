@@ -2,12 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as api from "../../api/tauri";
-import { applyLanguageSetting } from "../../i18n";
+import { applyLanguageSetting, localizeError } from "../../i18n";
 import { initRouter, topScreen } from "../../nav/router";
 import { Outlet } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
 import { downloadDetail, downloadPercent, downloads, downloadSources, formatBytes, startDownloads } from "../../state/downloads";
-import type { CatalogCard, DownloadItem, DownloadOption, DownloadsSnapshot, GameRecord } from "../../types";
+import { recomps } from "../../state/steam";
+import type { CatalogCard, DownloadItem, DownloadOption, DownloadsSnapshot, GameRecord, Recomp } from "../../types";
 import { MenuSheet } from "../../ui/MenuSheet";
 import { dismissToast, toasts } from "../../ui/toast";
 import { settleText } from "../../ui/keyboard";
@@ -17,6 +18,7 @@ import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "./D
 import { CatalogGameScreen } from "./CatalogScreens";
 import { ownedGame } from "./catalogUi";
 import { ExtractDialog } from "./ExtractDialog";
+import { RecompScreen } from "./RecompViews";
 import { TorrentFilesScreen } from "./TorrentFilesScreen";
 
 const root = document.createElement("div");
@@ -56,6 +58,7 @@ async function show(route: string, params: Record<string, unknown> = {}) {
   await act(async () => render(<Outlet screens={{
     downloads: DownloadsScreen, "download-options": DownloadOptionsScreen, "download-files": DownloadFilesScreen,
     "torrent-files": TorrentFilesScreen, extract: ExtractDialog, "catalog-game": CatalogGameScreen,
+    recomp: RecompScreen,
     game: GamePage, menu: MenuSheet, confirm: ConfirmDialog, keyboard: () => null,
   }} />, root));
   await settle();
@@ -76,6 +79,7 @@ afterEach(() => {
   games.value = [];
   downloads.value = snapshot([]);
   downloadSources.value = [];
+  recomps.value = null;
   for (const t of toasts.peek()) dismissToast(t.id);
   vi.restoreAllMocks();
 });
@@ -456,4 +460,93 @@ it("item concluído já vinculado exibe Jogar agora e permite vincular executáv
   await type("OpenTTD");
   expect(link).toHaveBeenCalledExactlyOnceWith("d-inst", "C:\\Program Files\\OpenTTD\\openttd.exe", "OpenTTD");
   expect(button("dlf:play")?.textContent).toContain("Jogar agora");
+});
+
+it("lista de mods mantém mods locais, mostra erro localizado PT/EN ao falhar rede e permite tentar de novo", async () => {
+  const recomp: Recomp = {
+    id: "zelda64-recomp",
+    title: "Zelda 64: Recompiled",
+    game: "Majora's Mask",
+    platform: "n64",
+    year: 2000,
+    genres: ["Action"],
+    developer: "Nintendo",
+    publisher: "Nintendo",
+    steamAppId: null,
+    repo: "Zelda64Recomp/Zelda64Recomp",
+    license: "GPL-3.0",
+    needs: "rom",
+    needsText: null,
+    modsDir: "C:\\recomps\\zelda\\mods",
+    modExtensions: [".nrm"],
+    thunderstore: "zelda-64-recompiled",
+    gamebanana: null,
+    homepage: null,
+    installed: true,
+    installedVersion: "v1.2.2",
+    latestVersion: "v1.2.2",
+    updateAvailable: false,
+    gameId: null,
+    romPath: null,
+    romVerified: null,
+  };
+  recomps.value = [recomp];
+
+  const modsSpy = vi
+    .spyOn(api, "recompMods")
+    .mockResolvedValueOnce({
+      dir: "C:\\recomps\\zelda\\mods",
+      installed: [{ file: "local_hd.nrm", name: "Local HD", version: "1.0.0", enabled: true }],
+      online: [],
+      onlineError: "@@i18n:err.mods.online_fetch_failed",
+    })
+    .mockResolvedValueOnce({
+      dir: "C:\\recomps\\zelda\\mods",
+      installed: [{ file: "local_hd.nrm", name: "Local HD", version: "1.0.0", enabled: true }],
+      online: [
+        {
+          name: "HD_Textures",
+          owner: "AuthorB",
+          version: "2.0.0",
+          description: "HD pack",
+          icon: null,
+          downloads: 1200,
+          url: "https://thunderstore.io/c/zelda-64-recompiled/p/AuthorB/HD_Textures/",
+          dependencies: [],
+        },
+      ],
+      onlineError: null,
+    });
+
+  await show("recomp", { id: "zelda64-recomp" });
+  // Local mods remain usable even when Thunderstore fails.
+  expect(button("rc:mod:local_hd.nrm")).not.toBeNull();
+  expect(button("rc:mods:add")).not.toBeNull();
+  // Online error is surfaced in PT-BR with retry button.
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Não deu para carregar os mods online agora");
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Não foi possível carregar os mods do Thunderstore.");
+
+  // Switching locale to EN shows the English retry & error message.
+  await act(async () => {
+    applyLanguageSetting("en");
+  });
+  await settle();
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Could not load online mods right now. Try again");
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Couldn't load mods from Thunderstore.");
+
+  // Clicking retry reloads and shows online mods while clearing the error row.
+  await click("rc:mods:online-retry");
+  expect(modsSpy).toHaveBeenCalledTimes(2);
+  expect(button("rc:mods:online-retry")).toBeNull();
+  expect(button("rc:on:AuthorB/HD_Textures")).not.toBeNull();
+
+  // Also verify localized missing-dependency error (#37) in both PT-BR and EN.
+  applyLanguageSetting("pt-BR");
+  expect(localizeError('@@i18n:err.mods.missing_dependency|{"dep":"AuthorX-MissingLib-2.1.0"}')).toBe(
+    "Falta uma dependência necessária no Thunderstore: AuthorX-MissingLib-2.1.0.",
+  );
+  applyLanguageSetting("en");
+  expect(localizeError('@@i18n:err.mods.missing_dependency|{"dep":"AuthorX-MissingLib-2.1.0"}')).toBe(
+    "Missing required dependency on Thunderstore: AuthorX-MissingLib-2.1.0.",
+  );
 });
