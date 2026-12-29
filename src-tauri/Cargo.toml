@@ -42,6 +42,8 @@ keyvalues-parser = "0.2"
 roxmltree = "0.20"
 zip = "2"
 snap = "1"
+# Opens the bundled catalogue index (Tauri already builds it).
+brotli-decompressor = "6"
 walkdir = "2"
 regex = "1"
 base64 = "0.22"

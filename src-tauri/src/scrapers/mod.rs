@@ -9,6 +9,7 @@ use std::time::Duration;
 
 pub mod backdrops;
 pub mod catalog;
+pub mod catalog_index;
 pub mod metadata_proxy;
 pub mod play_modes;
 pub mod public_art;

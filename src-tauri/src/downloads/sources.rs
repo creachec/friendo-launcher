@@ -199,6 +199,11 @@ impl Sources {
         Some(lock(&self.loaded).entry(id.to_string()).or_insert_with(|| loaded).clone())
     }
 
+    /// Every source with its downloads: id, name, when it was read.
+    pub fn all(&self) -> Vec<(String, String, i64, Arc<Loaded>)> {
+        self.list().into_iter().filter_map(|s| Some((s.id.clone(), s.name, s.updated_at, self.load(&s.id)?))).collect()
+    }
+
     fn view(info: &SourceInfo, index: usize, e: &Entry) -> OptionView {
         let mirrors = e
             .mirrors

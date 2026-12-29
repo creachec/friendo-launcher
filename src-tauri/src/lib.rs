@@ -2,6 +2,8 @@ pub mod achievements;
 pub mod db;
 mod download_commands;
 pub mod i18n;
+pub mod recomp;
+mod recomp_commands;
 mod save_commands;
 pub mod saves;
 pub mod downloads;
@@ -61,6 +63,8 @@ pub struct AppState {
     pub active_netplay_room: Mutex<Option<NetplayRoom>>,
     pub downloads: download_commands::Downloads,
     pub saves: Arc<save_commands::Saves>,
+    pub steam_watcher: Arc<providers::steam_install::SteamDownloadWatcher>,
+    pub recomps: Arc<recomp::RecompManager>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -2747,6 +2751,8 @@ pub fn run() {
 
     let downloads = download_commands::Downloads::new(db.clone(), &data_dir).expect("failed to start the download manager");
     let saves = Arc::new(save_commands::Saves::new(db.clone(), vault.clone(), sessions.clone(), &data_dir).expect("failed to start the save backups"));
+    let steam_watcher = Arc::new(providers::steam_install::SteamDownloadWatcher::new());
+    let recomps = Arc::new(recomp::RecompManager::new(db.clone(), data_dir.clone()).expect("failed to start the recomp manager"));
     let app_state = AppState {
         app_data_dir: data_dir,
         db: db.clone(),
@@ -2764,6 +2770,8 @@ pub fn run() {
         active_netplay_room: Mutex::new(None),
         downloads,
         saves,
+        steam_watcher,
+        recomps,
     };
 
     tauri::Builder::default()
@@ -2785,6 +2793,9 @@ pub fn run() {
             std::thread::spawn(media::hdr::warm_up);
             let handle = app.handle().clone();
             app.state::<AppState>().downloads.start(handle.clone());
+            app.state::<AppState>()
+                .steam_watcher
+                .start(handle.clone(), app.state::<AppState>().db.clone());
 
             // Captures (replay, recordings, screenshots) from NVIDIA App, AMD Adrenalin
             // and Xbox Game Bar go to the captures folder as soon as they are saved.
@@ -2991,6 +3002,9 @@ pub fn run() {
             download_commands::catalog_shelves,
             download_commands::catalog_search,
             download_commands::catalog_details,
+            download_commands::catalog_browse,
+            download_commands::catalog_cards,
+            download_commands::catalog_refresh,
             download_commands::catalog_download_options,
             download_commands::list_download_sources,
             download_commands::add_download_source,
@@ -3008,6 +3022,17 @@ pub fn run() {
             download_commands::link_download_executable,
             download_commands::run_download_installer,
             download_commands::open_download_folder,
+            recomp_commands::steam_library,
+            recomp_commands::install_steam_game,
+            recomp_commands::recomp_catalog,
+            recomp_commands::install_recomp,
+            recomp_commands::set_recomp_rom,
+            recomp_commands::uninstall_recomp,
+            recomp_commands::recomp_mods,
+            recomp_commands::install_recomp_mod,
+            recomp_commands::toggle_recomp_mod,
+            recomp_commands::remove_recomp_mod,
+            recomp_commands::add_recomp_mod_file,
             get_controller_battery,
             fill_play_modes,
             set_game_couch_players,

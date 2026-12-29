@@ -199,7 +199,7 @@ pub fn parse_details_for_locale(app_id: u32, json: &Value, locale: &str) -> Opti
     })
 }
 
-async fn get(url: &str, query: &[(&str, &str)]) -> Result<Value> {
+pub(super) async fn get(url: &str, query: &[(&str, &str)]) -> Result<Value> {
     let http = reqwest::Client::builder().user_agent(UA).timeout(Duration::from_secs(20)).build()?;
     let resp = http.get(url).query(query).send().await?;
     if resp.status().as_u16() == 429 {

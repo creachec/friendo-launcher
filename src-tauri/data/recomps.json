@@ -1,0 +1,1173 @@
+[
+  {
+    "id": "zelda64-recomp",
+    "title": "Zelda 64: Recompiled",
+    "game": "The Legend of Zelda: Majora's Mask",
+    "platform": "n64",
+    "year": 2000,
+    "genres": [
+      "Action-Adventure"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "Zelda64Recomp/Zelda64Recomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^Zelda64Recompiled-.*-Windows\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM norte-americana (US) de Majora's Mask (N64).",
+      "en": "You need your own North American (US) N64 ROM of Majora's Mask."
+    },
+    "romHashes": [],
+    "modsDir": "%LOCALAPPDATA%\\Zelda64Recompiled\\mods",
+    "modExtensions": [
+      ".nrm"
+    ],
+    "thunderstore": "zelda-64-recompiled",
+    "gamebanana": null,
+    "homepage": "https://github.com/Zelda64Recomp/Zelda64Recomp",
+    "source": [
+      "https://github.com/Zelda64Recomp/Zelda64Recomp",
+      "https://github.com/Zelda64Recomp/Zelda64Recomp/releases/tag/v1.2.2",
+      "https://thunderstore.io/c/zelda-64-recompiled/"
+    ],
+    "checkedTag": "v1.2.2"
+  },
+  {
+    "id": "starfox64-recomp",
+    "title": "Starfox 64: Recompiled",
+    "game": "Star Fox 64",
+    "platform": "n64",
+    "year": 1997,
+    "genres": [
+      "Rail Shooter"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "sonicdcer/Starfox64Recomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^Starfox64Recompiled-.*-Windows-.*\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM norte-americana (US) 1.1 Rev A de Star Fox 64 (N64).",
+      "en": "You need your own North American (US) 1.1 Rev A N64 ROM of Star Fox 64."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [
+      ".nrm"
+    ],
+    "thunderstore": "starfox-64-recompiled",
+    "gamebanana": null,
+    "homepage": "https://github.com/sonicdcer/Starfox64Recomp",
+    "source": [
+      "https://github.com/sonicdcer/Starfox64Recomp",
+      "https://github.com/sonicdcer/Starfox64Recomp/releases/tag/1.0.3",
+      "https://thunderstore.io/c/starfox-64-recompiled/"
+    ],
+    "checkedTag": "1.0.3"
+  },
+  {
+    "id": "unleashed-recomp",
+    "title": "Unleashed Recompiled",
+    "game": "Sonic Unleashed",
+    "platform": "x360",
+    "year": 2008,
+    "genres": [
+      "Platformer",
+      "Action-Adventure"
+    ],
+    "developer": "Sonic Team",
+    "publisher": "Sega",
+    "steamAppId": null,
+    "repo": "hedge-dev/UnleashedRecomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^UnleashedRecomp-Windows\\.zip$",
+    "exe": null,
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa dos arquivos da sua própria cópia de Sonic Unleashed para Xbox 360 (disco ou digital).",
+      "en": "You need the files from your own Xbox 360 copy of Sonic Unleashed (disc or digital)."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/hedge-dev/UnleashedRecomp",
+    "source": [
+      "https://github.com/hedge-dev/UnleashedRecomp",
+      "https://github.com/hedge-dev/UnleashedRecomp/releases/tag/v1.0.3"
+    ],
+    "checkedTag": "v1.0.3"
+  },
+  {
+    "id": "ship-of-harkinian",
+    "title": "Ship of Harkinian",
+    "game": "The Legend of Zelda: Ocarina of Time",
+    "platform": "n64",
+    "year": 1998,
+    "genres": [
+      "Action-Adventure"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "HarbourMasters/Shipwright",
+    "license": null,
+    "assetPattern": "^SoH-.*-Win64\\.zip$",
+    "exe": "soh.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM compatível de Ocarina of Time (N64).",
+      "en": "You need your own compatible N64 ROM of Ocarina of Time."
+    },
+    "romHashes": [],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [
+      ".o2r",
+      ".otr"
+    ],
+    "thunderstore": "ship-of-harkinian",
+    "gamebanana": 16121,
+    "homepage": "https://www.harbourmasters.org/",
+    "source": [
+      "https://github.com/HarbourMasters/Shipwright",
+      "https://github.com/HarbourMasters/Shipwright/releases/tag/9.3.3",
+      "https://thunderstore.io/c/ship-of-harkinian/",
+      "https://gamebanana.com/games/16121"
+    ],
+    "checkedTag": "9.3.3"
+  },
+  {
+    "id": "2ship2harkinian",
+    "title": "2 Ship 2 Harkinian",
+    "game": "The Legend of Zelda: Majora's Mask",
+    "platform": "n64",
+    "year": 2000,
+    "genres": [
+      "Action-Adventure"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "2ship2harkinian/2ship2harkinian",
+    "license": "CC0-1.0",
+    "assetPattern": "^2Ship-.*-Win64\\.zip$",
+    "exe": "2ship.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM compatível de Majora's Mask (N64).",
+      "en": "You need your own compatible N64 ROM of Majora's Mask."
+    },
+    "romHashes": [],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [
+      ".o2r",
+      ".otr"
+    ],
+    "thunderstore": "2-ship-2-harkinian",
+    "gamebanana": 20371,
+    "homepage": "https://github.com/2ship2harkinian/2ship2harkinian",
+    "source": [
+      "https://github.com/2ship2harkinian/2ship2harkinian",
+      "https://github.com/2ship2harkinian/2ship2harkinian/releases/tag/5.0.1",
+      "https://thunderstore.io/c/2-ship-2-harkinian/",
+      "https://gamebanana.com/games/20371"
+    ],
+    "checkedTag": "5.0.1"
+  },
+  {
+    "id": "spaghetti-kart",
+    "title": "SpaghettiKart",
+    "game": "Mario Kart 64",
+    "platform": "n64",
+    "year": 1996,
+    "genres": [
+      "Racing"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "HarbourMasters/SpaghettiKart",
+    "license": null,
+    "assetPattern": "^spaghetti-windows\\.zip$",
+    "exe": "Spaghettify.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM norte-americana (US) de Mario Kart 64 (N64).",
+      "en": "You need your own North American (US) N64 ROM of Mario Kart 64."
+    },
+    "romHashes": [
+      {
+        "algo": "sha1",
+        "value": "579c48e211ae952530ffc8738709f078d5dd215e"
+      }
+    ],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [
+      ".o2r",
+      ".zip"
+    ],
+    "thunderstore": "spaghetti-kart",
+    "gamebanana": 22970,
+    "homepage": "https://harbourmasters.github.io/SpaghettiKart/",
+    "source": [
+      "https://github.com/HarbourMasters/SpaghettiKart",
+      "https://github.com/HarbourMasters/SpaghettiKart/releases/tag/1.0.0",
+      "https://thunderstore.io/c/spaghetti-kart/",
+      "https://gamebanana.com/games/22970"
+    ],
+    "checkedTag": "1.0.0"
+  },
+  {
+    "id": "starship",
+    "title": "Starship",
+    "game": "Star Fox 64",
+    "platform": "n64",
+    "year": 1997,
+    "genres": [
+      "Rail Shooter"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "HarbourMasters/Starship",
+    "license": "CC0-1.0",
+    "assetPattern": "^Starship-.*-Windows\\.zip$",
+    "exe": "starship.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM US 1.0 ou US 1.1 Rev A de Star Fox 64 (N64).",
+      "en": "You need your own US 1.0 or US 1.1 Rev A N64 ROM of Star Fox 64."
+    },
+    "romHashes": [
+      {
+        "algo": "sha1",
+        "value": "d8b1088520f7c5f81433292a9258c1184afa1457"
+      },
+      {
+        "algo": "sha1",
+        "value": "09f0d105f476b00efa5303a3ebc42e60a7753b7a"
+      }
+    ],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [
+      ".o2r",
+      ".otr"
+    ],
+    "thunderstore": "starship",
+    "gamebanana": 21612,
+    "homepage": "https://github.com/HarbourMasters/Starship",
+    "source": [
+      "https://github.com/HarbourMasters/Starship",
+      "https://github.com/HarbourMasters/Starship/releases/tag/v2.0.0",
+      "https://thunderstore.io/c/starship/",
+      "https://gamebanana.com/games/21612"
+    ],
+    "checkedTag": "v2.0.0"
+  },
+  {
+    "id": "ghostship",
+    "title": "Ghostship",
+    "game": "Super Mario 64",
+    "platform": "n64",
+    "year": 1996,
+    "genres": [
+      "Platformer"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "HarbourMasters/Ghostship",
+    "license": "MIT",
+    "assetPattern": "^Nautilus-.*-Win64\\.zip$",
+    "exe": "Ghostship.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM US ou JP de Super Mario 64 (N64).",
+      "en": "You need your own US or JP N64 ROM of Super Mario 64."
+    },
+    "romHashes": [
+      {
+        "algo": "sha1",
+        "value": "9bef1128717f958171a4afac3ed78ee2bb4e86ce"
+      },
+      {
+        "algo": "sha1",
+        "value": "8a20a5c83d6ceb0f0506cfc9fa20d8f438cafe51"
+      }
+    ],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [
+      ".o2r",
+      ".otr"
+    ],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/HarbourMasters/Ghostship",
+    "source": [
+      "https://github.com/HarbourMasters/Ghostship",
+      "https://github.com/HarbourMasters/Ghostship/releases/tag/3.0.0"
+    ],
+    "checkedTag": "3.0.0"
+  },
+  {
+    "id": "lighthouse",
+    "title": "Lighthouse",
+    "game": "Banjo-Kazooie",
+    "platform": "n64",
+    "year": 1998,
+    "genres": [
+      "Platformer",
+      "Action-Adventure"
+    ],
+    "developer": "Rare",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "HarbourMasters/Lighthouse",
+    "license": "CC0-1.0",
+    "assetPattern": "^Lighthouse-.*-Win64\\.zip$",
+    "exe": "Lighthouse.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM retail de Banjo-Kazooie (US v1.0, US v1.1, JP ou PAL).",
+      "en": "You need your own retail N64 ROM of Banjo-Kazooie (US v1.0, US v1.1, JP, or PAL)."
+    },
+    "romHashes": [
+      {
+        "algo": "sha1",
+        "value": "1fe1632098865f639e22c11b9a81ee8f29c75d7a"
+      },
+      {
+        "algo": "sha1",
+        "value": "ded6ee166e740ad1bc810fd678a84b48e245ab80"
+      },
+      {
+        "algo": "sha1",
+        "value": "90726d7e7cd5bf6cdfd38f45c9acbf4d45bd9fd8"
+      },
+      {
+        "algo": "sha1",
+        "value": "bb359a75941df74bf7290212c89fbc6e2c5601fe"
+      }
+    ],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [
+      ".o2r",
+      ".otr"
+    ],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://www.harbourmasters.org",
+    "source": [
+      "https://github.com/HarbourMasters/Lighthouse",
+      "https://github.com/HarbourMasters/Lighthouse/releases/tag/1.2.2"
+    ],
+    "checkedTag": "1.2.2"
+  },
+  {
+    "id": "drmario64-recomp-plus",
+    "title": "Dr. Mario 64: Recompiled+",
+    "game": "Dr. Mario 64",
+    "platform": "n64",
+    "year": 2001,
+    "genres": [
+      "Puzzle"
+    ],
+    "developer": "Newcom",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "theboy181/drmario64_recomp_plus",
+    "license": "GPL-3.0",
+    "assetPattern": "^Dr\\.Mario\\.64\\.Recompiled-.*-Windows\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de Dr. Mario 64 (N64).",
+      "en": "You need your own N64 ROM of Dr. Mario 64."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/theboy181/drmario64_recomp_plus",
+    "source": [
+      "https://github.com/theboy181/drmario64_recomp_plus",
+      "https://github.com/theboy181/drmario64_recomp_plus/releases/tag/1.0.0"
+    ],
+    "checkedTag": "1.0.0"
+  },
+  {
+    "id": "banjo-recomp",
+    "title": "Banjo: Recompiled",
+    "game": "Banjo-Kazooie",
+    "platform": "n64",
+    "year": 1998,
+    "genres": [
+      "Platformer",
+      "Action-Adventure"
+    ],
+    "developer": "Rare",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "BanjoRecomp/BanjoRecomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^BanjoRecompiled-.*-Windows\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM norte-americana (US) de Banjo-Kazooie (N64).",
+      "en": "You need your own North American (US) N64 ROM of Banjo-Kazooie."
+    },
+    "romHashes": [],
+    "modsDir": "%LOCALAPPDATA%\\BanjoRecompiled\\mods",
+    "modExtensions": [
+      ".nrm"
+    ],
+    "thunderstore": "banjo-recompiled",
+    "gamebanana": null,
+    "homepage": "https://github.com/BanjoRecomp/BanjoRecomp",
+    "source": [
+      "https://github.com/BanjoRecomp/BanjoRecomp",
+      "https://github.com/BanjoRecomp/BanjoRecomp/releases/tag/v1.0.2",
+      "https://thunderstore.io/c/banjo-recompiled/"
+    ],
+    "checkedTag": "v1.0.2"
+  },
+  {
+    "id": "dk64-recompiled",
+    "title": "Donkey Kong 64: Recompiled",
+    "game": "Donkey Kong 64",
+    "platform": "n64",
+    "year": 1999,
+    "genres": [
+      "Platformer",
+      "Action-Adventure"
+    ],
+    "developer": "Rare",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "Rainchus/Donkey-Kong-64-Recompiled",
+    "license": "GPL-3.0",
+    "assetPattern": "^DK64Recompiled-Windows-Release-.*\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de Donkey Kong 64 (N64).",
+      "en": "You need your own N64 ROM of Donkey Kong 64."
+    },
+    "romHashes": [],
+    "modsDir": "%LOCALAPPDATA%\\DK64Recompiled\\mods",
+    "modExtensions": [
+      ".nrm"
+    ],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/Rainchus/Donkey-Kong-64-Recompiled",
+    "source": [
+      "https://github.com/Rainchus/Donkey-Kong-64-Recompiled",
+      "https://github.com/Rainchus/Donkey-Kong-64-Recompiled/releases/tag/v1.0.3"
+    ],
+    "checkedTag": "v1.0.3"
+  },
+  {
+    "id": "mario-kart-64-recomp",
+    "title": "Mario Kart 64: Recompiled",
+    "game": "Mario Kart 64",
+    "platform": "n64",
+    "year": 1996,
+    "genres": [
+      "Racing"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "sonicdcer/MarioKart64Recomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^MarioKart64Recompiled-Windows-.*\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de Mario Kart 64 (N64).",
+      "en": "You need your own N64 ROM of Mario Kart 64."
+    },
+    "romHashes": [],
+    "modsDir": "%LOCALAPPDATA%\\MarioKart64Recompiled\\mods",
+    "modExtensions": [
+      ".nrm"
+    ],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/sonicdcer/MarioKart64Recomp",
+    "source": [
+      "https://github.com/sonicdcer/MarioKart64Recomp",
+      "https://github.com/sonicdcer/MarioKart64Recomp/releases/tag/1.0.0"
+    ],
+    "checkedTag": "1.0.0"
+  },
+  {
+    "id": "sm64coopdx",
+    "title": "sm64coopdx",
+    "game": "Super Mario 64",
+    "platform": "n64",
+    "year": 1996,
+    "genres": [
+      "Platformer",
+      "Multiplayer"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "coop-deluxe/sm64coopdx",
+    "license": null,
+    "assetPattern": "^sm64coopdx_Windows\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de Super Mario 64 (N64) para extrair os recursos.",
+      "en": "You need your own N64 ROM of Super Mario 64 to extract assets."
+    },
+    "romHashes": [],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [
+      ".lua",
+      ".zip"
+    ],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://sm64coopdx.com",
+    "source": [
+      "https://github.com/coop-deluxe/sm64coopdx",
+      "https://github.com/coop-deluxe/sm64coopdx/releases/tag/v1.5.1"
+    ],
+    "checkedTag": "v1.5.1"
+  },
+  {
+    "id": "perfect-dark",
+    "title": "Perfect Dark PC Port",
+    "game": "Perfect Dark",
+    "platform": "n64",
+    "year": 2000,
+    "genres": [
+      "First-Person Shooter"
+    ],
+    "developer": "Rare",
+    "publisher": "Rare",
+    "steamAppId": null,
+    "repo": "perfect-dark-pc-port/perfect_dark",
+    "license": "MIT",
+    "assetPattern": "^pd-x86_64-windows\\.zip$",
+    "exe": "pd.x86_64.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de Perfect Dark (NTSC-Final/US v1.1 ou US v1.0) na pasta data.",
+      "en": "You need your own Perfect Dark N64 ROM (NTSC-Final/US v1.1 or US v1.0) in the data folder."
+    },
+    "romHashes": [
+      {
+        "algo": "md5",
+        "value": "e03b088b6ac9e0080440efed07c1e40f"
+      },
+      {
+        "algo": "md5",
+        "value": "7f4171b0c8d17815be37913f535e4e93"
+      },
+      {
+        "algo": "md5",
+        "value": "538d2b75945eae069b29c46193e74790"
+      },
+      {
+        "algo": "md5",
+        "value": "d9b5cd305d228424891ce38e71bc9213"
+      }
+    ],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/perfect-dark-pc-port/perfect_dark",
+    "source": [
+      "https://github.com/perfect-dark-pc-port/perfect_dark",
+      "https://github.com/perfect-dark-pc-port/perfect_dark/releases/tag/ci-dev-build"
+    ],
+    "checkedTag": "ci-dev-build"
+  },
+  {
+    "id": "opengoal",
+    "title": "OpenGOAL",
+    "game": "Jak and Daxter: The Precursor Legacy",
+    "platform": "ps2",
+    "year": 2001,
+    "genres": [
+      "Platformer",
+      "Action-Adventure"
+    ],
+    "developer": "Naughty Dog",
+    "publisher": "Sony Computer Entertainment",
+    "steamAppId": null,
+    "repo": "open-goal/jak-project",
+    "license": "ISC",
+    "assetPattern": "^opengoal-windows-v.*\\.zip$",
+    "exe": null,
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ISO de PS2 de Jak and Daxter (ou Jak II / Jak 3).",
+      "en": "You need your own PS2 ISO of Jak and Daxter (or Jak II / Jak 3)."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://opengoal.dev",
+    "source": [
+      "https://github.com/open-goal/jak-project",
+      "https://github.com/open-goal/jak-project/releases/tag/v0.4.3"
+    ],
+    "checkedTag": "v0.4.3"
+  },
+  {
+    "id": "rsdkv3-sonic-cd",
+    "title": "RSDKv3 Decompilation (Sonic CD)",
+    "game": "Sonic CD",
+    "platform": "outro",
+    "year": 2011,
+    "genres": [
+      "Platformer"
+    ],
+    "developer": "Taxman / Headcannon",
+    "publisher": "Sega",
+    "steamAppId": 1794960,
+    "repo": "RSDKModding/RSDKv3-Decompilation",
+    "license": null,
+    "assetPattern": "^v3-windows-x64\\.zip$",
+    "exe": null,
+    "needs": "steam",
+    "needsText": {
+      "pt-BR": "Você precisa do arquivo Data.rsdk da sua própria cópia de Sonic CD (ex.: Sonic Origins na Steam ou mobile).",
+      "en": "You need the Data.rsdk file from your own copy of Sonic CD (e.g., Sonic Origins on Steam or mobile)."
+    },
+    "romHashes": [],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/RSDKModding/RSDKv3-Decompilation",
+    "source": [
+      "https://github.com/RSDKModding/RSDKv3-Decompilation",
+      "https://github.com/RSDKModding/RSDKv3-Decompilation/releases/tag/1.3.3"
+    ],
+    "checkedTag": "1.3.3"
+  },
+  {
+    "id": "rsdkv4-sonic-1-2",
+    "title": "RSDKv4 Decompilation (Sonic 1 & 2)",
+    "game": "Sonic the Hedgehog 1 & 2 (2013)",
+    "platform": "genesis",
+    "year": 2013,
+    "genres": [
+      "Platformer"
+    ],
+    "developer": "Taxman / Stealth",
+    "publisher": "Sega",
+    "steamAppId": 1794960,
+    "repo": "RSDKModding/RSDKv4-Decompilation",
+    "license": null,
+    "assetPattern": "^v4-windows-x64\\.zip$",
+    "exe": null,
+    "needs": "steam",
+    "needsText": {
+      "pt-BR": "Você precisa do arquivo Data.rsdk da sua própria cópia de Sonic 1 ou Sonic 2 (2013 / Sonic Origins).",
+      "en": "You need the Data.rsdk file from your own copy of Sonic 1 or Sonic 2 (2013 / Sonic Origins)."
+    },
+    "romHashes": [],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/RSDKModding/RSDKv4-Decompilation",
+    "source": [
+      "https://github.com/RSDKModding/RSDKv4-Decompilation",
+      "https://github.com/RSDKModding/RSDKv4-Decompilation/releases/tag/1.3.3"
+    ],
+    "checkedTag": "1.3.3"
+  },
+  {
+    "id": "sonic-mania-decomp",
+    "title": "Sonic Mania Decompilation",
+    "game": "Sonic Mania",
+    "platform": "outro",
+    "year": 2017,
+    "genres": [
+      "Platformer"
+    ],
+    "developer": "Christian Whitehead / Headcannon / PagodaWest Games",
+    "publisher": "Sega",
+    "steamAppId": 584400,
+    "repo": "RSDKModding/Sonic-Mania-Decompilation",
+    "license": null,
+    "assetPattern": "^mania-windows-x64\\.zip$",
+    "exe": null,
+    "needs": "steam",
+    "needsText": {
+      "pt-BR": "Você precisa do arquivo Data.rsdk da sua própria cópia de Sonic Mania (ex.: Steam).",
+      "en": "You need the Data.rsdk file from your own copy of Sonic Mania (e.g., Steam)."
+    },
+    "romHashes": [],
+    "modsDir": "<install>\\mods",
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/RSDKModding/Sonic-Mania-Decompilation",
+    "source": [
+      "https://github.com/RSDKModding/Sonic-Mania-Decompilation",
+      "https://github.com/RSDKModding/Sonic-Mania-Decompilation/releases/tag/v1.1.1"
+    ],
+    "checkedTag": "v1.1.1"
+  },
+  {
+    "id": "dusklight",
+    "title": "Dusklight",
+    "game": "The Legend of Zelda: Twilight Princess",
+    "platform": "gc",
+    "year": 2006,
+    "genres": [
+      "Action-Adventure"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "TwilitRealm/dusklight",
+    "license": "CC0-1.0",
+    "assetPattern": "^Dusklight-.*-win32-x86_64\\.zip$",
+    "exe": null,
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria cópia (dump do disco) de Twilight Princess para GameCube ou Wii.",
+      "en": "You need your own disc dump of Twilight Princess for GameCube or Wii."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://twilitrealm.dev",
+    "source": [
+      "https://github.com/TwilitRealm/dusklight",
+      "https://github.com/TwilitRealm/dusklight/releases/tag/v2.0.4"
+    ],
+    "checkedTag": "v2.0.4"
+  },
+  {
+    "id": "reblue",
+    "title": "re:Blue",
+    "game": "Blue Dragon",
+    "platform": "x360",
+    "year": 2006,
+    "genres": [
+      "JRPG"
+    ],
+    "developer": "Mistwalker / Artoon",
+    "publisher": "Microsoft Game Studios",
+    "steamAppId": null,
+    "repo": "zolaware/reblue",
+    "license": "BSD-3-Clause",
+    "assetPattern": "^reblue-.*-win-amd64\\.zip$",
+    "exe": "reblue.exe",
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa das imagens de disco dos 3 DVDs da sua própria cópia global de Blue Dragon (Xbox 360).",
+      "en": "You need disc images of all 3 DVDs from your own Global copy of Blue Dragon (Xbox 360)."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [
+      ".zip"
+    ],
+    "thunderstore": "reblue",
+    "gamebanana": null,
+    "homepage": "https://github.com/zolaware/reblue",
+    "source": [
+      "https://github.com/zolaware/reblue",
+      "https://github.com/zolaware/reblue/releases/tag/v1.6.0",
+      "https://thunderstore.io/c/reblue/"
+    ],
+    "checkedTag": "v1.6.0"
+  },
+  {
+    "id": "marathon-recomp",
+    "title": "Marathon Recompiled",
+    "game": "Sonic the Hedgehog (2006)",
+    "platform": "x360",
+    "year": 2006,
+    "genres": [
+      "Platformer",
+      "Action-Adventure"
+    ],
+    "developer": "Sonic Team",
+    "publisher": "Sega",
+    "steamAppId": null,
+    "repo": "sonicnext-dev/MarathonRecomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^MarathonRecomp-Windows-x64\\.zip$",
+    "exe": null,
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa dos arquivos da sua própria cópia de Sonic the Hedgehog (2006) para Xbox 360.",
+      "en": "You need the files from your own Xbox 360 copy of Sonic the Hedgehog (2006)."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/sonicnext-dev/MarathonRecomp",
+    "source": [
+      "https://github.com/sonicnext-dev/MarathonRecomp",
+      "https://github.com/sonicnext-dev/MarathonRecomp/releases/tag/v1.0.1"
+    ],
+    "checkedTag": "v1.0.1"
+  },
+  {
+    "id": "goemon64-recomp",
+    "title": "Goemon 64: Recompiled",
+    "game": "Mystical Ninja Starring Goemon",
+    "platform": "n64",
+    "year": 1997,
+    "genres": [
+      "Action-Adventure",
+      "Platformer"
+    ],
+    "developer": "Konami Computer Entertainment Osaka",
+    "publisher": "Konami",
+    "steamAppId": null,
+    "repo": "klorfmorf/Goemon64Recomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^Goemon64Recompiled-Windows-.*\\.zip$",
+    "exe": null,
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de Mystical Ninja Starring Goemon (N64).",
+      "en": "You need your own N64 ROM of Mystical Ninja Starring Goemon."
+    },
+    "romHashes": [],
+    "modsDir": "%LOCALAPPDATA%\\Goemon64Recompiled\\mods",
+    "modExtensions": [
+      ".nrm"
+    ],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/klorfmorf/Goemon64Recomp",
+    "source": [
+      "https://github.com/klorfmorf/Goemon64Recomp",
+      "https://github.com/klorfmorf/Goemon64Recomp/releases/tag/v0.2.0-dev"
+    ],
+    "checkedTag": "v0.2.0-dev"
+  },
+  {
+    "id": "zelda-wwhd-recomp",
+    "title": "Wind Waker HD Recomp",
+    "game": "The Legend of Zelda: The Wind Waker HD",
+    "platform": "outro",
+    "year": 2013,
+    "genres": [
+      "Action-Adventure"
+    ],
+    "developer": "Nintendo EAD Group No. 3",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "ZeldaWWHDRecomp/ZeldaWWHDRecomp",
+    "license": "MPL-2.0",
+    "assetPattern": "^WindWakerHD-.*-windows-x86_64\\.zip$",
+    "exe": "HD.exe",
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa do dump do seu próprio disco de Wind Waker HD (Wii U) em .wux/.wud (com chave), .wua ou pasta extraída.",
+      "en": "You need your own Wii U dump of Wind Waker HD (.wux/.wud with key, .wua, or extracted folder)."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp",
+    "source": [
+      "https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp",
+      "https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp/releases/tag/v0.6.3"
+    ],
+    "checkedTag": "v0.6.3"
+  },
+  {
+    "id": "skate3-recomp",
+    "title": "Skate 3 Recomp",
+    "game": "Skate 3",
+    "platform": "x360",
+    "year": 2010,
+    "genres": [
+      "Sports"
+    ],
+    "developer": "EA Black Box",
+    "publisher": "Electronic Arts",
+    "steamAppId": null,
+    "repo": "mchughalex/skate3recomp",
+    "license": "BSD-3-Clause",
+    "assetPattern": "^Skate3Recomp-Windows\\.zip$",
+    "exe": "skate3.exe",
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ISO de Skate 3 para Xbox 360.",
+      "en": "You need your own Xbox 360 ISO of Skate 3."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/mchughalex/skate3recomp",
+    "source": [
+      "https://github.com/mchughalex/skate3recomp",
+      "https://github.com/mchughalex/skate3recomp/releases/tag/v2.1.1"
+    ],
+    "checkedTag": "v2.1.1"
+  },
+  {
+    "id": "symphony-recomp",
+    "title": "Symphony Recomp",
+    "game": "Castlevania: Symphony of the Night",
+    "platform": "ps1",
+    "year": 1997,
+    "genres": [
+      "Action-RPG",
+      "Metroidvania"
+    ],
+    "developer": "Konami Computer Entertainment Tokyo",
+    "publisher": "Konami",
+    "steamAppId": null,
+    "repo": "BlackLabelHQ/SymphonyRecomp",
+    "license": null,
+    "assetPattern": "^SymphonyRecomp-.*-windows-x64\\.zip$",
+    "exe": null,
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa dos arquivos bin/cue da sua própria cópia NTSC-U de Castlevania: Symphony of the Night (PS1).",
+      "en": "You need the bin/cue files from your own NTSC-U PS1 copy of Castlevania: Symphony of the Night."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": "castlevania-symphony-of-the-night-recompiled",
+    "gamebanana": null,
+    "homepage": "https://github.com/BlackLabelHQ/SymphonyRecomp",
+    "source": [
+      "https://github.com/BlackLabelHQ/SymphonyRecomp",
+      "https://github.com/BlackLabelHQ/SymphonyRecomp/releases/tag/v1.3.0p",
+      "https://thunderstore.io/c/castlevania-symphony-of-the-night-recompiled/"
+    ],
+    "checkedTag": "v1.3.0p"
+  },
+  {
+    "id": "lost-odyssey-recomp",
+    "title": "Lost Odyssey Recomp",
+    "game": "Lost Odyssey",
+    "platform": "x360",
+    "year": 2007,
+    "genres": [
+      "JRPG"
+    ],
+    "developer": "Mistwalker / feelplus",
+    "publisher": "Microsoft Game Studios",
+    "steamAppId": null,
+    "repo": "freefrank/LostOdysseyRecomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^LostOdysseyRecomp-windows-x64-.*\\.zip$",
+    "exe": "LostOdysseyRecomp.exe",
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria cópia de Lost Odyssey (Xbox 360) em ISO, GOD, XEX ou pasta extraída.",
+      "en": "You need your own Xbox 360 copy of Lost Odyssey (ISO, GOD, XEX, or extracted folder)."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/freefrank/LostOdysseyRecomp",
+    "source": [
+      "https://github.com/freefrank/LostOdysseyRecomp",
+      "https://github.com/freefrank/LostOdysseyRecomp/releases/tag/v1.2.3"
+    ],
+    "checkedTag": "v1.2.3"
+  },
+  {
+    "id": "hells-gate-recomp",
+    "title": "Hell's Gate (Dante's Inferno Recomp)",
+    "game": "Dante's Inferno",
+    "platform": "x360",
+    "year": 2010,
+    "genres": [
+      "Action-Adventure",
+      "Hack and Slash"
+    ],
+    "developer": "Visceral Games",
+    "publisher": "Electronic Arts",
+    "steamAppId": null,
+    "repo": "florinp93/hells-gate-recomp",
+    "license": null,
+    "assetPattern": "^DantesInferno-.*-portable\\.zip$",
+    "exe": null,
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ISO de Dante's Inferno para Xbox 360.",
+      "en": "You need your own Xbox 360 ISO of Dante's Inferno."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/florinp93/hells-gate-recomp",
+    "source": [
+      "https://github.com/florinp93/hells-gate-recomp",
+      "https://github.com/florinp93/hells-gate-recomp/releases/tag/v0.8.8-beta"
+    ],
+    "checkedTag": "v0.8.8-beta"
+  },
+  {
+    "id": "gta-vcs-recomp",
+    "title": "VCS Recomp",
+    "game": "Grand Theft Auto: Vice City Stories",
+    "platform": "ps2",
+    "year": 2006,
+    "genres": [
+      "Action-Adventure"
+    ],
+    "developer": "Rockstar Leeds / Rockstar North",
+    "publisher": "Rockstar Games",
+    "steamAppId": null,
+    "repo": "gothamor/gta-vcs-recomp",
+    "license": "GPL-3.0",
+    "assetPattern": "^VCS-Recomp-.*-windows\\.zip$",
+    "exe": "VCSLauncher.exe",
+    "needs": "disc",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ISO norte-americana (SLUS-21590) de GTA: Vice City Stories (PS2).",
+      "en": "You need your own USA PS2 ISO (SLUS-21590) of GTA: Vice City Stories."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/gothamor/gta-vcs-recomp",
+    "source": [
+      "https://github.com/gothamor/gta-vcs-recomp",
+      "https://github.com/gothamor/gta-vcs-recomp/releases/tag/v0.3.1"
+    ],
+    "checkedTag": "v0.3.1"
+  },
+  {
+    "id": "goldeneye-recomp",
+    "title": "GoldenEye Recomp",
+    "game": "GoldenEye 007",
+    "platform": "n64",
+    "year": 1997,
+    "genres": [
+      "First-Person Shooter"
+    ],
+    "developer": "Rare",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "SunJaycy/GoldenEye-Recomp",
+    "license": "Unlicense",
+    "assetPattern": "^GoldenEye-Recomp-Win\\.rar$",
+    "exe": "ge.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de GoldenEye 007 (N64).",
+      "en": "You need your own N64 ROM of GoldenEye 007."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/SunJaycy/GoldenEye-Recomp",
+    "source": [
+      "https://github.com/SunJaycy/GoldenEye-Recomp",
+      "https://github.com/SunJaycy/GoldenEye-Recomp/releases/tag/Goldeneye1.2.4"
+    ],
+    "checkedTag": "Goldeneye1.2.4"
+  },
+  {
+    "id": "zelda3",
+    "title": "zelda3",
+    "game": "The Legend of Zelda: A Link to the Past",
+    "platform": "snes",
+    "year": 1991,
+    "genres": [
+      "Action-Adventure"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "snesrev/zelda3",
+    "license": null,
+    "assetPattern": "^zelda3_v.*\\.zip$",
+    "exe": "zelda3.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de A Link to the Past (SNES) para extrair os recursos.",
+      "en": "You need your own SNES ROM of A Link to the Past to extract assets."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/snesrev/zelda3",
+    "source": [
+      "https://github.com/snesrev/zelda3",
+      "https://github.com/snesrev/zelda3/releases/tag/v0.3"
+    ],
+    "checkedTag": "v0.3"
+  },
+  {
+    "id": "smw",
+    "title": "smw",
+    "game": "Super Mario World",
+    "platform": "snes",
+    "year": 1990,
+    "genres": [
+      "Platformer"
+    ],
+    "developer": "Nintendo EAD",
+    "publisher": "Nintendo",
+    "steamAppId": null,
+    "repo": "snesrev/smw",
+    "license": null,
+    "assetPattern": "^smw_.*\\.zip$",
+    "exe": "smw.exe",
+    "needs": "rom",
+    "needsText": {
+      "pt-BR": "Você precisa da sua própria ROM de Super Mario World (SNES) para extrair os recursos.",
+      "en": "You need your own SNES ROM of Super Mario World to extract assets."
+    },
+    "romHashes": [],
+    "modsDir": null,
+    "modExtensions": [],
+    "thunderstore": null,
+    "gamebanana": null,
+    "homepage": "https://github.com/snesrev/smw",
+    "source": [
+      "https://github.com/snesrev/smw",
+      "https://github.com/snesrev/smw/releases/tag/v0.1"
+    ],
+    "checkedTag": "v0.1"
+  }
+]
