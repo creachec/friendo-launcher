@@ -1,6 +1,7 @@
 import { hdrStatus } from "../../ui/HdrSurface";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
+  Keyboard,  AtSign,
   Archive,
   Bell,
   CloudUpload,
@@ -64,6 +65,8 @@ import { scanLibraries } from "../games/gameActions";
 import { ReadBlock } from "../games/GamePage";
 import { askConfirm } from "./ConfirmDialog";
 import { HINTS } from "./hints";
+import { startTour } from "./Tour";
+import { askInvite, INVITE_HANDLE } from "../../social/VoiceGate";
 
 function settingsSections(): NavEntry[] {
   return [
@@ -91,13 +94,14 @@ function fail(title: string) {
 // ---------------------------------------------------------------------------
 // Aparência
 // ---------------------------------------------------------------------------
-function ThemeCard(p: { theme: ThemeManifest; active: boolean }) {
+export function ThemeCard(p: { theme: ThemeManifest; active: boolean; autoFocus?: boolean }) {
   const th = p.theme;
   const pal = th.palettes.find((x) => x.id === th.defaultPalette) ?? th.palettes[0];
   const picture = themePicture(th);
   const { ref, props } = useFocusable<HTMLButtonElement>({
     id: `theme:${th.id}`,
     group: "themes",
+    autoFocus: p.autoFocus,
     onConfirm: () => set({ themeId: th.id, themeVariant: "", layoutOverride: "" }),
   });
   return (
@@ -173,7 +177,7 @@ function Aparencia() {
         <PickerRow
           id="ap:layout"
           label={t("settings.appearance.homeLayout")}
-          value={(s.layoutOverride || "") as "" | "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen" | "nuke"}
+          value={(s.layoutOverride || "") as "" | "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen" | "nuke" | "mesa"}
           options={[
             { id: "", label: t("settings.appearance.layout.theme") },
             { id: "grade-dock", label: t("settings.appearance.layout.gradeDock") },
@@ -183,6 +187,7 @@ function Aparencia() {
             { id: "orbita", label: t("settings.appearance.layout.orbit") },
             { id: "lumen", label: t("settings.appearance.layout.lumen") },
             { id: "nuke", label: t("settings.appearance.layout.nuke") },
+            { id: "mesa", label: t("settings.appearance.layout.desk") },
           ]}
           onChange={(v) => set({ layoutOverride: v })}
         />
@@ -713,6 +718,7 @@ function Contas() {
           <ActionRow id="ac:fv:logout" icon={LogOut} label={t("settings.accounts.signOut")} danger onConfirm={logout} />
         ) : (
           <>
+            <ActionRow id="ac:fv:invite" icon={AtSign} label={t("voiceGate.ask", { handle: INVITE_HANDLE })} desc={t("voiceGate.short")} onConfirm={askInvite} />
             <ActionRow
               id="ac:fv:app"
               icon={Link2}
@@ -1185,6 +1191,7 @@ function Sistema() {
           label={t("settings.system.redoOnboarding")}
           onConfirm={() => pushScreen("onboarding")}
         />
+        <ActionRow id="sy:tour" icon={BookOpen} label={t("tour.again")} onConfirm={startTour} />
       </FormSection>
     </>
   );
@@ -1193,6 +1200,8 @@ function Sistema() {
 function Dicas() {
   return (
     <div class="list">
+      <ActionRow id="hint:tour" icon={BookOpen} label={t("tour.again")} onConfirm={startTour} />
+      <ActionRow id="hint:keys" icon={Keyboard} label={t("shortcuts.title")} onConfirm={() => pushScreen("shortcuts", {}, { overlay: true })} />
       {HINTS.map((h) => (
         <ReadBlock key={h.id} id={`hint:${h.id}`} group="hints" title={h.title}>
           <p style={{ margin: "0.25rem 0 0" }}>{h.body}</p>

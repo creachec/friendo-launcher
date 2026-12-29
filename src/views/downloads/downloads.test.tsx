@@ -7,14 +7,15 @@ import { initRouter, topScreen } from "../../nav/router";
 import { Outlet } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
 import { downloadDetail, downloadPercent, downloads, downloadSources, formatBytes, startDownloads } from "../../state/downloads";
-import type { DownloadItem, DownloadOption, DownloadsSnapshot, GameRecord } from "../../types";
+import type { CatalogCard, DownloadItem, DownloadOption, DownloadsSnapshot, GameRecord } from "../../types";
 import { MenuSheet } from "../../ui/MenuSheet";
 import { dismissToast, toasts } from "../../ui/toast";
 import { settleText } from "../../ui/keyboard";
 import { ConfirmDialog } from "../system/ConfirmDialog";
 import { GamePage } from "../games/GamePage";
 import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "./DownloadsScreen";
-import { CatalogGameScreen, ownedGame } from "./CatalogScreens";
+import { CatalogGameScreen } from "./CatalogScreens";
+import { ownedGame } from "./catalogUi";
 import { ExtractDialog } from "./ExtractDialog";
 import { TorrentFilesScreen } from "./TorrentFilesScreen";
 
@@ -33,6 +34,7 @@ const option: DownloadOption = {
     { kind: "page", label: "gofile.io", parts: 1, url: "https://gofile.io/d/x" },
   ],
 };
+const card: CatalogCard = { key: "7", appId: 7, title: "Nave Livre", year: 2026, image: "x.jpg", platform: null, platformName: null, players: 2, score: 80, reviews: 10, features: [], genres: ["Ação"], developer: "Estúdio", publisher: null, sources: [] };
 const source = { id: "s1", url: "https://example.org/f.json", name: "Livres", count: 2, addedAt: 1, updatedAt: 1, error: null };
 const game = { id: "g1", title: "Nave Livre", provider: "manual", platformLabel: "PC", genres: [], screenshots: [], scrapeState: "scraped", addedAt: 1 } as unknown as GameRecord;
 
@@ -249,15 +251,25 @@ it("guarda o limite de velocidade sem mexer no resto", async () => {
 it("o catálogo só oferece baixar o que está nas fontes do usuário", async () => {
   downloadSources.value = [source];
   games.value = [];
-  vi.spyOn(api, "catalogShelves").mockResolvedValue([{ id: "top", title: "Mais vendidos", games: [{ appId: 7, title: "Nave Livre", image: "x.jpg", price: "R$ 10,00", discount: 0 }] }]);
   vi.spyOn(api, "catalogDetails").mockResolvedValue({ appId: 7, title: "Nave Livre", description: "Uma nave.", hero: null, genres: ["Ação"], developer: "Estúdio", release: "2026", price: "R$ 10,00", score: 80, screenshots: [] });
   const options = vi.spyOn(api, "catalogDownloadOptions").mockResolvedValue([]);
-  await show("downloads", { section: "discover" });
-  await click("cat:top:7");
-  expect(options).toHaveBeenCalledWith(7, "Nave Livre");
+  await show("catalog-game", { card });
+  expect(options).toHaveBeenCalledWith(7, "Nave Livre", null);
   expect(root.textContent).toContain("Uma nave.");
   expect(root.textContent).toContain("Nenhuma das suas fontes tem este jogo");
   expect(button("cg:store")).not.toBeNull();
+});
+
+it("os filtros de sofá pedem 2, 3 ou 4 jogadores ao catálogo e limpam de volta", async () => {
+  downloadSources.value = [];
+  const browse = vi.spyOn(api, "catalogBrowse").mockImplementation(async (f) => ({ total: 1, page: f.page, pageSize: 60, items: [card], facets: { years: [], genres: [], tags: [], features: [], players: [9, 5, 3], platforms: [], sources: [], developers: [], developersTotal: 0, publishers: [], publishersTotal: 0 } }));
+  await show("downloads", { section: "discover" });
+  for (const players of [2, 3, 4]) {
+    await click(`ff:players:${players}`);
+    await vi.waitFor(() => expect(browse.mock.lastCall?.[0].players).toBe(players));
+  }
+  await click("ff:players:0");
+  await vi.waitFor(() => expect(browse.mock.lastCall?.[0].players).toBe(0));
 });
 
 it("reconhece no catálogo o jogo que já está na biblioteca", () => {
@@ -323,7 +335,7 @@ it("diferencia falha de consulta nas fontes de ausência de resultados no catál
     .spyOn(api, "catalogDownloadOptions")
     .mockRejectedValueOnce(new Error("falha interna"))
     .mockResolvedValueOnce([option]);
-  await show("catalog-game", { appId: 7, title: "Nave Livre", image: "x.jpg" });
+  await show("catalog-game", { card });
   expect(root.textContent).not.toContain("Nenhuma das suas fontes tem este jogo");
   expect(button("cg:retry-sources")).not.toBeNull();
   await click("cg:retry-sources");

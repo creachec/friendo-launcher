@@ -1,5 +1,5 @@
 import type { Action } from "../nav/actions";
-import { inputSource, padFamily } from "../nav/input";
+import { inputSource, padFamily, padSeen } from "../nav/input";
 import { isRemapFn, rawActionOf } from "../nav/remap";
 import { padBindings, settings } from "../state/appStore";
 import { glyphFor, type GlyphDevice } from "./glyphs";
@@ -7,7 +7,9 @@ import { glyphFor, type GlyphDevice } from "./glyphs";
 export function currentGlyphDevice(): GlyphDevice {
   const forced = settings.value.glyphStyle;
   if (forced === "xbox" || forced === "playstation" || forced === "switch") return forced;
-  return inputSource.value === "gamepad" ? padFamily.value : inputSource.value === "keyboard" ? "keyboard" : padFamily.value;
+  // The mouse says nothing about a controller: its buttons only once one was used.
+  const pad = inputSource.value === "gamepad" || (inputSource.value === "pointer" && padSeen.value);
+  return pad ? padFamily.value : "keyboard";
 }
 
 export function Glyph({ action }: { action: Action }) {

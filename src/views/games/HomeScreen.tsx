@@ -40,7 +40,6 @@ import {
   filteredGames,
   formatPlayTime,
   gameSortMode,
-  games,
   isScanning,
   libraryGames,
   providerDisplayName,
@@ -67,12 +66,15 @@ import { FriendsPlayingShelf, VoiceSection } from "../social/SocialScreens";
 import { CrossBarHome } from "./CrossBarHome";
 import { Action, ConsoleFrame, ConsoleHome, Welcome, consoleTab, stepConsoleTab } from "./ConsoleHome";
 import { BubbleHome } from "./BubbleHome";
+import { DeskHome } from "./DeskHome";
 import { NukeInicio } from "./NukeHome";
+import { GetGames } from "../downloads/GetGames";
 import { achievementPct, lastPlayed, playTime } from "../../state/gameStats";
 
 const HOME_SECTION_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: typeof House }> = [
   { id: "inicio", labelKey: "nav.home", icon: House },
   { id: "biblioteca", labelKey: "nav.library", icon: LibraryBig },
+  { id: "baixar", labelKey: "nav.getGames", icon: Download },
   { id: "conquistas", labelKey: "nav.achievements", icon: Trophy },
   { id: "voice", labelKey: "nav.voice", icon: Headphones },
   { id: "midia", labelKey: "nav.media", icon: Images },
@@ -144,7 +146,7 @@ function EmptyLibrary() {
       </p>
       <div class="hero-actions">
         <Button id="empty:scan" label={t("home.scanGames")} icon={RefreshCw} variant="primary" autoFocus onConfirm={() => void scanLibraries()} />
-        <Button id="empty:downloads" label={t("nav.downloads")} icon={Download} onConfirm={() => pushScreen("downloads")} />
+        <Button id="empty:downloads" label={t("nav.getGames")} icon={Download} onConfirm={() => (homeSection.value = "baixar")} />
       </div>
     </section>
   );
@@ -276,7 +278,7 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
       gameSortMode.value = SORT_DEFS[(SORT_DEFS.indexOf(sortDef) + 1) % SORT_DEFS.length].id;
     }}><ArrowDownAZ /><span>{sortLabel}</span></Action>
     <Action id="flt:lists" name={t("library.listsAndStorage")} run={() => pushScreen("organizer")}><LibraryBig /><span>{t("library.lists")}</span></Action>
-    <Action id="flt:downloads" name={t("nav.downloads")} run={() => pushScreen("downloads")}><Download /><span>{activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads")}</span></Action>
+    {activeDownloads > 0 && <Action id="flt:downloads" name={t("nav.downloads")} run={() => pushScreen("downloads")}><Download /><span>{t("home.downloadsCount", { count: activeDownloads })}</span></Action>}
     {list.length > 0 && <Action id="flt:pick" name={t("library.pickRandomGame")} run={() => openGamePicker(selection)}><Dices /><span>{t("library.pickRandom")}</span></Action>}
     <Action id="flt:size" name={compact ? t("library.largerCovers") : t("library.smallerCovers")} run={() => { compactLibrary.value = !compact; }}>
       <Grid2X2 /><span>{compact ? t("library.compact") : t("library.standard")}</span>
@@ -320,7 +322,7 @@ function Biblioteca() {
       <div class="section-head">
         <h1 class="t-section">{t("nav.library")}</h1>
         <Button id="lib:lists" icon={LibraryBig} label={t("library.listsAndStorage")} onConfirm={() => pushScreen("organizer")} />
-        <Button id="lib:downloads" icon={Download} label={activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads")} onConfirm={() => pushScreen("downloads")} />
+        {activeDownloads > 0 && <Button id="lib:downloads" icon={Download} label={t("home.downloadsCount", { count: activeDownloads })} onConfirm={() => pushScreen("downloads")} />}
         <Button id="lib:search" icon={Search} label={t("library.searchGame")} onConfirm={() => pushScreen("search")} />
         {list.length > 0 && <Button id="lib:pick" icon={Dices} label={t("library.pickForMe")} onConfirm={() => openGamePicker(filteredGames)} />}
         <span class="t-caption t-num">{t("common.gamesCount", { count: list.length })}</span>
@@ -487,6 +489,7 @@ function CoverInicio() {
 const CONTENT: Record<string, () => preact.JSX.Element> = {
   inicio: Inicio,
   biblioteca: Biblioteca,
+  baixar: GetGames,
   conquistas: Conquistas,
   voice: Voice,
   midia: Midia,
@@ -501,8 +504,15 @@ export function HomeScreen(props: ScreenProps) {
   const layout = homeLayout.value;
   if (layout === "barra-cruzada") return <CrossBarHome {...props} />;
   if (layout === "bolhas") return <BubbleHome {...props} />;
+  if (layout === "mesa") return <DeskHome {...props} section={homeSection.value} open={openDeskSection} content={CONTENT} empty={EmptyLibrary} />;
   return <GridDockHome {...props} layout={layout} />;
 }
+
+const openDeskSection = (id: string) => {
+  if (homeSection.peek() === id) return;
+  homeSection.value = id;
+  soundEngine.playCategory();
+};
 
 /** Grade + Dock: top bar + section + dock. */
 function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {

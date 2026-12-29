@@ -70,10 +70,16 @@ import { MenuSheet } from "../ui/MenuSheet";
 import { ConfirmDialog, askConfirm } from "../views/system/ConfirmDialog";
 import { IdleClock } from "../views/system/IdleClock";
 import { PowerMenu } from "../views/system/PowerMenu";
+import { PaletteScreen } from "../views/system/Palette";
+import { ShortcutsScreen } from "../views/system/Shortcuts";
+import { TourScreen } from "../views/system/Tour";
+import { installShortcuts } from "./shortcuts";
 import { Outlet, type ScreenRegistry } from "./Outlet";
 import { stageGame } from "./stage";
 import { startControllerBattery } from "../input/battery";
 import { CatalogGameScreen } from "../views/downloads/CatalogScreens";
+import { RecompScreen } from "../views/downloads/RecompViews";
+import { startOfficialInstalls } from "../state/steam";
 import { ExtractDialog } from "../views/downloads/ExtractDialog";
 import { TorrentFilesScreen } from "../views/downloads/TorrentFilesScreen";
 import { GameSavesScreen, startSaveBackupNotices } from "../views/games/GameSavesScreen";
@@ -119,6 +125,10 @@ const SCREENS: ScreenRegistry = {
   "game-saves": GameSavesScreen,
   extract: ExtractDialog,
   "catalog-game": CatalogGameScreen,
+  recomp: RecompScreen,
+  palette: PaletteScreen,
+  shortcuts: ShortcutsScreen,
+  tour: TourScreen,
 };
 
 const hydrated = signal(false);
@@ -192,6 +202,7 @@ export function Shell() {
         if (action === "confirm" && oldKey === topScreen.value.key && topScreen.value.id !== "viewer") soundEngine.playConfirm();
       },
     });
+    const offShortcuts = installShortcuts();
     const offTick = onFocusMoved((_el, dir) => {
       if (dir) soundEngine.playTick(0);
     });
@@ -210,6 +221,7 @@ export function Shell() {
     });
     return () => {
       offInput();
+      offShortcuts();
       offTick();
       document.removeEventListener("click", click, true);
       offIpc();
@@ -388,6 +400,7 @@ export function Shell() {
     unsubs.push(startSocialLive());
     unsubs.push(startControllerBattery());
     unsubs.push(startDownloads());
+    unsubs.push(startOfficialInstalls());
     unsubs.push(startSaveBackupNotices());
     return () => {
       disposed = true;
@@ -544,6 +557,8 @@ export function Shell() {
           displayName={s.profileDisplayName}
           welcomeVoiceCueEnabled={s.welcomeVoiceCueEnabled}
           skipTick={bootSkipTick.value}
+          first={hydrated.value && !s.onboardingComplete}
+          reduceMotion={s.reduceMotion}
           onComplete={onBootDone}
         />
       )}

@@ -11,19 +11,10 @@ import { stageGameId } from "../../shell/stage";
 import { formatPlayTime, games, settings, providerDisplayName, resolveGameArtwork, toggleFavoriteGame } from "../../state/appStore";
 import { downloadSources } from "../../state/downloads";
 import { useHints } from "../../ui/hints";
-import { launchingGameId, openEditMedia, openGameOptions, playGame } from "./gameActions";
+import { launchingGameId, openEditMedia, openGameOptions, playedWhen, playGame } from "./gameActions";
 import { achievements, lastPlayed as statLastPlayed, playTime } from "../../state/gameStats";
 
 const PLATFORM_NAME: Record<string, string> = { steam: "Steam", xbox: "Xbox", nintendo: "Nintendo" };
-
-function lastPlayed(ts?: number | null): string {
-  if (!ts) return t("game.neverPlayed");
-  const days = Math.floor((Date.now() - ts) / 86_400_000);
-  if (days <= 0) return t("game.playedToday");
-  if (days === 1) return t("game.playedYesterday");
-  if (days < 30) return t("game.playedDaysAgo", { days });
-  return t("game.playedOn", { date: formatDate(ts) });
-}
 
 /** A block of text the D-pad can land on (so long descriptions scroll into view). */
 export function ReadBlock(p: { id: string; title: string; children: preact.ComponentChildren; group?: string }) {
@@ -132,7 +123,7 @@ export function GamePage({ entry }: ScreenProps) {
               <Clock3 class="inline-icon" /> {time > 0 ? t("home.playedTime", { time: formatPlayTime(time) }) : t("home.notPlayedYet")}
               {game.platformProvider && game.platformPlayTimeMs ? <small class="t-dim"> · {PLATFORM_NAME[game.platformProvider] ?? game.platformProvider}</small> : null}
             </span>
-            <span>{lastPlayed(statLastPlayed(game))}</span>
+            <span>{playedWhen(statLastPlayed(game))}</span>
             {settings.value.playLater.includes(game.id) && <span>{t("tile.playLater")}</span>}
             {settings.value.completedGames.includes(game.id) && <span>{t("tile.completed")}</span>}
             {!!settings.value.gameRatings[game.id] && <span>{t("tile.myRating")} · {"★".repeat(Math.min(5, settings.value.gameRatings[game.id]))}</span>}

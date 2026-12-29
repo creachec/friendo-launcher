@@ -385,6 +385,8 @@ export function useFocusable<T extends HTMLElement = HTMLElement>(opts: Focusabl
       if (!pointerMode()) { lastPointer = null; return; }
       if (lastPointer?.x === e.clientX && lastPointer.y === e.clientY) return;
       lastPointer = { x:e.clientX, y:e.clientY };
+      // The mouse passing over the screen must not take the text box from who is typing.
+      if (document.activeElement instanceof HTMLInputElement) return;
       const el = elRef.current;
       if (el && focusedEl !== el && !opts.disabled) {
         focusElement(el, { scroll: false, silent: true });

@@ -3,14 +3,17 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  FolderDown,
   FolderPlus,
   Gamepad2,
   Globe,
   HelpCircle,
   KeyRound,
+  Keyboard,
   Link2,
   LogIn,
   RefreshCw,
+  Sofa,
   UserRound,
 } from "lucide-preact";
 import type { LibraryRoot } from "../../types";
@@ -21,53 +24,44 @@ import { languageOptions, localizeError, t } from "../../i18n";
 import { soundEngine } from "../../audio/soundEngine";
 import { useScreenActions } from "../../nav/dispatch";
 import { useFocusable } from "../../nav/focus";
-import { closeScreen } from "../../nav/router";
+import { closeScreen, pushScreen } from "../../nav/router";
 import { inputSource, padFamily } from "../../nav/input";
 import { setFullscreen } from "../../nav/window";
 import {
   fillMissingArt,
-  friends,
   games,
   isScanning,
+  libraryGames,
   profile,
   resolvedTheme,
+  resolveGameArtwork,
   settings,
   updateSettingsPatch,
-  voiceCall,
 } from "../../state/appStore";
-import { FACTORY_THEMES, themeDescription, themeName } from "../../theme/manifest";
+import { downloads } from "../../state/downloads";
+import { useVoiceSignIn, VoiceGate } from "../../social/VoiceGate";
+import { FACTORY_THEMES } from "../../theme/manifest";
 import { Button } from "../../ui/controls";
 import { ActionRow, FormSection, PickerRow, TextRow, ToggleRow } from "../../ui/form";
 import { Glyph } from "../../ui/Glyph";
+import { Mark } from "../../ui/Mark";
 import { useHints } from "../../ui/hints";
-import { askText } from "../../ui/keyboard";
 import { pushToast } from "../../ui/toast";
 import { scanLibraries } from "../games/gameActions";
 import { showIgdbGuide, showSteamGridDbGuide } from "./apiGuides";
+import { ThemeCard } from "./SettingsScreen";
+import "../../ui/boot.css";
 
-const STEP_KEYS = [
-  "onboarding.step.profile",
-  "onboarding.step.theme",
-  "onboarding.step.controller",
-  "onboarding.step.libraries",
-  "onboarding.step.accounts",
-] as const;
+const STEPS = ["place", "theme", "you", "games", "voice", "accounts"] as const;
 
-function ThemePick(p: { id: string; name: string; desc: string; active: boolean; autoFocus?: boolean; onPick: () => void }) {
-  // Only apply the theme when explicitly confirmed (A / Enter / click), never while scrolling focus.
-  const { ref, props } = useFocusable<HTMLButtonElement>({
-    id: `ob:theme:${p.id}`,
-    group: "ob-themes",
-    autoFocus: p.autoFocus,
-    onConfirm: p.onPick,
-  });
+/** Where the person plays decides the theme that suits it. Both can change later. */
+function PlacePick(p: { id: string; art: string; icon: typeof Sofa; title: string; text: string; autoFocus?: boolean; onPick: () => void }) {
+  const { ref, props } = useFocusable<HTMLButtonElement>({ id: `ob:place:${p.id}`, group: "ob-places", autoFocus: p.autoFocus, onConfirm: p.onPick });
+  const Icon = p.icon;
   return (
-    <button ref={ref} {...props} type="button" class="theme-card ob-theme" aria-pressed={p.active} data-hint-confirm={t("onboarding.applyTheme")}>
-      <span class="theme-name">
-        {p.name}
-        {p.active && <Check size={18} style={{ marginLeft: "0.45rem", verticalAlign: "-0.12em" }} />}
-      </span>
-      <span class="t-caption">{p.desc}</span>
+    <button ref={ref} {...props} type="button" class="onb-place" data-hint-confirm={t("common.select")}>
+      <img src={`/art/${p.art}.webp`} alt="" draggable={false} />
+      <span><strong><Icon />{p.title}</strong><small>{p.text}</small></span>
     </button>
   );
 }
@@ -115,28 +109,29 @@ function ControllerTest({
   );
 }
 
-/** First run: five short steps, all with the controller or keyboard/mouse. */
+/** First run: six short steps, all with the controller or keyboard/mouse. */
 export function OnboardingScreen({ entry }: ScreenProps) {
   const [step, setStep] = useState(0);
   const [seen, setSeen] = useState<Set<Action>>(new Set());
   const [testingPad, setTestingPad] = useState(false);
   const [romRoots, setRomRoots] = useState<LibraryRoot[]>([]);
   const [secretKeys, setSecretKeys] = useState<string[]>([]);
-  const [fvInstalled, setFvInstalled] = useState(false);
-  const [fvBusy, setFvBusy] = useState(false);
+  const voice = useVoiceSignIn();
   const lastBackTapRef = useRef(0);
   const s = settings.value;
 
-  const finish = () => {
+  const finish = (withTour = true) => {
     setTestingPad(false);
     void updateSettingsPatch({ onboardingComplete: true });
     closeScreen(entry.key);
+    if (withTour) pushScreen("tour", {}, { overlay: true });
   };
+  const at = STEPS[step];
   const go = (d: number) => {
     setTestingPad(false);
     const next = step + d;
     if (next < 0) return;
-    if (next >= STEP_KEYS.length) finish();
+    if (next >= STEPS.length) finish();
     else setStep(next);
   };
 
@@ -154,7 +149,7 @@ export function OnboardingScreen({ entry }: ScreenProps) {
   }, [testingPad]);
 
   useScreenActions((a) => {
-    if (step === 2 && testingPad) {
+    if (at === "you" && testingPad) {
       if (TEST_BUTTONS.includes(a)) {
         soundEngine.playTick(1);
         setSeen((prev) => new Set(prev).add(a));
@@ -183,61 +178,38 @@ export function OnboardingScreen({ entry }: ScreenProps) {
   });
 
   useHints(
-    step === 2 && testingPad
+    at === "you" && testingPad
       ? [{ action: "back", label: t("onboarding.exitTestHint") }]
       : [
-          { action: "start", label: step === STEP_KEYS.length - 1 ? t("common.finish") : t("common.next") },
+          { action: "start", label: step === STEPS.length - 1 ? t("common.finish") : t("common.next") },
           ...(step > 0 ? [{ action: "back" as const, label: t("common.previous") }] : []),
         ],
   );
 
   useEffect(() => {
-    if (step === 3) {
+    if (at === "games") {
       void api
         .listLibraryRoots()
         .then((roots) => setRomRoots(roots.filter((r) => r.kind === "roms")))
         .catch(() => {});
       if (games.value.length === 0 && api.isTauriRuntime()) void scanLibraries();
     }
-    if (step === 4) {
-      void api.listSecretKeys().then(setSecretKeys).catch(() => {});
-      void api.detectFriendoVoiceApp().then(setFvInstalled).catch(() => {});
-    }
-  }, [step]);
+    if (at === "accounts") void api.listSecretKeys().then(setSecretKeys).catch(() => {});
+  }, [at]);
 
-  const connectFromApp = async () => {
-    setFvBusy(true);
-    try {
-      const st = await api.friendoConnectFromApp();
-      profile.value = st.profile;
-      friends.value = st.friends;
-      voiceCall.value = st.voiceCall;
-      pushToast({ kind: "social", title: t("settings.accounts.connectedVoice"), body: st.profile.displayName });
-    } catch (e) {
-      pushToast({ kind: "error", title: t("settings.accounts.importAppFailed"), body: localizeError(e) });
-    } finally {
-      setFvBusy(false);
-    }
+  const pickPlace = (themeId: string) => {
+    // Coming back to this step must not throw away a theme picked by hand.
+    if (settings.peek().themeId !== themeId) void updateSettingsPatch({ themeId, themeVariant: "", layoutOverride: "" });
+    setStep(1);
   };
-
-  const login = async () => {
-    if (!s.friendoVoiceEmail.trim()) {
-      pushToast({ kind: "info", title: t("settings.accounts.enterEmailFirst") });
-      return;
-    }
-    const password = await askText({ title: t("settings.accounts.voicePasswordTitle"), secret: true, submitLabel: t("common.enter") });
-    if (!password) return;
-    setFvBusy(true);
+  const pickDownloads = async () => {
+    const folder = await api.pickFolder();
+    if (!folder) return;
+    const { maxActive, limitKbps } = downloads.peek();
     try {
-      const st = await api.friendoLogin("", s.friendoVoiceEmail, password);
-      profile.value = st.profile;
-      friends.value = st.friends;
-      voiceCall.value = st.voiceCall;
-      pushToast({ kind: "social", title: t("settings.accounts.connectedVoice"), body: st.profile.displayName });
+      downloads.value = await api.saveDownloadSettings(folder, maxActive, limitKbps);
     } catch (e) {
-      pushToast({ kind: "error", title: t("settings.accounts.loginFailed"), body: localizeError(e) });
-    } finally {
-      setFvBusy(false);
+      pushToast({ kind: "error", title: t("common.couldNotSave"), body: localizeError(e) });
     }
   };
 
@@ -257,32 +229,58 @@ export function OnboardingScreen({ entry }: ScreenProps) {
 
   const hasSecret = (k: string) => secretKeys.includes(k);
 
+  const covers = libraryGames.value.flatMap((g) => resolveGameArtwork(g, "card") ?? []).slice(0, 26);
+  const connected = profile.value.connectedFriendoVoice;
   return (
-    <div class="onboarding">
-      <div class="ob-card panel-strong">
-        <ol class="ob-steps" aria-label={t("onboarding.stepsAria")}>
-          {STEP_KEYS.map((key, i) => (
-            <li key={key} data-state={i < step ? "done" : i === step ? "now" : "next"}>
-              <span class="t-num">{i < step ? <Check /> : i + 1}</span>
-              {t(key)}
-            </li>
+    <div class="onb" data-step={step}>
+      <i class="onb-ribbon" aria-hidden="true" />
+      <header class="onb-head">
+        <span class="onb-brand"><Mark />Friendo Launcher</span>
+        <ol class="onb-steps" aria-label={t("onboarding.stepsAria")}>
+          {STEPS.map((id, i) => (
+            <li key={id} data-state={i < step ? "done" : i === step ? "now" : "next"} aria-current={i === step ? "step" : undefined}>{t(`onboarding.step.${id}`)}</li>
           ))}
         </ol>
-        <div class="ob-body" key={step}>
-          {step === 0 && (
-            <>
-              <h1 class="t-section">{t("onboarding.welcomeTitle")}</h1>
-              <p class="t-body ob-lead">{t("onboarding.welcomeLead")}</p>
-              <FormSection title={t("onboarding.profileSection")}>
+        <Button id="ob:skip" group="ob-head" label={t("onboarding.skip")} onConfirm={() => finish()} />
+      </header>
+      <div class={`onb-body ${at === "place" || at === "voice" ? "center" : ""}`} key={step} data-focus-region="content" data-scroll-pad-y="3rem">
+        {at === "place" && (
+          <>
+            <h1 class="onb-title">{t("onboarding.placeTitle")}</h1>
+            <p class="onb-lead">{t("onboarding.placeLead")}</p>
+            <div class="onb-places">
+              <PlacePick id="desk" art="desk" icon={Keyboard} title={t("onboarding.desk")} text={t("onboarding.deskText")} autoFocus={inputSource.peek() !== "gamepad"} onPick={() => pickPlace("mesa")} />
+              <PlacePick id="sofa" art="sofa" icon={Sofa} title={t("onboarding.sofa")} text={t("onboarding.sofaText")} autoFocus={inputSource.peek() === "gamepad"} onPick={() => pickPlace("palco")} />
+            </div>
+            <div class="onb-lang">
                 <PickerRow
                   id="ob:language"
                   icon={Globe}
                   label={t("settings.system.languageLabel")}
                   value={s.language}
                   options={languageOptions()}
-                  autoFocus
                   onChange={(v) => void updateSettingsPatch({ language: v })}
                 />
+            </div>
+          </>
+        )}
+        {at === "theme" && (
+          <>
+            <h1 class="onb-title">{t("onboarding.themeTitle")}</h1>
+            <p class="onb-lead">{t("onboarding.themeLead")}</p>
+            <div class="theme-gallery">
+              {FACTORY_THEMES.map((th) => (
+                <ThemeCard key={th.id} theme={th} active={resolvedTheme.value.manifest.id === th.id} autoFocus={resolvedTheme.value.manifest.id === th.id} />
+              ))}
+            </div>
+          </>
+        )}
+        {at === "you" && (
+          <>
+            <h1 class="onb-title">{t("onboarding.youTitle")}</h1>
+            <p class="onb-lead">{t("onboarding.youLead")}</p>
+            <div class="onb-cols">
+              <FormSection title={t("onboarding.profileSection")}>
                 <TextRow
                   id="ob:name"
                   icon={UserRound}
@@ -302,34 +300,7 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   }}
                 />
               </FormSection>
-            </>
-          )}
-          {step === 1 && (
-            <>
-              <h1 class="t-section">{t("onboarding.themeTitle")}</h1>
-              <p class="t-body ob-lead">{t("onboarding.themeLead")}</p>
-              <div class="theme-gallery">
-                {FACTORY_THEMES.map((th, i) => (
-                  <ThemePick
-                    key={th.id}
-                    id={th.id}
-                    name={themeName(th)}
-                    desc={themeDescription(th)}
-                    active={resolvedTheme.value.manifest.id === th.id}
-                    autoFocus={i === 0}
-                    onPick={() => {
-                      if (settings.value.themeId !== th.id) {
-                        void updateSettingsPatch({ themeId: th.id, themeVariant: "" });
-                      }
-                    }}
-                  />
-                ))}
-              </div>
-            </>
-          )}
-          {step === 2 && (
-            <>
-              <h1 class="t-section">{t("settings.section.controle")}</h1>
+              <div>
               <ControllerTest
                 seen={seen}
                 testing={testingPad}
@@ -362,14 +333,18 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   onChange={(v) => void updateSettingsPatch({ swapConfirmBack: v })}
                 />
               </FormSection>
-            </>
-          )}
-          {step === 3 && (
-            <>
-              <h1 class="t-section">{t("onboarding.gamesTitle")}</h1>
-              <p class="t-body ob-lead">
-                {isScanning.value ? t("shell.scanningLibraries") : t("onboarding.gamesFoundSoFar", { count: games.value.length })}
-              </p>
+              </div>
+            </div>
+          </>
+        )}
+        {at === "games" && (
+          <>
+            <h1 class="onb-title">{t("onboarding.gamesTitle")}</h1>
+            <p class="onb-lead">
+              {isScanning.value ? t("shell.scanningLibraries") : t("onboarding.gamesFoundSoFar", { count: games.value.length })}
+            </p>
+            <div class="onb-cols">
+              <div>
               <FormSection title={t("settings.section.bibliotecas")}>
                 <ActionRow id="ob:scan" icon={RefreshCw} label={t("onboarding.scanAgain")} autoFocus disabled={isScanning.value} onConfirm={() => void scanLibraries()} />
                 <ActionRow
@@ -404,6 +379,9 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   onChange={(v) => void updateSettingsPatch({ autoScrapeAfterScan: v })}
                 />
               </FormSection>
+              <FormSection title={t("nav.getGames")} desc={t("onboarding.downloadsDesc")}>
+                <ActionRow id="ob:downloads" icon={FolderDown} label={t("onboarding.downloadsFolder")} desc={downloads.value.folder || undefined} onConfirm={() => void pickDownloads()} />
+              </FormSection>
               {romRoots.length > 0 && (
                 <FormSection title={t("onboarding.monitoredRoms")}>
                   <div class="ob-roots">
@@ -416,34 +394,49 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   </div>
                 </FormSection>
               )}
-            </>
-          )}
-          {step === 4 && (
-            <>
-              <h1 class="t-section">{t("onboarding.accountsTitle")}</h1>
-              <p class="t-body ob-lead">{t("onboarding.accountsLead")}</p>
+              </div>
+              {covers.length > 0 && <div class="onb-covers" aria-hidden="true">{covers.map((src, i) => <img key={src} src={src} alt="" loading="lazy" style={{ animationDelay: `${i * 30}ms` }} />)}</div>}
+            </div>
+          </>
+        )}
+        {at === "voice" && (connected ? (
+          <>
+            <h1 class="onb-title">{t("onboarding.voiceInTitle", { name: profile.value.displayName })}</h1>
+            <p class="onb-lead">{t("onboarding.voiceInLead")}</p>
+          </>
+        ) : (
+          <>
+            <VoiceGate compact autoFocus />
+            <FormSection title={t("voiceGate.haveAccount")}>
+              {voice.installed && (
+                <ActionRow id="ob:fv:app" icon={Link2} label={voice.busy ? t("settings.accounts.connecting") : t("settings.accounts.connectFromApp")} desc={t("settings.accounts.appDetectedDesc")} disabled={voice.busy} onConfirm={() => void voice.fromApp()} />
+              )}
+              <TextRow id="ob:fv:email" label={t("settings.accounts.email")} placeholder={t("onboarding.emailPlaceholder")} value={s.friendoVoiceEmail} onChange={(v) => void updateSettingsPatch({ friendoVoiceEmail: v.trim() })} />
+              <ActionRow id="ob:fv:login" icon={LogIn} label={voice.busy ? t("settings.accounts.signingIn") : t("settings.accounts.signInEmailPassword")} disabled={voice.busy || !s.friendoVoiceEmail.trim()} onConfirm={() => void voice.withEmail()} />
+            </FormSection>
+          </>
+        ))}
+        {at === "accounts" && (
+          <>
+            <h1 class="onb-title">{t("onboarding.accountsTitle")}</h1>
+            <p class="onb-lead">{t("onboarding.accountsLead")}</p>
+            <div class="onb-cols">
+              <div>
               <FormSection title="Discord">
                 <ToggleRow id="ob:discord" label={t("onboarding.discordToggle")} value={s.discordRpcEnabled} autoFocus onChange={(v) => void updateSettingsPatch({ discordRpcEnabled: v })} />
               </FormSection>
-              <FormSection
-                title={t("nav.voice")}
-                desc={profile.value.connectedFriendoVoice ? t("settings.accounts.connectedAs", { name: profile.value.displayName }) : t("onboarding.voiceDesc")}
-              >
-                {!profile.value.connectedFriendoVoice && (
-                  <>
-                    <ActionRow
-                      id="ob:fv:app"
-                      icon={Link2}
-                      label={fvBusy ? t("settings.accounts.connecting") : t("settings.accounts.connectFromApp")}
-                      desc={fvInstalled ? t("settings.accounts.appDetectedDesc") : t("settings.accounts.appFallbackDesc")}
-                      disabled={fvBusy}
-                      onConfirm={() => void connectFromApp()}
-                    />
-                    <TextRow id="ob:fv:email" label={t("settings.accounts.email")} placeholder={t("onboarding.emailPlaceholder")} value={s.friendoVoiceEmail} onChange={(v) => void updateSettingsPatch({ friendoVoiceEmail: v.trim() })} />
-                    <ActionRow id="ob:fv:login" icon={LogIn} label={fvBusy ? t("settings.accounts.signingIn") : t("settings.accounts.signInEmailPassword")} disabled={fvBusy || !s.friendoVoiceEmail.trim()} onConfirm={() => void login()} />
-                  </>
-                )}
+              <FormSection title="RetroAchievements">
+                <TextRow id="ob:ra:user" label={t("settings.accounts.username")} value={s.raUsername} onChange={(v) => void updateSettingsPatch({ raUsername: v.trim(), raEnabled: Boolean(v.trim()) })} />
+                <TextRow
+                  id="ob:ra:key"
+                  label={t("settings.accounts.webApiKey")}
+                  placeholder={t("common.notProvided")}
+                  value={hasSecret("ra_api_key") ? t("common.saved") : ""}
+                  secret
+                  onChange={(v) => saveApiSecret("ra_api_key", t("onboarding.raKey"), v)}
+                />
               </FormSection>
+              </div>
               <FormSection title={t("settings.accounts.metadataSection")} desc={t("onboarding.metadataDesc")}>
                 <ToggleRow
                   id="ob:proxy"
@@ -496,36 +489,21 @@ export function OnboardingScreen({ entry }: ScreenProps) {
                   onConfirm={showIgdbGuide}
                 />
               </FormSection>
-              <FormSection title="RetroAchievements">
-                <TextRow id="ob:ra:user" label={t("settings.accounts.username")} value={s.raUsername} onChange={(v) => void updateSettingsPatch({ raUsername: v.trim(), raEnabled: Boolean(v.trim()) })} />
-                <TextRow
-                  id="ob:ra:key"
-                  label={t("settings.accounts.webApiKey")}
-                  placeholder={t("common.notProvided")}
-                  value={hasSecret("ra_api_key") ? t("common.saved") : ""}
-                  secret
-                  onChange={(v) => saveApiSecret("ra_api_key", t("onboarding.raKey"), v)}
-                />
-              </FormSection>
-            </>
-          )}
-        </div>
-        <div class="ob-nav">
-          {step === 0 ? (
-            <Button id="ob:skip" group="ob-nav" label={t("onboarding.skip")} onConfirm={finish} />
-          ) : (
-            <Button id="ob:prev" group="ob-nav" label={t("common.previous")} icon={ArrowLeft} disabled={testingPad} onConfirm={() => go(-1)} />
-          )}
-          <Button
-            id="ob:next"
-            group="ob-nav"
-            label={step === STEP_KEYS.length - 1 ? t("onboarding.start") : t("common.next")}
-            icon={step === STEP_KEYS.length - 1 ? Check : ArrowRight}
-            variant="primary"
-            disabled={testingPad}
-            onConfirm={() => go(1)}
-          />
-        </div>
+            </div>
+          </>
+        )}
+      </div>
+      <div class="onb-nav" data-focus-region="nav">
+        {step > 0 && <Button id="ob:prev" group="ob-nav" label={t("common.previous")} icon={ArrowLeft} disabled={testingPad} onConfirm={() => go(-1)} />}
+        <Button
+          id="ob:next"
+          group="ob-nav"
+          label={step === STEPS.length - 1 ? t("onboarding.start") : t("common.next")}
+          icon={step === STEPS.length - 1 ? Check : ArrowRight}
+          variant="primary"
+          disabled={testingPad}
+          onConfirm={() => go(1)}
+        />
       </div>
     </div>
   );

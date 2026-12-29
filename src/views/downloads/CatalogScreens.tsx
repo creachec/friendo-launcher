@@ -1,125 +1,40 @@
-import { useEffect, useRef, useState } from "preact/hooks";
-import { Download, Library, RefreshCw, Search, ShoppingCart, Star } from "lucide-preact";
+import { useEffect, useState } from "preact/hooks";
+import { Building2, Download, Gamepad2, Languages, Library, RefreshCw, ShoppingCart, Sofa, Star, ThumbsUp, WandSparkles } from "lucide-preact";
 import * as api from "../../api/tauri";
-import { isTranslationKey, locale, t } from "../../i18n";
-import { useFocusable } from "../../nav/focus";
+import { locale, t } from "../../i18n";
 import { pushScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
-import { libraryGames } from "../../state/appStore";
+import { libraryGames, settings } from "../../state/appStore";
+import { askStoreFor, presetFilters, storeCards } from "../../state/catalog";
 import { downloadSources } from "../../state/downloads";
-import type { CatalogDetails, CatalogGame, CatalogShelf, DownloadOption, GameRecord } from "../../types";
+import { loadRecomps, recomps } from "../../state/steam";
+import type { CatalogCard, CatalogDetails, DownloadOption } from "../../types";
 import { Button } from "../../ui/controls";
 import { ActionRow, FormSection } from "../../ui/form";
 import { useHints } from "../../ui/hints";
-import { askText } from "../../ui/keyboard";
 import { Page } from "../../ui/Page";
 import { openGameDetails } from "../games/gameActions";
 import { ReadBlock } from "../games/GamePage";
+import { Clip, CoverArt, ownedGame } from "./catalogUi";
 import { OptionRows } from "./DownloadsScreen";
 
-const plainTitle = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-
-/** The same game in the library, by Steam id or by name. */
-export function ownedGame(game: { appId: number; title: string }, library: GameRecord[]): GameRecord | undefined {
-  const title = plainTitle(game.title);
-  return library.find((g) => g.provider === "steam" && g.providerGameId === String(game.appId)) ?? library.find((g) => title !== "" && plainTitle(g.title) === title);
-}
-
-function CatalogTile({ game, group }: { game: CatalogGame; group: string }) {
-  const { ref, props } = useFocusable<HTMLButtonElement>({
-    id: `cat:${group}:${game.appId}`,
-    group: `cat:${group}`,
-    onConfirm: () => pushScreen("catalog-game", { appId: game.appId, title: game.title, image: game.image }, { single: false }),
-  });
-  const [failed, setFailed] = useState(false);
-  const owned = ownedGame(game, libraryGames.value);
-  return (
-    <button ref={ref} {...props} type="button" class="cat-tile" data-hint-confirm={t("organizer.viewGame")}>
-      <span class="cat-art">{failed ? <span class="cat-name">{game.title}</span> : <img src={game.image} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)} />}</span>
-      <span class="cat-title">{game.title}</span>
-      <span class="t-caption">{owned ? t("downloads.inYourLibrary") : [game.price, game.discount ? `-${game.discount}%` : ""].filter(Boolean).join(" · ") || t("catalog.noPrice")}</span>
-    </button>
-  );
-}
-
-/** Games to discover, inside Downloads. */
-export function Discover() {
-  const [shelves, setShelves] = useState<CatalogShelf[] | "error" | null>(null);
-  const [query, setQuery] = useState("");
-  const [found, setFound] = useState<CatalogGame[] | "error" | null>(null);
-  const latest = useRef("");
-  const shelvesGen = useRef(0);
-  const lang = locale.value;
-  const load = () => {
-    const gen = ++shelvesGen.current;
-    setShelves(null);
-    api.catalogShelves().then(
-      (list) => {
-        if (shelvesGen.current === gen) setShelves(list);
-      },
-      () => {
-        if (shelvesGen.current === gen) setShelves("error");
-      },
-    );
-  };
-  useEffect(() => {
-    load();
-    return () => {
-      shelvesGen.current += 1;
-    };
-  }, [lang]);
-  const edit = async () => {
-    const next = (await askText({ title: t("catalog.searchTitle"), initial: query, placeholder: t("playerHub.gameNamePlaceholder"), submitLabel: t("common.search") }))?.trim();
-    if (next === undefined) return;
-    latest.current = next;
-    setQuery(next);
-    setFound(null);
-    if (!next) return;
-    const result = await api.catalogSearch(next).catch(() => "error" as const);
-    if (latest.current === next) setFound(result);
-  };
-  return (
-    <>
-      <FormSection title={t("search.discoverGames")} desc={t("catalog.discoverDesc")}>
-        <ActionRow id="cat:query" icon={Search} label={query || t("catalog.searchTitle")} hint={t("common.type")} onConfirm={() => void edit()} />
-      </FormSection>
-      {query ? (
-        <>
-          {!found && <p class="t-body" role="status">{t("editMedia.searching")}</p>}
-          {found === "error" && <p class="t-body" role="alert">{t("catalog.storeError")}</p>}
-          {Array.isArray(found) && !found.length && <p class="t-body" role="status">{t("search.noResults", { query })}</p>}
-          {Array.isArray(found) && <div class="cat-grid">{found.map((g) => <CatalogTile key={g.appId} game={g} group="found" />)}</div>}
-        </>
-      ) : (
-        <>
-          {!shelves && <p class="t-body" role="status">{t("catalog.loadingLists")}</p>}
-          {shelves === "error" && <ActionRow id="cat:retry" icon={RefreshCw} label={t("catalog.loadListsRetry")} hint={t("catalog.tryHint")} onConfirm={load} />}
-          {Array.isArray(shelves) && shelves.map((s) => {
-            const key = `catalog.shelf.${s.id}`;
-            const shelfTitle = isTranslationKey(key) ? t(key) : s.title;
-            return (
-              <section key={s.id} class="cat-shelf">
-                <h2 class="t-title">{shelfTitle}</h2>
-                <div class="cat-grid">{s.games.map((g) => <CatalogTile key={g.appId} game={g} group={s.id} />)}</div>
-              </section>
-            );
-          })}
-        </>
-      )}
-    </>
-  );
-}
-
+/** A game of the catalogue: what it is, and every way of getting it. */
 export function CatalogGameScreen({ entry }: ScreenProps) {
-  const appId = Number(entry.params.appId);
-  const title = String(entry.params.title ?? "");
+  const card = entry.params.card as CatalogCard;
+  const { appId, title, platform } = card;
+  const pc = appId !== null;
   const [details, setDetails] = useState<CatalogDetails | null | "loading">("loading");
   const [options, setOptions] = useState<DownloadOption[] | "error" | null>(null);
   const sources = downloadSources.value;
   const lang = locale.value;
   useHints([]);
   useEffect(() => {
+    if (!recomps.peek()) void loadRecomps().catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (appId === null) return setDetails(null);
     let alive = true;
+    void askStoreFor([appId]).catch(() => {});
     api.catalogDetails(appId).then((d) => alive && setDetails(d), () => alive && setDetails(null));
     return () => {
       alive = false;
@@ -129,31 +44,51 @@ export function CatalogGameScreen({ entry }: ScreenProps) {
   useEffect(() => {
     let alive = true;
     setOptions(null);
-    api.catalogDownloadOptions(appId, title).then(
+    api.catalogDownloadOptions(appId, title, platform).then(
       (o) => alive && setOptions(o),
       () => alive && setOptions("error"),
     );
     return () => {
       alive = false;
     };
-  }, [appId, title, sources, optionsAttempt]);
+  }, [appId, title, platform, sources, optionsAttempt]);
   const d = details === "loading" ? null : details;
   const owned = ownedGame({ appId, title }, libraryGames.value);
-  const facts = [d?.developer, d?.release, ...(d?.genres ?? [])].filter(Boolean).join(" · ");
+  const store = appId !== null ? storeCards.value.get(appId) : undefined;
+  const recomp = recomps.value?.find((r) => plain(r.game) === plain(title) && (pc ? r.steamAppId === appId : true));
+  const facts = [card.platformName, d?.developer ?? card.developer, d?.release ?? card.year, ...(d?.genres ?? card.genres)].filter(Boolean).join(" · ");
+  const studio = card.developer;
   return (
-    <Page class="cat-page" kicker={t("catalog.kicker")} title={title}>
-      <div class="cat-head">
-        <img class="cat-hero" src={String(entry.params.image ?? "")} alt="" draggable={false} />
-        <div>
-          {facts && <p class="t-caption">{facts}</p>}
-          <p class="t-body">{d?.price ?? (details === "loading" ? t("common.loading") : t("catalog.priceUnavailable"))}{d?.score ? <> · <Star class="inline-icon" /> {d.score}/100 Metacritic</> : null}</p>
-          <div class="hero-actions">
-            {owned && <Button id="cg:owned" icon={Library} variant="primary" autoFocus label={t("catalog.openInLibrary")} onConfirm={() => openGameDetails(owned)} />}
-            <Button id="cg:store" icon={ShoppingCart} autoFocus={!owned} label={t("catalog.viewOnSteam")} onConfirm={() => void api.openExternalUrl(`https://store.steampowered.com/app/${appId}/`)} />
-            {!sources.length && <Button id="cg:sources" icon={Download} label={t("downloads.addOneSource")} onConfirm={() => pushScreen("downloads", { section: "sources" }, { single: false })} />}
+    <>
+      <div class="cg-back" aria-hidden="true">
+        {pc && <img src={store?.hero ?? d?.hero ?? store?.image ?? card.image ?? ""} alt="" onError={(e) => (e.currentTarget.style.display = "none")} />}
+        {store?.clip && !settings.value.reduceMotion && <Clip key={store.clip} src={store.clip} />}
+      </div>
+      <Page class="cat-page" kicker={card.platformName ?? t("catalog.kicker")} title={title}>
+        <div class="cat-head" data-console={pc ? undefined : ""}>
+          <div class="cat-art"><CoverArt card={card} /></div>
+          <div class="cg-facts">
+            {facts && <p class="t-body">{facts}</p>}
+            <div class="cg-tags">
+              {card.players > 0 && <span><Sofa />{card.players > 1 ? t("explore.couchUpTo", { count: card.players }) : t("explore.couch")}</span>}
+              {card.features.includes("controller") && <span><Gamepad2 />{t("explore.feature.controller")}</span>}
+              {card.features.includes("ptBr") && <span><Languages />{t(card.features.includes("ptBrAudio") ? "explore.feature.ptBrAudio" : "explore.feature.ptBr")}</span>}
+              {(card.score ?? 0) > 0 && <span><ThumbsUp />{t("catalog.liked", { pct: card.score! })}</span>}
+              {d?.score ? <span><Star />{d.score}/100 Metacritic</span> : null}
+            </div>
+            {pc && <p class="cg-price">{d?.price ?? store?.price ?? (details === "loading" ? t("common.loading") : t("catalog.priceUnavailable"))}{store?.discount ? <b>-{store.discount}%</b> : null}</p>}
+            <div class="hero-actions">
+              {owned && <Button id="cg:owned" icon={Library} variant="primary" autoFocus label={t("catalog.openInLibrary")} onConfirm={() => openGameDetails(owned)} />}
+              {recomp && <Button id="cg:recomp" icon={WandSparkles} variant={owned ? undefined : "primary"} autoFocus={!owned} label={t("catalog.hasRecomp")} onConfirm={() => pushScreen("recomp", { id: recomp.id }, { single: false })} />}
+              {pc && <Button id="cg:store" icon={ShoppingCart} autoFocus={!owned && !recomp} label={t("catalog.viewOnSteam")} onConfirm={() => void api.openExternalUrl(`https://store.steampowered.com/app/${appId}/`)} />}
+              {!sources.length && <Button id="cg:sources" icon={Download} label={t("downloads.addOneSource")} onConfirm={() => pushScreen("downloads", { section: "sources" }, { single: false })} />}
+              {studio && <Button id="cg:studio" icon={Building2} label={t("explore.moreFrom", { name: studio })} onConfirm={() => {
+                presetFilters({ mode: pc ? "pc" : "consoles", developers: [studio] });
+                pushScreen("downloads", { section: "discover" });
+              }} />}
+            </div>
           </div>
         </div>
-      </div>
       {sources.length > 0 && (
         <FormSection title={t("downloads.inYourSources")} desc={Array.isArray(options) && options.length ? t("downloads.optionsDesc") : undefined}>
           {!options && <p class="t-body" role="status">{t("editMedia.searching")}</p>}
@@ -170,6 +105,9 @@ export function CatalogGameScreen({ entry }: ScreenProps) {
           <ActionRow id="cg:shots" label={t("catalog.viewImages", { count: d.screenshots.length })} onConfirm={() => pushScreen("viewer", { images: d.screenshots, index: 0 }, { overlay: true })} />
         </FormSection>
       )}
-    </Page>
+      </Page>
+    </>
   );
 }
+
+const plain = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");

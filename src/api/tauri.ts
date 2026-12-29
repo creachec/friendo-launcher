@@ -14,6 +14,8 @@ import type {
   DashNotification,
   DirectMessage,
   CatalogDetails,
+  CatalogFilters,
+  CatalogFound,
   CatalogGame,
   CatalogShelf,
   DownloadFiles,
@@ -59,6 +61,12 @@ import type {
   ShellSettings,
   SmtcMediaState,
   SocialProfile,
+  StoreCard,
+  Recomp,
+  RecompMod,
+  RecompMods,
+  RecompRomResult,
+  SteamLibrary,
   ThemePreset,
   VoiceCallState,
   VoiceJoin,
@@ -491,6 +499,15 @@ const MUST_THROW_COMMANDS = new Set<string>([
   "catalog_search",
   "catalog_details",
   "catalog_download_options",
+  "catalog_browse",
+  "install_steam_game",
+  "install_recomp",
+  "set_recomp_rom",
+  "uninstall_recomp",
+  "install_recomp_mod",
+  "toggle_recomp_mod",
+  "remove_recomp_mod",
+  "add_recomp_mod_file",
   "save_library_roots",
   "set_game_couch_players",
 ]);
@@ -2034,6 +2051,51 @@ export function disconnectDrive(): Promise<DriveStatus> {
   return safeInvoke("disconnect_drive", undefined, driveOff);
 }
 
+export function steamLibrary(): Promise<SteamLibrary> {
+  return safeInvoke("steam_library", undefined, () => ({ available: false, games: [] }));
+}
+
+/** Opens the official client on its install window: Steam does the download. */
+export function installSteamGame(appId: number): Promise<void> {
+  return safeInvoke("install_steam_game", { appId }, onlyInApp);
+}
+
+export function recompCatalog(checkUpdates = false): Promise<Recomp[]> {
+  return safeInvoke("recomp_catalog", { checkUpdates }, () => []);
+}
+
+export function installRecomp(id: string): Promise<Recomp> {
+  return safeInvoke("install_recomp", { id }, onlyInApp);
+}
+
+export function setRecompRom(id: string, path: string): Promise<RecompRomResult> {
+  return safeInvoke("set_recomp_rom", { id, path }, onlyInApp);
+}
+
+export function uninstallRecomp(id: string): Promise<void> {
+  return safeInvoke("uninstall_recomp", { id }, onlyInApp);
+}
+
+export function recompMods(id: string): Promise<RecompMods> {
+  return safeInvoke("recomp_mods", { id }, () => ({ dir: null, installed: [], online: [] }));
+}
+
+export function installRecompMod(id: string, name: string, owner: string, version: string): Promise<RecompMod[]> {
+  return safeInvoke("install_recomp_mod", { id, name, owner, version }, onlyInApp);
+}
+
+export function toggleRecompMod(id: string, file: string, enabled: boolean): Promise<RecompMod[]> {
+  return safeInvoke("toggle_recomp_mod", { id, file, enabled }, onlyInApp);
+}
+
+export function removeRecompMod(id: string, file: string): Promise<RecompMod[]> {
+  return safeInvoke("remove_recomp_mod", { id, file }, onlyInApp);
+}
+
+export function addRecompModFile(id: string, path: string): Promise<RecompMod[]> {
+  return safeInvoke("add_recomp_mod_file", { id, path }, onlyInApp);
+}
+
 export function catalogShelves(): Promise<CatalogShelf[]> {
   return safeInvoke("catalog_shelves", undefined, () => []);
 }
@@ -2046,8 +2108,28 @@ export function catalogDetails(appId: number): Promise<CatalogDetails | null> {
   return safeInvoke("catalog_details", { appId }, () => null);
 }
 
-export function catalogDownloadOptions(appId: number, title: string): Promise<DownloadOption[]> {
-  return safeInvoke("catalog_download_options", { appId, title }, () => []);
+export function catalogDownloadOptions(appId: number | null, title: string, platform: string | null = null): Promise<DownloadOption[]> {
+  return safeInvoke("catalog_download_options", { appId, title, platform }, () => []);
+}
+
+const nothingFound = (filters: CatalogFilters): CatalogFound => ({
+  total: 0,
+  page: filters.page,
+  pageSize: 30,
+  items: [],
+  facets: { years: [], genres: [], tags: [], features: [], players: [0, 0, 0], platforms: [], sources: [], developers: [], developersTotal: 0, publishers: [], publishersTotal: 0 },
+});
+
+export function catalogBrowse(filters: CatalogFilters): Promise<CatalogFound> {
+  return safeInvoke("catalog_browse", { filters }, () => nothingFound(filters));
+}
+
+export function catalogCards(appIds: number[]): Promise<StoreCard[]> {
+  return safeInvoke("catalog_cards", { appIds }, () => []);
+}
+
+export function catalogRefresh(): Promise<boolean> {
+  return safeInvoke("catalog_refresh", undefined, () => false);
 }
 
 export function addDownloadToLibrary(downloadId: string, path: string, title: string): Promise<GameRecord> {

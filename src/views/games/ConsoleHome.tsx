@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { compareLocale, formatNumber, formatTime, locale, t, type TranslationKey } from "../../i18n";
 import {
-  Bell, House, Headphones, Blocks, Clock3, Ellipsis, Gamepad2, Grid2X2, Images, LibraryBig, MicOff,
+  Bell, House, Headphones, Blocks, Clock3, Download, Ellipsis, Gamepad2, Grid2X2, Images, LibraryBig, MicOff,
   MonitorCog, Search, Settings, Trophy, Users, UserRound, Clapperboard,
 } from "lucide-preact";
 import { focusById, focusedId, useFocusable } from "../../nav/focus";
@@ -29,6 +29,7 @@ type ConsoleTab = { id:string; labelKey:TranslationKey; icon?:typeof House };
 const xboxTabs: ConsoleTab[] = [
   { id:"inicio", labelKey:"nav.home", icon:House },
   { id:"biblioteca", labelKey:"nav.myGames", icon:LibraryBig },
+  { id:"baixar", labelKey:"nav.getGames", icon:Download },
   { id:"apps", labelKey:"nav.applications", icon:Grid2X2 },
   { id:"conquistas", labelKey:"nav.achievements", icon:Trophy },
   { id:"midia", labelKey:"nav.media", icon:Images },
@@ -37,6 +38,7 @@ const xboxTabs: ConsoleTab[] = [
 const psTabs: ConsoleTab[] = [
   { id:"inicio", labelKey:"nav.games" },
   { id:"biblioteca", labelKey:"nav.library" },
+  { id:"baixar", labelKey:"nav.getGames" },
   { id:"midia", labelKey:"nav.media" },
   { id:"welcome", labelKey:"nav.more" },
 ];
@@ -143,6 +145,7 @@ function GameTile({ game, active }: { game: GameRecord; active: boolean }) {
 
 function Xbox({ games, current, openSection }: RowProps) {
   const shortcuts = [
+    { id:"get", label:t("nav.getGames"), icon:Download, go:()=>openSection("baixar") },
     { id:"media", label:t("nav.media"), icon:Clapperboard, go:()=>openSection("midia") },
     { id:"voice", label:t("nav.friends"), icon:Users, go:social },
     { id:"gallery", label:t("game.captures"), icon:Images, go:gallery },

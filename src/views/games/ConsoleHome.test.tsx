@@ -76,8 +76,8 @@ describe("telas de console", () => {
     expect(root.querySelector(".collection-grid")).toBeNull();
   });
   for (const [themeId,tabs] of [
-    ["orbita",["inicio","biblioteca","apps","conquistas","midia","voice"]],
-    ["lumen",["inicio","biblioteca","midia","welcome"]],
+    ["orbita",["inicio","biblioteca","baixar","apps","conquistas","midia","voice"]],
+    ["lumen",["inicio","biblioteca","baixar","midia","welcome"]],
   ] as const) {
     it(`${themeId}: L1/R1 percorrem só as abas na ordem do cabeçalho, nos dois sentidos`, () => {
       initRouter("home");
@@ -108,14 +108,14 @@ describe("telas de console", () => {
     });
   }
 
-  it("mostra bateria do controle no cabeçalho de console e atalho Downloads na Biblioteca", () => {
+  it("mostra bateria do controle no cabeçalho de console, com Baixar jogos ao lado da Biblioteca", () => {
     initRouter("home");
     controllerBattery.value = [{ slot: 0, source: "battery", level: "medium", percent: 55, name: "DualSense", exactPercent: true }];
     settings.value = { ...defaults, themeId: "orbita", layoutOverride: "" };
     homeSection.value = "biblioteca";
     act(() => render(<Outlet screens={{ home: HomeScreen }} />, root));
     expect(root.querySelector(".pad-header .pad-battery")?.textContent).toContain("55%");
-    expect(root.querySelector('[data-focus-id="flt:downloads"]')).not.toBeNull();
+    expect(root.querySelector('[data-focus-id="dock:baixar"]')).not.toBeNull();
     controllerBattery.value = [];
   });
 });

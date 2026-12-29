@@ -1,4 +1,5 @@
 import { searchGames } from "./search";
+import { rememberUndo } from "./undo";
 import { computed, effect, signal } from "@preact/signals";
 import * as api from "../api/tauri";
 import { applyLanguageSetting, compareLocale, formatNumber, localizeError, setSystemLocale, t } from "../i18n";
@@ -45,7 +46,7 @@ import { achievementPct, lastPlayed, playTime } from "./gameStats";
 export type GameSortMode = "recent" | "title" | "playtime" | "achievements" | "rating";
 
 // Local persistence helpers (collections)
-function loadLocalJson<T>(key: string, fallback: T): T {
+export function loadLocalJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
   try {
     const raw = window.localStorage.getItem(key);
@@ -55,7 +56,7 @@ function loadLocalJson<T>(key: string, fallback: T): T {
   }
 }
 
-function saveLocalJson<T>(key: string, data: T): void {
+export function saveLocalJson<T>(key: string, data: T): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(key, JSON.stringify(data));
@@ -351,8 +352,8 @@ let pendingSave: Promise<ShellSettings> | undefined;
 
 export async function updateSettingsPatch(patch: Partial<ShellSettings>): Promise<ShellSettings> {
   // Onboarding, the quick menu and Settings must activate the same console layout.
-  if (patch.themeId && patch.themeId !== settings.value.themeId && ["orbita", "lumen", "nuke"].includes(patch.themeId)) {
-    patch = { layoutOverride: "", ...(patch.themeId !== "nuke" && { wallpaperMode: patch.themeId === "lumen" ? "focus" : "dynamic" }), ...patch };
+  if (patch.themeId && patch.themeId !== settings.value.themeId && ["orbita", "lumen", "nuke", "mesa"].includes(patch.themeId)) {
+    patch = { layoutOverride: "", ...(patch.themeId !== "nuke" && { wallpaperMode: patch.themeId === "lumen" ? "focus" : patch.themeId === "mesa" ? "theme" : "dynamic" }), ...patch };
   }
   savedSettings ??= settings.value;
   const next: ShellSettings = { ...settings.value, ...patch };
@@ -401,11 +402,27 @@ export async function saveGameRecord(game: GameRecord): Promise<GameRecord> {
   return saved;
 }
 
+async function setGameField(gameId: string, patch: Partial<GameRecord>): Promise<void> {
+  const now = games.peek().find((g) => g.id === gameId);
+  if (now) await saveGameRecord({ ...now, ...patch });
+}
+
+/** Out of the library, or back to it. Can be undone. */
+export async function setGameHidden(gameId: string, hidden: boolean): Promise<void> {
+  const target = games.peek().find((g) => g.id === gameId);
+  if (!target || target.hidden === hidden) return;
+  await setGameField(gameId, { hidden });
+  rememberUndo(target.title, () => setGameField(gameId, { hidden: !hidden }));
+}
+
 export async function toggleFavoriteGame(gameId: string): Promise<void> {
   const target = games.value.find((g) => g.id === gameId);
   if (!target) return;
   soundEngine.playConfirm();
-  await saveGameRecord({ ...target, favorite: !target.favorite });
+  const favorite = !target.favorite;
+  await saveGameRecord({ ...target, favorite });
+  // The record may have changed meanwhile: only this field goes back.
+  rememberUndo(target.title, () => setGameField(gameId, { favorite: !favorite }));
 }
 
 let rescanQueued = false;

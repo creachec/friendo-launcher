@@ -28,6 +28,8 @@ export type InputSource = "gamepad" | "keyboard" | "pointer";
 
 export const inputSource = signal<InputSource>("keyboard");
 export const padFamily = signal<PadFamily>("xbox");
+/** A controller was used at least once: until then, hints show keyboard keys. */
+export const padSeen = signal(false);
 export const lastInputAt = signal<number>(Date.now());
 
 export interface RustGamepadEvent {
@@ -66,6 +68,7 @@ export interface InputOptions {
 
 function setSource(source: InputSource): void {
   lastInputAt.value = Date.now();
+  if (source === "gamepad") padSeen.value = true;
   if (inputSource.value !== source) {
     inputSource.value = source;
     if (typeof document !== "undefined") document.documentElement.dataset.input = source;

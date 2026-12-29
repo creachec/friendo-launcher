@@ -244,7 +244,7 @@ describe("Barra Cruzada home (Onda theme)", () => {
       const current = mount.querySelector('.xb-cat[aria-current="page"]');
       expect(current?.textContent).toContain("Jogos");
       const titles = Array.from(mount.querySelectorAll(".xb-title")).map((e) => e.textContent);
-      expect(titles).toEqual(["Downloads", "Recente", "Antigo"]); // Downloads shortcut + last played first
+      expect(titles).toEqual(["Recente", "Antigo"]); // last played first; downloads have their own category
       expect(mount.textContent).toContain("1h jogadas");
     } finally {
       render(null, mount);
@@ -341,7 +341,7 @@ describe("v1.0.1 QA regressions", () => {
     await new Promise((r) => setTimeout(r, 20));
 
     // Focus another theme card: theme must NOT change on focus
-    const cristalBtn = Array.from(mount.querySelectorAll(".ob-theme")).find((b) =>
+    const cristalBtn = Array.from(mount.querySelectorAll(".theme-card")).find((b) =>
       b.textContent?.includes("Cristal"),
     ) as HTMLButtonElement | undefined;
     expect(cristalBtn).toBeTruthy();
@@ -362,19 +362,19 @@ describe("v1.0.1 QA regressions", () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(mount.textContent).toContain("Testar controle");
 
-    // Step 4 (Bibliotecas) -> Step 5 (Contas)
-    Array.from(mount.querySelectorAll("button"))
-      .find((b) => b.textContent?.includes("Próximo"))
-      ?.click();
-    await new Promise((r) => setTimeout(r, 20));
-    Array.from(mount.querySelectorAll("button"))
-      .find((b) => b.textContent?.includes("Próximo"))
-      ?.click();
-    await new Promise((r) => setTimeout(r, 20));
+    // Games -> Friendo Voice -> Accounts
+    const next = async () => {
+      mount.querySelector<HTMLButtonElement>('[data-focus-id="ob:next"]')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    await next();
+    await next();
+    expect(mount.textContent).toContain("só por convite");
+    expect(mount.textContent).toContain("@binhoc");
+    expect(mount.textContent).not.toContain("servidor próprio");
+    await next();
 
     const text = mount.textContent ?? "";
-    expect(text).toContain("Friendo Voice");
-    expect(text).not.toContain("servidor próprio");
     expect(text).toContain("SteamGridDB");
     expect(text).toContain("IGDB");
     expect(text).toContain("Como pegar a chave do SteamGridDB?");

@@ -3,10 +3,13 @@ import {
   AppWindow,
   Bell,
   BookOpen,
+  Compass,
   Download,
   Gamepad2,
   Headphones,
   Images,
+  Joystick,
+  Layers,
   LibraryBig,
   MonitorPlay,
   Music,
@@ -14,10 +17,12 @@ import {
   Palette,
   RefreshCw,
   Settings,
+  Sofa,
   Trophy,
   UserRound,
   Users,
   Volume2,
+  WandSparkles,
   Wrench,
 } from "lucide-preact";
 import type { GameRecord } from "../../types";
@@ -40,6 +45,8 @@ import { stageGameId } from "../../shell/stage";
 import { connected, friendsOnline, guilds, loadGuilds } from "../../social/socialService";
 import { TopBar } from "../../ui/TopBar";
 import { activeDownloadsCount } from "../../state/downloads";
+import { presetFilters } from "../../state/catalog";
+import { steamActive } from "../../state/steam";
 import { iconStroke } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameOptions, playGame, scanLibraries } from "./gameActions";
@@ -73,6 +80,7 @@ interface XbCategory {
 
 const XB_CATEGORY_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: Icon }> = [
   { id: "inicio", labelKey: "nav.games", icon: Gamepad2 },
+  { id: "baixar", labelKey: "nav.getGames", icon: Download },
   { id: "conquistas", labelKey: "nav.achievements", icon: Trophy },
   { id: "voice", labelKey: "nav.voice", icon: Headphones },
   { id: "midia", labelKey: "nav.media", icon: Images },
@@ -120,9 +128,10 @@ function itemsFor(category: string): XbItem[] {
         (a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || compareLocale(a.sortKey, b.sortKey),
       );
       const activeDownloads = activeDownloadsCount.value;
+      const getRow: XbItem = { id: "xb:get", title: t("nav.getGames"), meta: t("getGames.body"), icon: Download, hintConfirm: t("common.open"), onConfirm: () => (homeSection.value = "baixar") };
       const downloadsRow: XbItem = {
         id: "xb:downloads",
-        title: activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads"),
+        title: t("home.downloadsCount", { count: activeDownloads }),
         meta: t("home.downloadsMeta"),
         icon: Download,
         hintConfirm: t("common.open"),
@@ -137,10 +146,10 @@ function itemsFor(category: string): XbItem[] {
             icon: RefreshCw,
             onConfirm: () => void scanLibraries(),
           },
-          downloadsRow,
+          getRow,
         ];
       }
-      return [downloadsRow, ...list.map((g) => ({
+      return [...(activeDownloads ? [downloadsRow] : []), ...list.map((g) => ({
         id: `xb:g:${g.id}`,
         title: g.title,
         meta: gameMeta(g),
@@ -150,6 +159,25 @@ function itemsFor(category: string): XbItem[] {
         hintConfirm: t("common.play"),
         onConfirm: () => void playGame(g),
       }))];
+    }
+    case "baixar": {
+      const go = (id: string, title: string, meta: string, icon: Icon, section: string, before?: () => void): XbItem => ({
+        id: `xb:get:${id}`, title, meta, icon, hintConfirm: t("common.open"),
+        onConfirm: () => {
+          before?.();
+          pushScreen("downloads", { section });
+        },
+      });
+      const running = activeDownloadsCount.value + steamActive.value.length;
+      return [
+        go("explore", t("getGames.explore"), t("getGames.body"), Compass, "discover"),
+        go("couch", t("explore.couch"), t("getGames.couch"), Sofa, "discover", () => presetFilters({ players: 2 })),
+        go("steam", t("getGames.steamTitle"), t("getGames.steam"), LibraryBig, "steam"),
+        go("recomps", t("recomp.title"), t("getGames.recomp"), WandSparkles, "recomps"),
+        go("classics", t("getGames.classicsTitle"), t("getGames.classics"), Joystick, "discover", () => presetFilters({ mode: "consoles" })),
+        go("queue", running ? t("home.downloadsCount", { count: running }) : t("downloads.nav.queue"), t("home.downloadsMeta"), Download, "queue"),
+        go("sources", t("downloads.mySources"), t("downloads.mySourcesDesc"), Layers, "sources"),
+      ];
     }
     case "conquistas": {
       const summaries = [...achievements.value].filter((s) => s.total > 0).sort((a, b) => b.completionPct - a.completionPct);
@@ -306,6 +334,7 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     friendsOnline.value,
     isScanning.value,
     activeDownloadsCount.value,
+    steamActive.value,
   ]);
   const focusedItem = items.find((i) => i.id === focusedId.value) ?? null;
   const listRef = useRef<HTMLDivElement>(null);

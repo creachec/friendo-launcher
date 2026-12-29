@@ -1,0 +1,106 @@
+/* The opening. The first frame is only the dot; the rest waits for the data
+   (data-kind). On the very first run the mark ends where the setup shows it. */
+.boot { position: fixed; inset: 0; z-index: 500; overflow: hidden; background: #0a0b0e; color: #f3e6d1; cursor: pointer; transition: opacity 320ms cubic-bezier(0.2, 0.8, 0.2, 1); --go: cubic-bezier(0.2, 0.8, 0.2, 1); }
+.boot[data-out] { opacity: 0; }
+.boot[data-kind="first"][data-out] { opacity: 1; }
+.boot[data-hydrated="false"] { cursor: default; }
+.boot-ribbon, .onb-ribbon { position: absolute; left: 50%; top: 50%; width: 170vmax; height: 19vmax; margin: -9.5vmax 0 0 -85vmax; rotate: -45deg; background: linear-gradient(180deg, transparent, #5c0d1a 8%, #b8203a 34%, #f0687c 50%, #b8203a 62%, #5c0d1a 92%, transparent); }
+.boot-ribbon { opacity: 0; clip-path: inset(0 100% 0 0); }
+.boot-mark { position: absolute; left: 50%; top: 50%; width: 9rem; height: 9rem; translate: -50% -50%; overflow: visible; }
+.boot-ring { stroke: currentColor; stroke-width: 4; stroke-dasharray: 1; stroke-dashoffset: 1; rotate: -90deg; transform-origin: 24px 24px; }
+.boot-plus { stroke: currentColor; stroke-width: 7; scale: 0; transform-origin: 24px 24px; }
+.boot-dot { fill: #d8304b; transform-origin: 24px 24px; animation: boot-dot 1s var(--go) both; }
+@keyframes boot-dot { from { scale: 0.25; opacity: 0.4; } }
+.boot-word { position: absolute; left: 0; right: 0; top: calc(50% + 7rem); display: grid; gap: 0.5rem; text-align: center; opacity: 0; }
+.boot-word strong { font: 500 3.5rem/1.1 var(--fv2-font-serif); }
+.boot-word span { font-size: 1.4rem; color: #beb5a9; }
+.boot-skip { position: absolute; left: 50%; bottom: 2.5rem; translate: -50% 0; padding: 0.5rem 1.25rem; border-radius: 999px; font-size: 1.1rem; color: #beb5a9; }
+.boot-skip:hover { color: #f3e6d1; }
+
+.boot[data-kind="again"] { --t: 1; }
+.boot[data-kind="again"] .boot-ribbon { animation: boot-ribbon 900ms var(--go) both, boot-glow 2.2s ease-in-out both; }
+.boot[data-kind="again"] .boot-ring { animation: boot-ring 620ms 120ms var(--go) both; }
+.boot[data-kind="again"] .boot-plus { animation: boot-plus 380ms 600ms cubic-bezier(0.34, 1.45, 0.5, 1) both; }
+.boot[data-kind="again"] .boot-word { animation: boot-word 520ms 780ms var(--go) both; }
+
+.boot[data-kind="first"] .boot-ribbon { animation: boot-ribbon 1.1s 0.9s var(--go) both, boot-first-ribbon 1.1s 3s var(--go) forwards; }
+.boot[data-kind="first"] .boot-ring { animation: boot-ring 0.9s 1.9s var(--go) both; }
+.boot[data-kind="first"] .boot-plus { animation: boot-plus 420ms 2.55s cubic-bezier(0.34, 1.45, 0.5, 1) both; }
+.boot[data-kind="first"] .boot-mark { animation: boot-place 1s 3.1s cubic-bezier(0.6, 0, 0.2, 1) both; }
+.boot[data-kind="first"] .boot-word { animation: boot-word 500ms 2.7s var(--go) both, boot-word-out 260ms 3.4s forwards; }
+.boot[data-kind="still"] :is(.boot-ring, .boot-plus, .boot-word, .boot-dot) { animation: none; opacity: 1; scale: 1; stroke-dashoffset: 0; }
+
+@keyframes boot-ribbon { from { clip-path: inset(0 50% 0 50%); opacity: 0; } to { clip-path: inset(0); opacity: 0.92; } }
+@keyframes boot-glow { 50% { filter: brightness(1.25); } }
+@keyframes boot-ring { to { stroke-dashoffset: 0; } }
+@keyframes boot-plus { from { scale: 0; } to { scale: 1; } }
+@keyframes boot-word { from { opacity: 0; transform: translateY(0.75rem); } to { opacity: 1; transform: none; } }
+@keyframes boot-word-out { to { opacity: 0; } }
+@keyframes boot-place { to { left: calc(var(--pad-x) + 1.6rem); top: calc(var(--pad-y) + 1.75rem); width: 3.25rem; height: 3.25rem; } }
+@keyframes boot-first-ribbon { to { opacity: 0.4; left: 88%; } }
+
+/* ---------- Setup ---------- */
+.onb { position: absolute; inset: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; padding: var(--pad-y) var(--pad-x) calc(var(--pad-y) + var(--hints-band)); overflow: hidden; background: #0a0b0e; }
+html[data-mode="light"] .onb { background: var(--bg); }
+.onb-ribbon { left: 88%; opacity: 0.4; pointer-events: none; transition: opacity 500ms, left 700ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+.onb:not([data-step="0"]) .onb-ribbon { left: 112%; opacity: 0.2; }
+.onb > :not(.onb-ribbon) { position: relative; }
+.onb-head { display: flex; align-items: center; gap: 2.5rem; min-height: 3.5rem; }
+.onb-brand { display: flex; align-items: center; gap: 1.1rem; font: 500 1.9rem/1 var(--fv2-font-serif); white-space: nowrap; }
+.onb-brand .mark { width: 3.25rem; height: 3.25rem; }
+.onb-steps { display: flex; flex: 1; justify-content: center; gap: 2rem; margin: 0; padding: 0; list-style: none; font-size: 1.25rem; color: var(--text-dim); }
+.onb-steps li { padding-bottom: 0.4rem; border-bottom: 3px solid transparent; }
+.onb-steps li[data-state="now"] { color: var(--text); border-color: var(--accent); }
+.onb-steps li[data-state="done"] { color: var(--text); opacity: 0.7; }
+.onb-body { width: 100%; max-width: 108rem; margin: 0 auto; padding: 2.5rem 1rem; overflow-y: auto; scrollbar-width: none; animation: onb-in 420ms var(--ease-out) both; }
+.onb-body.center { display: grid; align-content: center; }
+.onb-title { margin: 0; font: 500 3.75rem/1.08 var(--fv2-font-serif); text-wrap: balance; }
+.onb-lead { max-width: 62rem; margin: 0.9rem 0 2.25rem; font-size: 1.5rem; line-height: 1.5; color: var(--text-dim); }
+.onb-nav { display: flex; gap: 1rem; justify-content: flex-end; width: 100%; max-width: 108rem; margin: 0 auto; padding: 1.25rem 1rem 0; }
+.onb-nav > :first-child:not(:only-child) { margin-right: auto; }
+@keyframes onb-in { from { opacity: 0; transform: translateY(0.5rem); } }
+
+.onb-places { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; max-width: min(100%, calc((100vh - 41rem) * 3.55)); min-width: 70rem; }
+.onb-place { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 1rem; text-align: left; transition: box-shadow var(--dur), scale var(--dur) var(--ease-out); animation: onb-in 480ms var(--ease-out) both; }
+.onb-place + .onb-place { animation-delay: 90ms; }
+.onb-place img { width: 100%; height: 100%; object-fit: cover; }
+.onb-place::after { content: ""; position: absolute; inset: 35% 0 0; background: linear-gradient(transparent, rgba(5, 6, 8, 0.94)); }
+.onb-place > span { position: absolute; z-index: 1; left: 2rem; right: 2rem; bottom: 1.6rem; color: #f3e6d1; }
+.onb-place strong { display: flex; align-items: center; gap: 0.8rem; font: 500 2.75rem/1.2 var(--fv2-font-serif); }
+.onb-place strong svg { width: 2rem; height: 2rem; }
+.onb-place small { display: block; margin-top: 0.3rem; font-size: 1.35rem; line-height: 1.45; color: #d9cebd; }
+.onb-place[data-focused] { box-shadow: 0 0 0 2px #0a0b0e, 0 0 0 6px var(--focus), 0 1.5rem 3rem rgba(0, 0, 0, 0.5); scale: 1.015; }
+.onb-lang { max-width: 40rem; margin-top: 2rem; }
+.onb-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 3rem; align-items: start; }
+.onb-cols .ob-pad { margin-top: 0; }
+.onb .theme-gallery { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.onb-covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); grid-template-rows: auto; gap: 0.9rem; max-height: 27rem; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+.onb-covers img { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 0.5rem; animation: onb-in 420ms var(--ease-out) both; }
+.onb-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Friendo Voice for who is not in it ---------- */
+.voice-gate { position: relative; display: grid; align-content: end; min-height: min(34rem, 60vh); margin: 0 var(--pad-x); padding: 3rem; overflow: hidden; border-radius: var(--r-panel); color: #f3e6d1; }
+.voice-gate > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.voice-gate::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, rgba(5, 6, 8, 0.94) 10%, rgba(5, 6, 8, 0.72) 48%, transparent 90%); }
+.voice-gate > div { position: relative; z-index: 1; max-width: 50rem; }
+.voice-gate h1 { margin: 0.75rem 0 0; font: 500 3.25rem/1.1 var(--fv2-font-serif); text-wrap: balance; }
+.voice-gate p { margin: 1rem 0 0; font-size: 1.45rem; line-height: 1.5; color: #d9cebd; }
+.voice-gate .hero-actions { flex-wrap: wrap; margin-top: 2rem; }
+.voice-gate .btn:not(.btn-primary) { color: var(--text); }
+.voice-tag { display: inline-block; padding: 0.25rem 0.8rem; border-radius: 999px; background: #d8304b; color: #fff; font-size: 1.15rem; font-weight: 700; }
+.onb .voice-gate, .page .voice-gate { margin: 0 0 2rem; }
+.onb .voice-gate { min-height: 26rem; }
+
+/* ---------- Tour ---------- */
+.tour-hole { position: absolute; border-radius: 0.8rem; box-shadow: 0 0 0 3px var(--focus), 0 0 0 200vmax rgba(5, 6, 8, 0.74); transition: left 280ms var(--ease-out), top 280ms var(--ease-out), width 280ms var(--ease-out), height 280ms var(--ease-out); pointer-events: none; }
+.tour-hole[data-none] { box-shadow: 0 0 0 200vmax rgba(5, 6, 8, 0.74); }
+.tour-catch { position: absolute; inset: 0; }
+.tour-card { position: absolute; width: 42rem; max-width: calc(100vw - 4rem); padding: 2rem 2.25rem; transition: left 280ms var(--ease-out), top 280ms var(--ease-out); }
+.tour-card h2 { margin: 0.4rem 0 0; font: 500 2.4rem/1.15 var(--fv2-font-serif); text-wrap: balance; }
+.tour-card p { margin: 0.8rem 0 0; font-size: 1.4rem; line-height: 1.55; color: var(--text-dim); }
+.tour-card p .glyph { margin: 0 0.15rem; vertical-align: middle; }
+.tour-card footer { display: flex; align-items: center; gap: 0.75rem; margin-top: 1.75rem; }
+.tour-card .btn { min-height: 3.4rem; padding: 0 1.5rem; }
+.tour-dots { display: flex; gap: 0.5rem; margin-right: auto; }
+.tour-dots i { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--border); }
+.tour-dots i[data-on] { background: var(--accent); }
