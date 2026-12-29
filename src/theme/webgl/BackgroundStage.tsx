@@ -244,7 +244,7 @@ export function BackgroundStage(props: BackgroundStageProps) {
         antialias: false,
         depth: false,
         stencil: false,
-        powerPreference: performanceMode === "performance" ? "low-power" : "high-performance",
+        powerPreference: "high-performance",
       });
     } catch {
       gl = null;
@@ -306,13 +306,13 @@ export function BackgroundStage(props: BackgroundStageProps) {
         canvas.height = 1;
         return;
       }
-      const maxDpr = cfg.performanceMode === "performance" ? 1 : cfg.performanceMode === "auto" ? 1.5 : 2;
-      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-      // The soft procedural background doesn't need a full-size 4K buffer.
-      const maxWidth = cfg.performanceMode === "performance" ? 1280 : cfg.performanceMode === "auto" ? 1440 : 1920;
-      const scale = Math.min(1, maxWidth / Math.max(1, window.innerWidth * dpr));
-      const w = Math.max(1, Math.floor(window.innerWidth * dpr * scale));
-      const h = Math.max(1, Math.floor(window.innerHeight * dpr * scale));
+      const dpr = window.devicePixelRatio || 1;
+      const maxTex = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 4096;
+      const rawW = Math.max(1, Math.floor(window.innerWidth * dpr));
+      const rawH = Math.max(1, Math.floor(window.innerHeight * dpr));
+      const scale = Math.min(1, maxTex / Math.max(rawW, rawH));
+      const w = Math.max(1, Math.floor(rawW * scale));
+      const h = Math.max(1, Math.floor(rawH * scale));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -343,45 +343,42 @@ export function BackgroundStage(props: BackgroundStageProps) {
         return;
       }
 
-      // Keep the interface at native refresh, redraw the slow backdrop separately.
-      const minDelta = cfg.performanceMode === "auto" || cfg.performanceMode === "performance" ? 32 : 16;
-      if (now - lastDrawTs >= minDelta) {
-        lastDrawTs = now;
-        const t = (now - startTs) * 0.001;
-        const cState = colorLerpRef.current;
-        if (palette !== cfg.theme) {
-          palette = cfg.theme;
-          targets = {
-            bg: hexToRgbNormalized(palette.bgBase),
-            a: hexToRgbNormalized(palette.waveColorA),
-            b: hexToRgbNormalized(palette.waveColorB),
-            c: hexToRgbNormalized(palette.waveColorC),
-            p: hexToRgbNormalized(palette.particleColor),
-            isLight: palette.isLight ? 1 : 0,
-          };
-        }
-        const k = minDelta === 32 ? 0.154 : 0.08;
-        lerp3(cState.bg, targets.bg, k);
-        lerp3(cState.a, targets.a, k);
-        lerp3(cState.b, targets.b, k);
-        lerp3(cState.c, targets.c, k);
-        lerp3(cState.p, targets.p, k);
-        cState.isLight += (targets.isLight - cState.isLight) * k;
-
-        gl!.useProgram(prog);
-        gl!.bindVertexArray(vao);
-        gl!.uniform2f(locRes, canvas.width, canvas.height);
-        gl!.uniform1f(locTime, t);
-        gl!.uniform1f(locParticles, cfg.particlesEnabled ? 1.0 : 0.0);
-        gl!.uniform1f(locCrt, cfg.crtDimEnabled ? 1.0 : 0.0);
-        gl!.uniform1f(locLight, cState.isLight);
-        gl!.uniform3fv(locBg, cState.bg);
-        gl!.uniform3fv(locWaveA, cState.a);
-        gl!.uniform3fv(locWaveB, cState.b);
-        gl!.uniform3fv(locWaveC, cState.c);
-        gl!.uniform3fv(locPart, cState.p);
-        gl!.drawArrays(gl!.TRIANGLES, 0, 6);
+      const dt = lastDrawTs ? Math.min(0.05, (now - lastDrawTs) * 0.001) : 1 / 60;
+      lastDrawTs = now;
+      const t = (now - startTs) * 0.001;
+      const cState = colorLerpRef.current;
+      if (palette !== cfg.theme) {
+        palette = cfg.theme;
+        targets = {
+          bg: hexToRgbNormalized(palette.bgBase),
+          a: hexToRgbNormalized(palette.waveColorA),
+          b: hexToRgbNormalized(palette.waveColorB),
+          c: hexToRgbNormalized(palette.waveColorC),
+          p: hexToRgbNormalized(palette.particleColor),
+          isLight: palette.isLight ? 1 : 0,
+        };
       }
+      const k = 1 - Math.exp(-dt * 5);
+      lerp3(cState.bg, targets.bg, k);
+      lerp3(cState.a, targets.a, k);
+      lerp3(cState.b, targets.b, k);
+      lerp3(cState.c, targets.c, k);
+      lerp3(cState.p, targets.p, k);
+      cState.isLight += (targets.isLight - cState.isLight) * k;
+
+      gl!.useProgram(prog);
+      gl!.bindVertexArray(vao);
+      gl!.uniform2f(locRes, canvas.width, canvas.height);
+      gl!.uniform1f(locTime, t);
+      gl!.uniform1f(locParticles, cfg.particlesEnabled ? 1.0 : 0.0);
+      gl!.uniform1f(locCrt, cfg.crtDimEnabled ? 1.0 : 0.0);
+      gl!.uniform1f(locLight, cState.isLight);
+      gl!.uniform3fv(locBg, cState.bg);
+      gl!.uniform3fv(locWaveA, cState.a);
+      gl!.uniform3fv(locWaveB, cState.b);
+      gl!.uniform3fv(locWaveC, cState.c);
+      gl!.uniform3fv(locPart, cState.p);
+      gl!.drawArrays(gl!.TRIANGLES, 0, 6);
 
       rafId = window.requestAnimationFrame(draw);
     };

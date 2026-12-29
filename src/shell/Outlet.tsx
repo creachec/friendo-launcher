@@ -69,6 +69,7 @@ export function Outlet({ screens }: { screens: ScreenRegistry }) {
             data-screen-key={entry.key}
             data-screen-id={entry.id}
             data-vis={v}
+            data-overlay={entry.overlay ? "" : undefined}
             inert={v !== "active"}
             aria-hidden={v !== "active"}
           >

@@ -1,17 +1,23 @@
 import { useEffect, useState } from "preact/hooks";
 import { playModeBadges } from "../../state/playModes";
-import { Clock3, Download, Heart, HeartOff, Image as ImageIcon, MoreHorizontal, Play, Star, Trophy, Users, Video } from "lucide-preact";
-import type { GameInsights, GameRecord } from "../../types";
+import {
+  Clock3, CloudUpload, Download, Gamepad2, HardDrive, Heart, HeartOff, Image as ImageIcon,
+  MoreHorizontal, PauseCircle, Play, SlidersHorizontal, Star, Trophy, Users, Video,
+} from "lucide-preact";
+import type { GameInsights, GameRecord, SavesState } from "../../types";
 import type { ScreenProps } from "../../shell/Outlet";
 import * as api from "../../api/tauri";
 import { formatDate, t } from "../../i18n";
 import { useFocusable } from "../../nav/focus";
-import { pushScreen } from "../../nav/router";
+import { pushScreen, topScreen } from "../../nav/router";
 import { stageGameId } from "../../shell/stage";
-import { formatPlayTime, games, settings, providerDisplayName, resolveGameArtwork, toggleFavoriteGame } from "../../state/appStore";
+import { emulators, formatPlayTime, games, settings, providerDisplayName, resolveGameArtwork, toggleFavoriteGame } from "../../state/appStore";
 import { downloadSources } from "../../state/downloads";
+import { sizeLabel } from "../../state/organizer";
 import { useHints } from "../../ui/hints";
+import { Clip, useGameClip } from "../downloads/catalogUi";
 import { launchingGameId, openEditMedia, openGameOptions, playedWhen, playGame } from "./gameActions";
+import { readableBackupDate } from "./GameSavesScreen";
 import { achievements, lastPlayed as statLastPlayed, playTime } from "../../state/gameStats";
 
 const PLATFORM_NAME: Record<string, string> = { steam: "Steam", xbox: "Xbox", nintendo: "Nintendo" };
@@ -36,12 +42,50 @@ function Shot(p: { id: string; src: string; onOpen: () => void }) {
   );
 }
 
+function BeforePlayAction(p: {
+  id: string;
+  icon: typeof Play;
+  label: string;
+  value: string;
+  hint: string;
+  onConfirm: () => void;
+}) {
+  const { ref, props } = useFocusable<HTMLButtonElement>({ id: p.id, group: "game-before", onConfirm: p.onConfirm });
+  const I = p.icon;
+  return (
+    <button ref={ref} {...props} type="button" class="before-item before-action" data-hint-confirm={p.hint}>
+      <I aria-hidden="true" />
+      <span class="before-copy">
+        <span class="before-label">{p.label}</span>
+        <span class="before-value">{p.value}</span>
+      </span>
+    </button>
+  );
+}
+
+function BeforePlayStat(p: { icon: typeof Play; label: string; value: string }) {
+  const I = p.icon;
+  return (
+    <div class="before-item">
+      <I aria-hidden="true" />
+      <span class="before-copy">
+        <span class="before-label">{p.label}</span>
+        <span class="before-value">{p.value}</span>
+      </span>
+    </div>
+  );
+}
+
 /** Game page: big art, Jogar first, then everything else about the game. */
 export function GamePage({ entry }: ScreenProps) {
   const game = games.value.find((g) => g.id === entry.params.gameId) as GameRecord | undefined;
+  const active = topScreen.value.key === entry.key;
   const [insights, setInsights] = useState<GameInsights | null>(null);
   const [downloadCount, setDownloadCount] = useState(0);
+  const [savesInfo, setSavesInfo] = useState<{ of: string; state: SavesState } | null>(null);
+  const [storageInfo, setStorageInfo] = useState<{ of: string; info: api.InstallInfo | null } | null>(null);
   const sources = downloadSources.value;
+  const clip = useGameClip(game, { active, delayMs: 250 });
 
   // Only with sources the user added; the button shows up when one of them has the game.
   useEffect(() => {
@@ -62,6 +106,16 @@ export function GamePage({ entry }: ScreenProps) {
       .fetchGameInsights(game.id)
       .then((r) => alive && setInsights(r))
       .catch(() => {});
+    if (game.provider !== "windows_app") {
+      void api
+        .savesState(game.id)
+        .then((st) => alive && setSavesInfo({ of: game.id, state: st }))
+        .catch(() => {});
+      void api
+        .gameStorage(game.id)
+        .then((info) => alive && setStorageInfo({ of: game.id, info }))
+        .catch(() => {});
+    }
     if (api.isTauriRuntime() && game.provider !== "windows_app" && game.scrapeState !== "scraped") {
       api
         .scrapeGameMedia(game.id, "auto")
@@ -77,6 +131,19 @@ export function GamePage({ entry }: ScreenProps) {
       alive = false;
     };
   }, [game?.id]);
+
+  // Refresh save summary when returning to GamePage (e.g. right after backing up saves).
+  useEffect(() => {
+    if (!active || !game || game.provider === "windows_app") return;
+    let alive = true;
+    void api
+      .savesState(game.id)
+      .then((st) => alive && setSavesInfo({ of: game.id, state: st }))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [active, game?.id]);
 
   useHints([
     { action: "options", label: t("common.options") },
@@ -107,10 +174,41 @@ export function GamePage({ entry }: ScreenProps) {
   const description = game.description || insights?.wikipediaSummary;
   const common = { onOptions: () => openGameOptions(game), onSelect: () => openEditMedia(game) };
 
+  // Real pre-play facts ("Antes de jogar"): only show values backed by real local data.
+  const currentSaves = savesInfo?.of === game.id ? savesInfo.state : null;
+  const backupCount = currentSaves?.backups.length ?? 0;
+  const latestBackup = currentSaves?.backups.reduce((m, b) => Math.max(m, b.createdAt), 0) || null;
+  const savesValue = currentSaves
+    ? backupCount > 0
+      ? [
+          t("game.beforePlayBackups", { count: backupCount }),
+          latestBackup ? readableBackupDate(latestBackup) : null,
+          currentSaves.auto ? t("game.beforePlayBackupAuto") : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : currentSaves.auto && currentSaves.folders.length > 0
+        ? t("game.beforePlayBackupAuto")
+        : t("game.beforePlayNoBackup")
+    : null;
+  const currentStorage = storageInfo?.of === game.id ? storageInfo.info : null;
+  const installBytes = currentStorage && !currentStorage.shared && currentStorage.bytes ? sizeLabel(currentStorage.bytes) : null;
+  const emulatorName =
+    game.provider === "emulator" && game.emulatorId
+      ? emulators.value.find((e) => e.id === game.emulatorId)?.name ?? null
+      : null;
+  const launchArgs = (settings.value.launchOptions[game.id] ?? "").trim();
+  const hudPauseOn = (settings.value.hudPauseGameIds ?? []).includes(game.id);
+  const remainingAch = ach && ach.total > 0 ? Math.max(0, ach.total - ach.earned) : null;
+  const hasBeforePlay = Boolean(savesValue || installBytes || emulatorName || launchArgs || hudPauseOn || remainingAch !== null);
+
   return (
     <div class="page game-page">
-      {hero && <div class="game-page-art" style={{ backgroundImage: `url("${hero}")` }} />}
-      <div class="game-page-scrim" />
+      <div class="game-page-media" aria-hidden="true">
+        {hero && <div class="game-page-art" style={{ backgroundImage: `url("${hero}")` }} />}
+        {clip && <Clip key={`${game.id}:${clip}`} src={clip} paused={!active} class="game-page-clip" />}
+      </div>
+      <div class="game-page-scrim" data-video={clip ? "" : undefined} />
       <div class="page-body game-page-body" data-focus-region="content" data-scroll-pad-y="4rem">
         <header class="game-head">
           <span class="t-label">
@@ -203,6 +301,34 @@ export function GamePage({ entry }: ScreenProps) {
               <span style={{ width: `${pct}%` }} />
             </div>
           )}
+          {hasBeforePlay && (
+            <section class="before-play" aria-label={t("game.beforePlay")}>
+              <span class="before-kicker t-label">{t("game.beforePlay")}</span>
+              <div class="before-grid">
+                {savesValue && (
+                  <BeforePlayAction
+                    id="gp:saves"
+                    icon={CloudUpload}
+                    label={t("gameOptions.saveBackups")}
+                    value={savesValue}
+                    hint={t("common.open")}
+                    onConfirm={() => pushScreen("game-saves", { gameId: game.id }, { single: false })}
+                  />
+                )}
+                {remainingAch !== null && (
+                  <BeforePlayStat
+                    icon={Trophy}
+                    label={t("nav.achievements")}
+                    value={remainingAch === 0 ? t("game.beforePlayAllAch") : t("game.beforePlayRemainingAch", { count: remainingAch })}
+                  />
+                )}
+                {installBytes && <BeforePlayStat icon={HardDrive} label={t("game.beforePlaySize")} value={installBytes} />}
+                {emulatorName && <BeforePlayStat icon={Gamepad2} label={t("game.beforePlayEmulator")} value={emulatorName} />}
+                {launchArgs && <BeforePlayStat icon={SlidersHorizontal} label={t("game.beforePlayLaunchArgs")} value={launchArgs} />}
+                {hudPauseOn && <BeforePlayStat icon={PauseCircle} label={t("game.beforePlayHudPause")} value={t("game.beforePlayHudPauseOn")} />}
+              </div>
+            </section>
+          )}
         </header>
 
         {shots.length > 0 && (
@@ -273,7 +399,7 @@ function GameButton(p: {
   });
   const I = p.icon;
   return (
-    <button ref={ref} {...props} type="button" class={`btn ${p.primary ? "btn-primary" : ""}`} data-hint-confirm={p.label}>
+    <button ref={ref} {...props} type="button" class={`btn ${p.primary ? "btn-primary gp-play" : ""}`} data-hint-confirm={p.label}>
       <I aria-hidden="true" />
       {p.label}
     </button>

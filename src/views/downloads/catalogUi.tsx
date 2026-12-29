@@ -5,8 +5,8 @@ import * as api from "../../api/tauri";
 import { t } from "../../i18n";
 import { useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
-import { libraryGames, settings } from "../../state/appStore";
-import { coverFallback, presetFilters, storeCards } from "../../state/catalog";
+import { libraryGames, settings, standbyActive } from "../../state/appStore";
+import { askStoreFor, coverFallback, presetFilters, storeCards } from "../../state/catalog";
 import type { CatalogCard, CatalogGame, GameRecord } from "../../types";
 import { openMenu, type MenuItem } from "../../ui/MenuSheet";
 import { openGameDetails } from "../games/gameActions";
@@ -33,13 +33,84 @@ export function cardOf(g: CatalogGame): CatalogCard {
 
 export const openCatalogGame = (card: CatalogCard) => pushScreen("catalog-game", { card }, { single: false });
 
+const osReduceMotion = (): boolean =>
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Reactive reduced-motion preference: honors both app setting and OS accessibility setting. */
+export function useReducedMotion(): boolean {
+  const appReduce = settings.value.reduceMotion;
+  const [sysReduce, setSysReduce] = useState(osReduceMotion);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setSysReduce(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setSysReduce(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  return appReduce || sysReduce;
+}
+
+/** Steam appId for a library game, when it can load clips from `storeCards`. */
+export function gameSteamAppId(game: GameRecord | null | undefined): number | null {
+  if (!game || game.provider !== "steam") return null;
+  const id = Number(game.providerGameId);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * Resolves a silent gameplay clip from `storeCards` for `game` only while `active`
+ * and after focus settles, preventing stale videos when focus moves quickly.
+ */
+export function useGameClip(
+  game: GameRecord | null | undefined,
+  opts: { active: boolean; delayMs?: number },
+): string | null {
+  const reduced = useReducedMotion();
+  const standby = standbyActive.value;
+  const appId = gameSteamAppId(game);
+  const gameId = game?.id ?? null;
+  const [settled, setSettled] = useState<{ gameId: string; appId: number } | null>(null);
+  const canPlay = opts.active && !reduced && !standby && appId !== null && gameId !== null;
+  const delay = opts.delayMs ?? 450;
+
+  useEffect(() => {
+    if (!canPlay || !gameId || appId === null) {
+      setSettled(null);
+      return;
+    }
+    let alive = true;
+    const activate = () => {
+      if (!alive) return;
+      if (!storeCards.peek().has(appId)) void askStoreFor([appId]).catch(() => {});
+      setSettled({ gameId, appId });
+    };
+    if (delay <= 0) {
+      activate();
+      return () => {
+        alive = false;
+      };
+    }
+    const timer = window.setTimeout(activate, delay);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [canPlay, gameId, appId, delay]);
+
+  if (!canPlay || !settled || settled.gameId !== gameId || settled.appId !== appId) return null;
+  return storeCards.value.get(appId)?.clip ?? null;
+}
+
 /** Which tile shows its clip: the one that stayed in focus for a moment. */
 const clipKey = signal<string | null>(null);
 let clipTimer: ReturnType<typeof setTimeout> | undefined;
 export function clipAfter(key: string | null, delay = 450): void {
   clearTimeout(clipTimer);
   clipKey.value = null;
-  if (key && !settings.peek().reduceMotion) clipTimer = setTimeout(() => (clipKey.value = key), delay);
+  if (key && !settings.peek().reduceMotion && !osReduceMotion()) clipTimer = setTimeout(() => (clipKey.value = key), delay);
 }
 
 /** Whether this tile shows its clip now. Only the tile that starts or stops draws again. */
@@ -47,23 +118,83 @@ export function usePlaying(key: string): boolean {
   return useComputed(() => clipKey.value === key).value;
 }
 
-/** A few seconds of the game, with no sound, over its picture. Fades in only when it can play. */
-export function Clip({ src, class: cls = "" }: { src: string; class?: string }) {
-  const [on, setOn] = useState(false);
+/**
+ * A few seconds of gameplay, with no sound, over the game's artwork.
+ * Fades in only when the current `src` is playing, clears stale frames on `src`
+ * changes, respects reduced motion, and pauses automatically when off-screen or hidden.
+ */
+export function Clip({ src, paused = false, class: cls = "" }: { src: string; paused?: boolean; class?: string }) {
+  const reduced = useReducedMotion();
+  const [readySrc, setReadySrc] = useState<string | null>(null);
+  const [hidden, setHidden] = useState(() => (typeof document !== "undefined" ? document.hidden : false));
+  const [inView, setInView] = useState(true);
   const ref = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+
   useEffect(() => {
     const v = ref.current;
+    if (!v || typeof IntersectionObserver === "undefined") return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry) setInView(entry.isIntersecting);
+      },
+      { threshold: 0.05 },
+    );
+    obs.observe(v);
+    return () => obs.disconnect();
+  }, [src, reduced]);
+
+  const active = Boolean(src) && !paused && !hidden && inView && !reduced;
+
+  useEffect(() => {
+    setReadySrc((cur) => (cur === src ? cur : null));
+    const v = ref.current;
     if (!v) return;
-    // The `muted` attribute alone does not count for autoplay when it is set by script.
-    v.muted = true;
-    void v.play?.()?.catch?.(() => {});
     return () => {
       v.pause?.();
       v.removeAttribute("src");
       v.load?.();
     };
   }, [src]);
-  return <video ref={ref} class={`clip ${cls}`} data-on={on ? "" : undefined} src={src} muted loop playsInline disablePictureInPicture aria-hidden="true" onPlaying={() => setOn(true)} onError={() => setOn(false)} />;
+
+  useEffect(() => {
+    const v = ref.current;
+    if (!v) return;
+    // The `muted` attribute alone does not count for autoplay when it is set by script.
+    v.muted = true;
+    if (active) {
+      void v.play?.()?.catch?.(() => {});
+    } else {
+      v.pause?.();
+    }
+  }, [src, active]);
+
+  if (reduced) return null;
+  const on = readySrc === src && active;
+  return (
+    <video
+      ref={ref}
+      class={`clip ${cls}`}
+      data-on={on ? "" : undefined}
+      src={src}
+      width={1280}
+      height={720}
+      muted
+      loop
+      playsInline
+      disablePictureInPicture
+      aria-hidden="true"
+      onPlaying={() => setReadySrc(src)}
+      onError={() => setReadySrc(null)}
+    />
+  );
 }
 
 export function CoverArt({ card }: { card: CatalogCard }) {

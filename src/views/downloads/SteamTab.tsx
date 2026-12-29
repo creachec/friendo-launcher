@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { signal } from "@preact/signals";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ArrowDownWideNarrow, CloudDownload, HardDrive, Info, Play, RefreshCw, ShoppingCart } from "lucide-preact";
 import * as api from "../../api/tauri";
 import { compareLocale, t, type TranslationKey } from "../../i18n";
-import { useFocusable } from "../../nav/focus";
+import { focusById, useFocusable } from "../../nav/focus";
 import { formatPlayTime, libraryGames } from "../../state/appStore";
 import { askStoreFor, storeCards } from "../../state/catalog";
 import { formatBytes } from "../../state/downloads";
@@ -83,14 +84,22 @@ function SteamTile({ g, index, onFocus }: { g: SteamGame; index: number; onFocus
   );
 }
 
+const steamText = signal("");
+const steamShow = signal<Show>("notInstalled");
+const steamSort = signal<Sort>("recent");
+let steamShown = 48;
+let steamScroll = 0;
+let steamFocus: string | null = null;
+
 /** Everything the user already owns on Steam. The Steam client does the download. */
 export function SteamTab() {
   const lib = steamLibrary.value;
-  const [text, setText] = useState("");
-  const [show, setShow] = useState<Show>("notInstalled");
-  const [sort, setSort] = useState<Sort>("recent");
-  const [shown, setShown] = useState(48);
+  const text = steamText.value;
+  const show = steamShow.value;
+  const sort = steamSort.value;
+  const [shown, setShown] = useState(steamShown);
   const [busy, setBusy] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
   const refresh = () => {
     setBusy(true);
     void loadSteam().catch(() => {}).finally(() => setBusy(false));
@@ -98,6 +107,17 @@ export function SteamTab() {
   useEffect(() => {
     refresh();
     return () => clipAfter(null);
+  }, []);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (el) el.scrollTop = steamScroll;
+    if (steamFocus) {
+      const target = steamFocus;
+      window.requestAnimationFrame(() => focusById(target, { silent: true, scroll: false }));
+    }
+    return () => {
+      if (el) steamScroll = el.scrollTop;
+    };
   }, []);
   const list = useMemo(() => {
     const term = text.trim().toLowerCase();
@@ -115,8 +135,25 @@ export function SteamTab() {
     asked.current = ids;
     void askStoreFor(visible.map((g) => g.appId)).catch(() => {});
   }, [ids]);
-  useEffect(() => setShown(48), [show, text, sort]);
+  const filterKey = `${show}|${text}|${sort}`;
+  const lastFilterKey = useRef(filterKey);
+  useEffect(() => {
+    if (lastFilterKey.current === filterKey) return;
+    lastFilterKey.current = filterKey;
+    steamShown = 48;
+    steamScroll = 0;
+    steamFocus = null;
+    setShown(48);
+    if (wrap.current) wrap.current.scrollTop = 0;
+  }, [filterKey]);
   const count = (s: Show) => lib?.games.filter((g) => inShow(g, s)).length ?? 0;
+  const grow = () => {
+    setShown((n) => {
+      const next = Math.min(list.length, n + 48) || 48;
+      steamShown = next;
+      return next;
+    });
+  };
 
   if (lib && !lib.available) {
     return (
@@ -129,20 +166,39 @@ export function SteamTab() {
     );
   }
   return (
-    <div class="tab-scroll" data-focus-region="content" data-scroll-pad-y="3rem" onScroll={(e) => {
-      const el = e.currentTarget;
-      if (el.scrollHeight - el.scrollTop < el.clientHeight * 2) setShown((n) => Math.min(list.length, n + 48) || 48);
-    }}>
+    <div
+      ref={wrap}
+      class="tab-scroll"
+      data-focus-region="content"
+      data-scroll-pad-y="3rem"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        steamScroll = el.scrollTop;
+        if (el.scrollHeight - el.scrollTop < el.clientHeight * 2) grow();
+      }}
+    >
       <Banner art="steam" title={t("steam.title")} text={t("steam.body")} />
       <div class="ex-tools">
-        <TextField id="steam:find" group="steam-tools" value={text} placeholder={t("steam.find")} onInput={setText} />
-        {SHOWS.map((s) => (s.id === "busy" && !count("busy") ? null : <Chip key={s.id} id={`steam:show:${s.id}`} group="steam-tools" label={t(s.label)} count={count(s.id)} pressed={show === s.id} onConfirm={() => setShow(s.id)} />))}
-        <Button id="steam:sort" group="steam-tools" icon={ArrowDownWideNarrow} label={t(SORT_LABEL[sort])} onConfirm={() => setSort(SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length])} />
+        <TextField id="steam:find" group="steam-tools" value={text} placeholder={t("steam.find")} onInput={(v) => (steamText.value = v)} />
+        {SHOWS.map((s) => (s.id === "busy" && !count("busy") ? null : <Chip key={s.id} id={`steam:show:${s.id}`} group="steam-tools" label={t(s.label)} count={count(s.id)} pressed={show === s.id} onConfirm={() => (steamShow.value = s.id)} />))}
+        <Button id="steam:sort" group="steam-tools" icon={ArrowDownWideNarrow} label={t(SORT_LABEL[sort])} onConfirm={() => (steamSort.value = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length])} />
         <Button id="steam:refresh" group="steam-tools" icon={RefreshCw} disabled={busy} label={busy ? t("playerHub.updating") : t("common.refresh")} onConfirm={refresh} />
       </div>
       {!lib && <p class="t-body" role="status">{t("steam.reading")}</p>}
       {lib && !list.length && <div class="ex-empty"><HardDrive /><p>{text ? t("search.noResults", { query: text }) : show === "notInstalled" ? t("steam.nothingToInstall") : t("steam.nothing")}</p></div>}
-      <div class="cat-grid">{visible.map((g, i) => <SteamTile key={g.appId} g={g} index={i} onFocus={(at) => at > shown - 9 && setShown((n) => n + 48)} />)}</div>
+      <div class="cat-grid">
+        {visible.map((g, i) => (
+          <SteamTile
+            key={g.appId}
+            g={g}
+            index={i}
+            onFocus={(at) => {
+              steamFocus = `steam:${g.appId}`;
+              if (at > shown - 9) grow();
+            }}
+          />
+        ))}
+      </div>
     </div>
   );
 }

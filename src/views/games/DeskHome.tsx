@@ -10,7 +10,7 @@ import { compareLocale, formatTime, t, type TranslationKey } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, focusElement, useFocusable } from "../../nav/focus";
 import { inputSource } from "../../nav/input";
-import { pushScreen } from "../../nav/router";
+import { pushScreen, topScreen } from "../../nav/router";
 import { isFullscreen, toggleFullscreen } from "../../nav/window";
 import type { ScreenProps } from "../../shell/Outlet";
 import { stageGameId } from "../../shell/stage";
@@ -19,7 +19,6 @@ import {
   completedIds, formatPlayTime, gameSortMode, isScanning, libraryGames, loadLocalJson, playLaterIds, profile, providerDisplayName, resolveGameArtwork,
   saveLocalJson, settings, toggleFavoriteGame, unreadNotificationCount, updateSettingsPatch, type GameSortMode,
 } from "../../state/appStore";
-import { askStoreFor, storeCards } from "../../state/catalog";
 import { downloadPercent, downloads } from "../../state/downloads";
 import { achievements, lastPlayed, playTime } from "../../state/gameStats";
 import { cachedVoice } from "../../state/player";
@@ -34,11 +33,12 @@ import { TextField } from "../../ui/TextField";
 import { monogram, titleHue } from "../../ui/Tile";
 import { useClock } from "../../ui/TopBar";
 import { useHints } from "../../ui/hints";
-import { Clip } from "../downloads/catalogUi";
+import { Clip, useGameClip } from "../downloads/catalogUi";
 import { openPalette } from "../system/Palette";
 import { askConfirm } from "../system/ConfirmDialog";
 import { launchingGameId, openGameDetails, openGameMenu, openGameOptions, playGame, playedWhen } from "./gameActions";
 import { openGamePicker } from "./GamePickerSheet";
+import { readableBackupDate } from "./GameSavesScreen";
 import "../../ui/desk.css";
 
 // ============================================================================
@@ -314,7 +314,7 @@ function SizeSlider() {
   );
 }
 
-function DeskLibrary() {
+function DeskLibrary({ active }: { active: boolean }) {
   const all = libraryGames.value;
   const grid = useRef<HTMLDivElement>(null);
   const { size, list } = view.value;
@@ -341,6 +341,11 @@ function DeskLibrary() {
       if (el) gridScroll = el.scrollTop;
     };
   }, []);
+  useLayoutEffect(() => {
+    if (!active) return;
+    const el = grid.current;
+    if (el && Math.abs(el.scrollTop - gridScroll) > 1) el.scrollTop = gridScroll;
+  }, [active]);
   const place = `${g.id}|${from}|${text}|${sort}`;
   const lastPlace = useRef(place);
   useLayoutEffect(() => {
@@ -405,7 +410,17 @@ function DeskLibrary() {
           {!list && <SizeSlider />}
           <ToolButton id="desk:view" label={list ? t("desk.viewCovers") : t("desk.viewList")} pressed={list} onConfirm={() => setView({ list: !list })}>{list ? <LayoutGrid /> : <List />}</ToolButton>
         </header>
-        <div ref={grid} class={list ? "desk-lines" : "desk-grid"} style={{ "--cover": `${SIZES[size]}rem` }} data-focus-region="games" data-scroll-pad-y="1.5rem" data-search={text ? "" : undefined}>
+        <div
+          ref={grid}
+          class={list ? "desk-lines" : "desk-grid"}
+          style={{ "--cover": `${SIZES[size]}rem` }}
+          data-focus-region="games"
+          data-scroll-pad-y="1.5rem"
+          data-search={text ? "" : undefined}
+          onScroll={(e) => {
+            gridScroll = e.currentTarget.scrollTop;
+          }}
+        >
           {games.map((x, i) => <DeskGame key={x.id} game={x} list={list} first={i === 0} />)}
           {!games.length && (
             <div class="desk-none">
@@ -416,7 +431,7 @@ function DeskLibrary() {
           )}
         </div>
       </section>
-      {current && <Detail game={current} />}
+      {current && <Detail game={current} active={active} />}
     </div>
   );
 }
@@ -443,14 +458,13 @@ function useResting(id: string, ms: number): boolean {
   return rest === id;
 }
 
-function Detail({ game: g }: { game: GameRecord }) {
+function Detail({ game: g, active }: { game: GameRecord; active: boolean }) {
   const resting = useResting(g.id, 700);
-  const appId = g.provider === "steam" ? Number(g.providerGameId) || null : null;
+  const clip = useGameClip(g, { active, delayMs: 650 });
   const [backups, setBackups] = useState<{ of: string; count: number; last: number | null } | null>(null);
   useEffect(() => {
     if (!resting) return;
     let alive = true;
-    if (appId && !settings.peek().reduceMotion) void askStoreFor([appId]).catch(() => {});
     void api.savesState(g.id).then((s) => {
       if (alive) setBackups({ of: g.id, count: s.backups.length, last: s.backups.reduce((m, b) => Math.max(m, b.createdAt), 0) || null });
     }).catch(() => {});
@@ -458,7 +472,6 @@ function Detail({ game: g }: { game: GameRecord }) {
       alive = false;
     };
   }, [resting, g.id]);
-  const clip = resting && appId && !settings.value.reduceMotion ? storeCards.value.get(appId)?.clip : null;
   const art = resolveGameArtwork(g, "banner") ?? resolveGameArtwork(g, "hero") ?? resolveGameArtwork(g, "card");
   const ach = achievements(g);
   const pct = ach && ach.total > 0 ? Math.round((ach.earned / ach.total) * 100) : null;
@@ -471,7 +484,7 @@ function Detail({ game: g }: { game: GameRecord }) {
     <aside class="desk-detail" data-focus-region="detail" data-scroll-pad-y="1rem" aria-label={g.title}>
       <div class="desk-hero" key={g.id}>
         {art && <img src={art} alt="" draggable={false} />}
-        {clip && <Clip src={clip} />}
+        {clip && <Clip key={`${g.id}:${clip}`} src={clip} paused={!active} />}
         <i class="desk-hero-ribbon" aria-hidden="true" />
         <Mark class="desk-hero-mark" />
       </div>
@@ -493,7 +506,7 @@ function Detail({ game: g }: { game: GameRecord }) {
       <div class="desk-links">
         <DetailButton id="desk:saves" class="desk-link" label={t("gameOptions.saveBackups")} onConfirm={() => pushScreen("game-saves", { gameId: g.id }, { single: false })}>
           <CloudUpload /><span>{t("gameOptions.saveBackups")}</span>
-          <small>{saves ? (saves.count ? `${saves.count} · ${playedWhen(saves.last)}` : t("desk.noBackup")) : ""}</small>
+          <small>{saves ? (saves.count ? `${saves.count} · ${readableBackupDate(saves.last)}` : t("desk.noBackup")) : ""}</small>
         </DetailButton>
         {g.installDir && (
           <DetailButton id="desk:folder" class="desk-link" label={t("desk.openFolder")} onConfirm={() => void api.openGameFolder(g.id).catch(() => {})}>
@@ -530,13 +543,14 @@ function DeskFoot() {
   );
 }
 
-export function DeskHome({ section, open, content, empty: Empty }: ScreenProps & {
+export function DeskHome({ entry, section, open, content, empty: Empty }: ScreenProps & {
   section: string;
   open: (id: string) => void;
   content: Record<string, () => JSX.Element>;
   empty: () => JSX.Element;
 }) {
   const tab = tabOf(section);
+  const active = topScreen.value.key === entry.key;
   const none = libraryGames.value.length === 0;
   const Content = tab === "biblioteca" ? null : content[tab];
   useScreenActions((action) => {
@@ -574,7 +588,7 @@ export function DeskHome({ section, open, content, empty: Empty }: ScreenProps &
         <main class="home-content desk-page" data-focus-region="content" data-scroll-pad-y="4.5rem"><Content key={tab} /></main>
       ) : none ? (
         <main class="home-content desk-page" data-focus-region="content"><Empty /></main>
-      ) : <DeskLibrary />}
+      ) : <DeskLibrary active={active} />}
       <DeskFoot />
     </div>
   );

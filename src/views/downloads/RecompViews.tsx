@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { signal } from "@preact/signals";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Check, Disc3, Download, ExternalLink, FilePlus2, Info, Library, Play, Puzzle, RefreshCw, ShieldCheck, Trash2, WandSparkles } from "lucide-preact";
 import * as api from "../../api/tauri";
 import { t, type TranslationKey } from "../../i18n";
-import { useFocusable } from "../../nav/focus";
+import { focusById, useFocusable } from "../../nav/focus";
 import { pushScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
@@ -46,8 +47,20 @@ const phase = (p: RecompProgress) => {
   return pct === null ? t(known) : `${t(known)} · ${pct}%`;
 };
 
+const recompText = signal("");
+const recompShow = signal<string>("all");
+let recompScroll = 0;
+let recompFocus: string | null = null;
+
 function RecompTile({ r }: { r: Recomp }) {
-  const { ref, props } = useFocusable<HTMLButtonElement>({ id: `rc:${r.id}`, group: "rc-grid", onConfirm: () => pushScreen("recomp", { id: r.id }, { single: false }) });
+  const { ref, props } = useFocusable<HTMLButtonElement>({
+    id: `rc:${r.id}`,
+    group: "rc-grid",
+    onConfirm: () => pushScreen("recomp", { id: r.id }, { single: false }),
+    onFocus: () => {
+      recompFocus = `rc:${r.id}`;
+    },
+  });
   const going = recompProgress.value.get(r.id);
   return (
     <button ref={ref} {...props} type="button" class="cat-tile" data-console="" data-hint-confirm={t("common.open")}>
@@ -70,11 +83,32 @@ function RecompTile({ r }: { r: Recomp }) {
 /** Old games rebuilt for the PC, with their mods. */
 export function RecompTab() {
   const list = recomps.value;
-  const [text, setText] = useState("");
-  const [show, setShow] = useState<string>("all");
+  const text = recompText.value;
+  const show = recompShow.value;
+  const wrap = useRef<HTMLDivElement>(null);
   useEffect(() => {
     void loadRecomps(true).catch(() => {});
   }, []);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (el) el.scrollTop = recompScroll;
+    if (recompFocus) {
+      const target = recompFocus;
+      window.requestAnimationFrame(() => focusById(target, { silent: true, scroll: false }));
+    }
+    return () => {
+      if (el) recompScroll = el.scrollTop;
+    };
+  }, []);
+  const filterKey = `${show}|${text}`;
+  const lastFilterKey = useRef(filterKey);
+  useLayoutEffect(() => {
+    if (lastFilterKey.current === filterKey) return;
+    lastFilterKey.current = filterKey;
+    recompScroll = 0;
+    recompFocus = null;
+    if (wrap.current) wrap.current.scrollTop = 0;
+  }, [filterKey]);
   const platforms = useMemo(() => [...new Set((list ?? []).map((r) => (r.platform && PLATFORM_NAME[r.platform] ? r.platform : "other")))], [list]);
   const found = (list ?? []).filter((r) => {
     const term = text.trim().toLowerCase();
@@ -82,14 +116,22 @@ export function RecompTab() {
     return (show === "all" || (show === "installed" ? r.installed : show === "mods" ? Boolean(r.thunderstore || r.modsDir) : at === show)) && (!term || `${r.title} ${r.game}`.toLowerCase().includes(term));
   });
   return (
-    <div class="tab-scroll" data-focus-region="content" data-scroll-pad-y="3rem">
+    <div
+      ref={wrap}
+      class="tab-scroll"
+      data-focus-region="content"
+      data-scroll-pad-y="3rem"
+      onScroll={(e) => {
+        recompScroll = e.currentTarget.scrollTop;
+      }}
+    >
       <Banner art="recomp" title={t("recomp.title")} text={t("recomp.body")}>
         <Button id="rc:how" icon={Info} label={t("recomp.howButton")} onConfirm={() => askConfirm({ title: t("recomp.howTitle"), body: t("recomp.howBody"), confirmLabel: t("common.gotIt"), onConfirm: () => {} })} />
       </Banner>
       <div class="ex-tools">
-        <TextField id="rc:find" group="rc-tools" value={text} placeholder={t("recomp.find")} onInput={setText} />
+        <TextField id="rc:find" group="rc-tools" value={text} placeholder={t("recomp.find")} onInput={(v) => (recompText.value = v)} />
         {[["all", t("common.all")], ["installed", t("steam.show.installed")], ["mods", t("recomp.withMods")], ...platforms.map((p) => [p, PLATFORM_NAME[p] ?? t("recomp.otherPlatform")])].map(([id, label]) => (
-          <Chip key={id} id={`rc:show:${id}`} group="rc-tools" label={label} pressed={show === id} onConfirm={() => setShow(id)} />
+          <Chip key={id} id={`rc:show:${id}`} group="rc-tools" label={label} pressed={show === id} onConfirm={() => (recompShow.value = id)} />
         ))}
       </div>
       {!list && <p class="t-body" role="status">{t("common.loading")}</p>}

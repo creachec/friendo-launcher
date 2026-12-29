@@ -91,3 +91,34 @@ it("o tutorial anda pelas seções e, ao pular, devolve a pessoa para onde estav
   expect(homeSection.value).toBe("biblioteca");
   expect(topScreen.value.id).toBe("home");
 });
+
+it("usa placeholder curto na busca lateral Mesa e preserva busca/seleção ao voltar de um jogo", async () => {
+  const { pushScreen, popScreen } = await import("../nav/router");
+  const input = root.querySelector<HTMLInputElement>('.desk-search input')!;
+  expect(input.placeholder).toBe("Buscar");
+
+  await act(async () => {
+    input.value = "hades";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await settle();
+  expect(root.querySelectorAll(".desk-game")).toHaveLength(1);
+  expect(root.querySelector(".desk-detail")?.textContent).toContain("Hades");
+
+  // Push another screen and return: search query and filtered selection stay intact.
+  await act(async () => void pushScreen("tour", {}, { overlay: false }));
+  await settle();
+  await act(async () => void popScreen());
+  await settle();
+  expect(root.querySelector<HTMLInputElement>('.desk-search input')?.value).toBe("hades");
+  expect(root.querySelectorAll(".desk-game")).toHaveLength(1);
+  expect(root.querySelector(".desk-detail")?.textContent).toContain("Hades");
+
+  // Clean up module search state for subsequent tests.
+  await act(async () => {
+    const inp = root.querySelector<HTMLInputElement>('.desk-search input')!;
+    inp.value = "";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await settle();
+});

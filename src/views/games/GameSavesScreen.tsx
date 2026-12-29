@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Cloud, CloudUpload, FolderCheck, FolderPlus, HardDriveDownload, History, Link2, Plus, Trash2, TriangleAlert } from "lucide-preact";
+import { Cloud, CloudUpload, FolderCheck, FolderPlus, HardDriveDownload, History, Link2, Plus, RotateCcw, Trash2, TriangleAlert } from "lucide-preact";
 import * as api from "../../api/tauri";
-import { formatDateTime, localizeBackendText, t, type TranslationKey } from "../../i18n";
-import { focusById } from "../../nav/focus";
+import { formatDateTime, formatTime, localizeBackendText, t, type TranslationKey } from "../../i18n";
+import { focusById, useFocusable } from "../../nav/focus";
 import { pushScreen, topScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
@@ -17,6 +17,89 @@ import { pushToast } from "../../ui/toast";
 import { askConfirm } from "../system/ConfirmDialog";
 
 const when = (ms: number | null) => (ms ? formatDateTime(ms, { dateStyle: "short", timeStyle: "short" }) : t("common.unknownDate"));
+
+/** Human-readable date/time for backup cards ("Hoje às 14:30", "Ontem às 21:05", or "29 de dez. de 2026, 14:30"). */
+export function readableBackupDate(ms: number | null, now = Date.now()): string {
+  if (!ms) return t("common.unknownDate");
+  const startOfDay = (ts: number) => new Date(ts).setHours(0, 0, 0, 0);
+  const diffDays = Math.round((startOfDay(now) - startOfDay(ms)) / 86_400_000);
+  const clock = formatTime(ms, { hour: "2-digit", minute: "2-digit" });
+  if (diffDays === 0) return t("saves.todayAt", { time: clock });
+  if (diffDays === 1) return t("saves.yesterdayAt", { time: clock });
+  return formatDateTime(ms, { dateStyle: "medium", timeStyle: "short" });
+}
+
+interface BackupCardEntry {
+  id: string;
+  focusId: string;
+  createdAt: number;
+  title: string;
+  meta: string;
+  size: string;
+  tag: string;
+  cloud: boolean;
+  onRestore: () => void;
+}
+
+function BackupCard(p: { item: BackupCardEntry; index: number; total: number; group: string; disabled: boolean }) {
+  const { ref, props } = useFocusable<HTMLButtonElement>({
+    id: p.item.focusId,
+    group: p.group,
+    disabled: p.disabled,
+    onConfirm: p.item.onRestore,
+  });
+  const Icon = p.item.cloud ? CloudUpload : History;
+  const depth = Math.min(p.index, 4);
+  return (
+    <button
+      ref={ref}
+      {...props}
+      type="button"
+      role="listitem"
+      class="save-card"
+      data-latest={p.index === 0 ? "" : undefined}
+      style={{ "--depth": String(depth), zIndex: p.total - p.index } as preact.JSX.CSSProperties}
+      data-hint-confirm={t("common.restore")}
+    >
+      <span class="save-card-icon" aria-hidden="true">
+        <Icon strokeWidth={iconStroke()} />
+      </span>
+      <span class="save-card-main">
+        <span class="save-card-head">
+          <strong class="save-card-date">{p.item.title}</strong>
+          {p.index === 0 && p.total > 1 && <span class="save-card-latest">{t("saves.latestBadge")}</span>}
+        </span>
+        <span class="save-card-meta">
+          <span class="save-card-tag">{p.item.tag}</span>
+          <span>{p.item.meta}</span>
+        </span>
+      </span>
+      <span class="save-card-right">
+        <span class="save-card-size t-num">{p.item.size}</span>
+        <span class="save-card-cta">
+          <RotateCcw aria-hidden="true" />
+          {t("common.restore")}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function BackupDeck(p: { items: BackupCardEntry[]; group: string; disabled: boolean }) {
+  if (!p.items.length) return null;
+  return (
+    <div class="save-deck" role="list" data-stacked={p.items.length > 1 ? "" : undefined}>
+      {p.items.length > 1 && (
+        <div class="save-deck-meta t-caption t-num">{t("saves.stackCount", { count: p.items.length })}</div>
+      )}
+      <div class="save-deck-cards">
+        {p.items.map((item, i) => (
+          <BackupCard key={item.id} item={item} index={i} total={p.items.length} group={p.group} disabled={p.disabled} />
+        ))}
+      </div>
+    </div>
+  );
+}
 const REASON_KEYS: Record<SaveBackup["reason"], TranslationKey> = {
   manual: "saves.reason.manual",
   auto: "saves.reason.auto",
@@ -417,18 +500,50 @@ export function GameSavesScreen({ entry }: ScreenProps) {
       </FormSection>
       <FormSection title={t("common.thisPc")} desc={t("saves.localSectionDesc")}>
         {saves && !saves.backups.length && <p class="t-body">{t("saves.noLocalBackups")}</p>}
-        {saves?.backups.map((b) => (
-          <ActionRow key={b.id} id={`gs:b:${b.id}`} icon={History} label={when(b.createdAt)} desc={`${t(REASON_KEYS[b.reason])} · ${filesCount(b.stats.files)}`} value={formatBytes(b.stats.bytes)} hint={t("common.restore")} disabled={busy !== ""} onConfirm={() => askRestore(b, false)} />
-        ))}
+        {saves && saves.backups.length > 0 && (
+          <BackupDeck
+            group="saves-local"
+            disabled={busy !== ""}
+            items={[...saves.backups]
+              .sort((a, b) => b.createdAt - a.createdAt)
+              .map((b) => ({
+                id: b.id,
+                focusId: `gs:b:${b.id}`,
+                createdAt: b.createdAt,
+                title: readableBackupDate(b.createdAt),
+                tag: t(REASON_KEYS[b.reason]),
+                meta: [filesCount(b.stats.files), b.pc ? t("saves.pcLabel", { pc: b.pc }) : null].filter(Boolean).join(" · "),
+                size: formatBytes(b.stats.bytes),
+                cloud: false,
+                onRestore: () => askRestore(b, false),
+              }))}
+          />
+        )}
       </FormSection>
       <FormSection title={t("saves.driveSection")} desc={connected ? t("saves.driveSectionDesc") : undefined}>
         {saves && !connected && <ActionRow id="gs:connect" icon={Link2} label={t("saves.connectDrive")} desc={t("saves.connectDriveDesc")} disabled={busy !== ""} onConfirm={() => pushScreen("settings", { section: "contas" })} />}
         {connected && cloud === null && <p class="t-body" role="status">{t("saves.loadingDrive")}</p>}
         {connected && cloud === "error" && <ActionRow id="gs:retry" icon={Cloud} label={t("saves.driveLoadError")} hint={t("common.retry")} disabled={busy !== ""} onConfirm={loadCloud} />}
         {connected && Array.isArray(cloud) && !cloud.length && <p class="t-body">{t("saves.noDriveBackups")}</p>}
-        {connected && Array.isArray(cloud) && cloud.map((b) => (
-          <ActionRow key={b.id} id={`gs:c:${b.id}`} icon={CloudUpload} label={when(b.createdAt)} desc={t("saves.madeOnPc", { pc: b.pc || t("common.otherPc"), when: when(b.newest) })} value={formatBytes(b.size)} hint={t("common.restore")} disabled={busy !== ""} onConfirm={() => askRestore(b, true)} />
-        ))}
+        {connected && Array.isArray(cloud) && cloud.length > 0 && (
+          <BackupDeck
+            group="saves-cloud"
+            disabled={busy !== ""}
+            items={[...cloud]
+              .sort((a, b) => b.createdAt - a.createdAt)
+              .map((b) => ({
+                id: b.id,
+                focusId: `gs:c:${b.id}`,
+                createdAt: b.createdAt,
+                title: readableBackupDate(b.createdAt),
+                tag: b.pc || t("common.otherPc"),
+                meta: t("saves.progressUpdatedAt", { when: readableBackupDate(b.newest) }),
+                size: formatBytes(b.size),
+                cloud: true,
+                onRestore: () => askRestore(b, true),
+              }))}
+          />
+        )}
       </FormSection>
     </Page>
   );

@@ -261,17 +261,6 @@ function Tela() {
           format={(v) => `${v}%`}
           onChange={(v) => set({ safeAreaPercent: v })}
         />
-        <PickerRow
-          id="tl:perf"
-          label={t("settings.display.animatedBg")}
-          value={s.performanceMode}
-          options={[
-            { id: "auto", label: t("common.auto") },
-            { id: "quality", label: t("settings.display.perf.quality") },
-            { id: "performance", label: t("settings.display.perf.performance") },
-          ]}
-          onChange={(v) => set({ performanceMode: v })}
-        />
       </FormSection>
       <FormSection title={t("settings.display.whenIdle")}>
         <ToggleRow id="tl:idle" label={t("settings.display.idleClock")} value={s.idleClockEnabled} onChange={(v) => set({ idleClockEnabled: v })} />

@@ -280,3 +280,28 @@ it("desabilita Conectar Google Drive enquanto salva pasta e não rouba o foco pa
   expect(button("gs:f:C:\\NovaPasta")).not.toBeNull();
   expect(button("gs:connect")?.hasAttribute("data-focused")).toBe(false);
 });
+
+it("exibe backups locais em cartas empilhadas com data legível, selo Mais recente e navegação por controle", async () => {
+  const now = Date.now();
+  vi.mocked(api.savesState).mockResolvedValueOnce(
+    state({
+      backups: [
+        { id: "old.zip", createdAt: now - 86_400_000, reason: "auto", pc: "Sala", stats, hash: "h0" },
+        { id: "new.zip", createdAt: now - 60_000, reason: "manual", pc: "Sala", stats, hash: "h1" },
+      ],
+    }),
+  );
+  await show();
+
+  const deck = root.querySelector(".save-deck[data-stacked]");
+  expect(deck).not.toBeNull();
+  const cards = [...deck!.querySelectorAll<HTMLButtonElement>(".save-card")];
+  expect(cards).toHaveLength(2);
+  // Newest backup is placed on top of the stack.
+  expect(cards[0].dataset.focusId).toBe("gs:b:new.zip");
+  expect(cards[0].hasAttribute("data-latest")).toBe(true);
+  expect(cards[0].textContent).toContain("Mais recente");
+  expect(cards[0].textContent).toContain("Hoje às");
+  expect(cards[1].dataset.focusId).toBe("gs:b:old.zip");
+  expect(cards[1].textContent).toContain("Ontem às");
+});

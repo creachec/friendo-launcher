@@ -115,8 +115,8 @@ describe("Nuke: pesado no menu, zero durante o jogo", () => {
     expect(pending()).toBe(0);
   });
 
-  it("com movimento reduzido ou no modo leve desenha um quadro e para", async () => {
-    settings.value = { ...settings.value, performanceMode: "performance" };
+  it("com movimento reduzido desenha um quadro e para", async () => {
+    settings.value = { ...settings.value, reduceMotion: true };
     await show();
     await play(20);
     expect(root.querySelector(".nuke-canvas")?.getAttribute("data-shown")).toBe("true");

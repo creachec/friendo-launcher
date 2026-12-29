@@ -229,4 +229,3 @@ export function PaletteScreen({ entry }: ScreenProps) {
     </>
   );
 }
-

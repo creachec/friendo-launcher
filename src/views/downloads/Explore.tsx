@@ -331,6 +331,7 @@ function activeList(f: CatalogFilters): Active[] {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 let place = 0;
+let lastExploreFocus: string | null = null;
 
 /** The whole catalogue, with the filters at the left. */
 export function Explore() {
@@ -346,14 +347,19 @@ export function Explore() {
     openCatalog();
     return () => clipAfter(null);
   }, []);
-  // Coming back to the place the user left; a new search starts at the top.
+  // Coming back to the place and focus the user left; a new search starts at the top.
   useLayoutEffect(() => {
     if (grid.current) grid.current.scrollTop = place;
+    if (lastExploreFocus) {
+      const target = lastExploreFocus;
+      window.requestAnimationFrame(() => focusById(target, { silent: true, scroll: false }));
+    }
   }, []);
   const searched = useRef(items);
   useEffect(() => {
     if (searched.current !== items && f.page === 0) {
       place = 0;
+      lastExploreFocus = null;
       grid.current?.scrollTo?.({ top: 0 });
     }
     searched.current = items;
@@ -421,7 +427,18 @@ export function Explore() {
           }}
         >
           <div class="cat-grid" data-mode={f.mode}>
-            {items.map((c, i) => <CatalogTile key={c.key} card={c} group="grid" index={i} onFocus={(at) => at > catalogItems.peek().length - 13 && loadMore()} />)}
+            {items.map((c, i) => (
+              <CatalogTile
+                key={c.key}
+                card={c}
+                group="grid"
+                index={i}
+                onFocus={(at) => {
+                  lastExploreFocus = `cat:grid:${c.appId ?? c.key}`;
+                  if (at > catalogItems.peek().length - 13) loadMore();
+                }}
+              />
+            ))}
           </div>
           {state === "error" && <div class="ex-empty"><p>{t("explore.error")}</p><Button id="ex:retry" icon={RefreshCw} label={t("common.retry")} onConfirm={() => void reloadCatalog()} /></div>}
           {state === "idle" && total === 0 && (

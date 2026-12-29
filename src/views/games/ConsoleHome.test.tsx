@@ -7,7 +7,7 @@ import { stageGameId } from "../../shell/stage";
 import { Outlet } from "../../shell/Outlet";
 import { dispatchAction } from "../../nav/dispatch";
 import { initRouter } from "../../nav/router";
-import { HomeScreen, homeSection } from "./HomeScreen";
+import { HomeScreen, homeSection, resetHomeViewMemory } from "./HomeScreen";
 import { controllerBattery } from "../../input/battery";
 import { ConsoleFrame, ConsoleHome } from "./ConsoleHome";
 
@@ -25,6 +25,7 @@ describe("telas de console", () => {
     act(() => render(null,root));
     root.remove();
     homeSection.value = "inicio";
+    resetHomeViewMemory();
     settings.value = defaults;
     compactLibrary.value = false;
     games.value=[];

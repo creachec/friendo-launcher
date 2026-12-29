@@ -590,12 +590,27 @@ html[data-surface="glass"] .form-row {
   padding: 0;
   grid-template-rows: minmax(0, 1fr);
 }
+.game-page-media {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
 .game-page-art {
   position: absolute;
   inset: 0;
   background-size: cover;
   background-position: center 30%;
   animation: art-in 600ms var(--ease-out) both;
+}
+.game-page-clip {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 30%;
+  transition: opacity 550ms var(--ease-out);
 }
 @keyframes art-in {
   from {
@@ -613,6 +628,11 @@ html[data-surface="glass"] .form-row {
   background:
     linear-gradient(90deg, color-mix(in srgb, var(--bg) 92%, transparent) 0%, color-mix(in srgb, var(--bg) 55%, transparent) 55%, transparent 100%),
     linear-gradient(0deg, var(--bg) 2%, transparent 55%);
+}
+.game-page-scrim[data-video] {
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--bg) 96%, transparent) 0%, color-mix(in srgb, var(--bg) 78%, transparent) 44%, color-mix(in srgb, var(--bg) 24%, transparent) 78%, transparent 100%),
+    linear-gradient(0deg, var(--bg) 6%, color-mix(in srgb, var(--bg) 55%, transparent) 38%, color-mix(in srgb, var(--bg) 18%, transparent) 100%);
 }
 .game-page-body {
   position: relative;
@@ -637,6 +657,241 @@ html[data-surface="glass"] .form-row {
 }
 .game-head .hero-actions {
   flex-wrap: wrap;
+}
+.gp-play {
+  padding-inline: 2.1rem;
+  font-weight: 700;
+  box-shadow: 0 0.75rem 2.2rem var(--glow);
+}
+
+/* Discreet "Antes de jogar" strip: real pre-play facts, never competing with Jogar. */
+.before-play {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+  padding: 0.9rem 1.1rem;
+  border-radius: calc(var(--r-panel) * 0.7);
+  background: color-mix(in srgb, var(--surface-strong) 82%, transparent);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(0.6rem);
+  max-width: 62rem;
+}
+.before-kicker {
+  font-size: 0.95rem;
+  color: var(--text-dim);
+}
+.before-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem 1.25rem;
+  align-items: center;
+}
+.before-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  max-width: 24rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: calc(var(--r-pill) * 0.5);
+  color: var(--text);
+  text-align: left;
+}
+.before-item svg {
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+  color: var(--accent);
+}
+.before-action {
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: background var(--dur), border-color var(--dur), box-shadow var(--dur);
+}
+.before-action:hover,
+.before-action[data-focused] {
+  background: var(--surface-strong);
+  border-color: var(--focus);
+  box-shadow: 0 0 0 0.1875rem color-mix(in srgb, var(--focus) 45%, transparent);
+}
+.before-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.before-label {
+  font-size: 0.92rem;
+  color: var(--text-dim);
+}
+.before-value {
+  font-size: 1.08rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- Stacked save backup cards (GameSavesScreen) ---------- */
+.save-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+.save-deck-meta {
+  color: var(--text-dim);
+  padding-inline: 0.25rem;
+}
+.save-deck-cards {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 0.6rem;
+}
+.save-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1.1rem;
+  width: auto;
+  margin-inline: calc(var(--depth, 0) * 0.45rem);
+  padding: 1.15rem 1.35rem;
+  text-align: left;
+  border-radius: calc(var(--r-panel) * 0.72);
+  background: var(--surface-strong);
+  border: 1px solid var(--border);
+  box-shadow: 0 0.65rem 1.6rem rgba(0, 0, 0, 0.28);
+  color: var(--text);
+  cursor: pointer;
+  transition:
+    transform var(--dur) var(--ease-spring),
+    margin var(--dur) var(--ease-out),
+    box-shadow var(--dur) var(--ease-out),
+    border-color var(--dur);
+}
+.save-deck[data-stacked] .save-card + .save-card {
+  margin-top: -0.55rem;
+  padding-top: 1.45rem;
+}
+.save-card[data-latest] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.save-card[data-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+.save-card:hover:not([data-disabled]),
+.save-card[data-focused] {
+  z-index: 30 !important;
+  margin-inline: 0;
+  transform: translateY(-0.3rem) scale(1.012);
+  border-color: var(--focus);
+  box-shadow:
+    0 0 0 0.22rem color-mix(in srgb, var(--focus) 45%, transparent),
+    0 1.2rem 2.6rem rgba(0, 0, 0, 0.42);
+}
+.save-card-icon {
+  display: grid;
+  place-items: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 0.75rem;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex: none;
+}
+.save-card-icon svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+.save-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.save-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+.save-card-date {
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+.save-card-latest {
+  padding: 0.14rem 0.6rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 0.9rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.save-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 0.7rem;
+  font-size: 1.08rem;
+  color: var(--text-dim);
+}
+.save-card-tag {
+  padding: 0.08rem 0.55rem;
+  border-radius: 0.4rem;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  color: var(--text);
+  font-size: 0.98rem;
+  font-weight: 600;
+}
+.save-card-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.35rem;
+  flex: none;
+}
+.save-card-size {
+  font-size: 1.15rem;
+  font-weight: 650;
+  color: var(--text);
+}
+.save-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+.save-card-cta svg {
+  width: 1rem;
+  height: 1rem;
+}
+.save-card[data-focused] .save-card-cta {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+html[data-mode="light"] .save-card {
+  box-shadow: 0 0.55rem 1.4rem rgba(16, 33, 58, 0.14);
+}
+html[data-motion="none"] .save-card:hover:not([data-disabled]),
+html[data-motion="none"] .save-card[data-focused] {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-card:hover:not([data-disabled]),
+  .save-card[data-focused] {
+    transform: none;
+  }
 }
 .game-info {
   display: grid;
@@ -2192,11 +2447,20 @@ html[data-window="overlay"] .hint {
   inset: 0 0 0 38%;
   background-size: cover;
   background-position: center;
-  opacity: 0.32;
+  overflow: hidden;
+  opacity: 0.34;
   -webkit-mask-image: linear-gradient(90deg, transparent, black 45%);
   mask-image: linear-gradient(90deg, transparent, black 45%);
   animation: xb-fade 600ms var(--ease-out) both;
   pointer-events: none;
+}
+.xb-preview > .xb-preview-clip {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 550ms var(--ease-out);
 }
 @keyframes xb-fade {
   from {

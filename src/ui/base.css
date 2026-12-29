@@ -226,13 +226,17 @@ html[data-theme="palco"] .t-label {
   position: absolute;
   inset: 0;
 }
-.bg-hero > img {
+.bg-hero > img,
+.bg-hero > .bg-hero-clip {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: center 30%;
+}
+.bg-hero > .bg-hero-clip {
+  transition: opacity 550ms var(--ease-out);
 }
 /* The new art fades in over the old one, which stays opaque underneath. */
 .art-in {
@@ -252,6 +256,11 @@ html[data-theme="palco"] .t-label {
   background:
     linear-gradient(90deg, rgba(10, 11, 14, 0.94) 0%, rgba(10, 11, 14, 0.7) 38%, rgba(10, 11, 14, 0.2) 75%, rgba(10, 11, 14, 0.35) 100%),
     linear-gradient(0deg, var(--bg) 0%, rgba(10, 11, 14, 0.55) 42%, transparent 70%);
+}
+.bg-hero-scrim[data-video] {
+  background:
+    linear-gradient(90deg, rgba(10, 11, 14, 0.97) 0%, rgba(10, 11, 14, 0.8) 42%, rgba(10, 11, 14, 0.28) 78%, rgba(10, 11, 14, 0.42) 100%),
+    linear-gradient(0deg, var(--bg) 0%, rgba(10, 11, 14, 0.66) 46%, rgba(10, 11, 14, 0.2) 100%);
 }
 
 /* ---------- Router screens ---------- */
@@ -908,8 +917,28 @@ html[data-theme="palco"] .dock-item[data-focused] .dock-bubble {
   inset: 0 0 0 38%;
   background-size: cover;
   background-position: center;
+  overflow: hidden;
   -webkit-mask-image: linear-gradient(90deg, transparent 0%, black 30%);
   mask-image: linear-gradient(90deg, transparent 0%, black 30%);
+}
+.hero-art > .hero-clip {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 550ms var(--ease-out);
+}
+.hero[data-video]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--surface-strong) 92%, transparent) 0%, color-mix(in srgb, var(--surface-strong) 72%, transparent) 44%, transparent 76%);
+}
+.hero-text {
+  z-index: 2;
 }
 .hero-logo {
   max-width: 28rem;

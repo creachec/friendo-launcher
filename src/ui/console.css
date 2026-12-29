@@ -98,14 +98,17 @@
 .ps-cards .pad-action svg { height:1.9vw; width:1.9vw; }
 .ps-cards .pad-action:first-child svg { color:#ffce79; }
 .ps-cards .pad-action[data-focused] { transform:translateY(-.7vw); background:#1f2731eb; }
-.wallpaper,.wallpaper > img,.wallpaper > canvas,.wallpaper::after { position:absolute; inset:0; width:100%; height:100%; }
+.wallpaper,.wallpaper > img,.wallpaper > canvas,.wallpaper > .bg-hero-clip,.wallpaper::after { position:absolute; inset:0; width:100%; height:100%; }
 .wallpaper { overflow:hidden; isolation:isolate; background:var(--bg-deep); }
-.wallpaper > :is(img,canvas) { object-fit:cover; object-position:center 19%; }
+.wallpaper > :is(img,canvas,.bg-hero-clip) { object-fit:cover; object-position:center 19%; }
+.wallpaper > .bg-hero-clip { transition:opacity 550ms var(--ease-out); }
 .wallpaper.live > :is(img,canvas) { animation:art-in 520ms var(--ease-out) both, drift 24s ease-in-out infinite alternate; }
 .wallpaper.live > img:not(.art-in) { animation:drift 24s ease-in-out infinite alternate; }
 @keyframes drift { from {transform:scale(1.002)} to {transform:scale(1.06) translate(-1%,.6%)} }
 .wallpaper::after { content:""; background:linear-gradient(0deg,#020808aa, #02080855 40%, #02080810 65%, #040e1ac9); }
+.wallpaper[data-video]::after { background:linear-gradient(0deg,#020808cc, #0208086e 44%, #02080822 72%, #040e1ad8); }
 html[data-theme="lumen"] .wallpaper::after { background:linear-gradient(0deg,#030711e0,transparent 55%,#040816cf),linear-gradient(90deg,#050c20d1,#050c205e 34%,transparent 67%); }
+html[data-theme="lumen"] .wallpaper[data-video]::after { background:linear-gradient(0deg,#030711ee,#03071166 48%,#040816dc),linear-gradient(90deg,#050c20e6,#050c2085 38%,transparent 72%); }
 @media (min-aspect-ratio: 2/1) {
   .ps-strip { top:calc(var(--header-top) + var(--header-height) + 1.3rem); }
   .ps-showcase { bottom:18vh; }
@@ -114,8 +117,8 @@ html[data-theme="lumen"] .wallpaper::after { background:linear-gradient(0deg,#03
   .ps-sub { margin-bottom:1.2vw; }
   .xb-main { bottom:3vh; }
 }
-html[data-bg="wallpaper"] .screen:not([data-screen-id="home"]),
-html[data-bg="wallpaper"] .home-content:not([data-section="inicio"]) { background-color: #060d19b8; }
+html[data-bg="wallpaper"]:not([data-theme="mesa"]) .screen:not([data-screen-id="home"]):not([data-overlay]),
+html[data-bg="wallpaper"]:not([data-theme="mesa"]) .home-content:not([data-section="inicio"]) { background-color: #060d19b8; }
 html[data-bg="wallpaper"] .screen[data-screen-id="viewer"] { background: #000; }
 
 /* Theme chooser and shared TV polish */
@@ -151,7 +154,6 @@ html[data-theme="fliperama"] .hero .t-label { color: var(--accent); }
 html[data-theme="fliperama"] .tile-art { border: .15rem solid var(--border); }
 html[data-theme="fliperama"] .dock-bubble { border-radius:0; }
 html[data-theme="fliperama"] .dock { box-shadow:.4rem .4rem 0 var(--accent); }
-html[data-performance="performance"] .glass { backdrop-filter:none; background-color:var(--surface-strong); }
 @media (prefers-reduced-motion:reduce) {
   .wallpaper.live > :is(img,canvas), .art-in { animation:none; }
 }

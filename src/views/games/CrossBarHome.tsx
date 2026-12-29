@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import {
   AppWindow,
   Bell,
@@ -30,7 +30,7 @@ import type { ScreenProps } from "../../shell/Outlet";
 import { compareLocale, locale, t, type TranslationKey } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, focusedId, useFocusable } from "../../nav/focus";
-import { pushScreen } from "../../nav/router";
+import { pushScreen, topScreen } from "../../nav/router";
 import { soundEngine } from "../../audio/soundEngine";
 import {
   achievements,
@@ -50,6 +50,7 @@ import { steamActive } from "../../state/steam";
 import { iconStroke } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameOptions, playGame, scanLibraries } from "./gameActions";
+import { Clip, useGameClip } from "../downloads/catalogUi";
 import { homeSection } from "./HomeScreen";
 import { achievementPct, lastPlayed, playTime } from "../../state/gameStats";
 
@@ -101,8 +102,9 @@ export function crossBarCategory(section: string): string {
   return XB_CATEGORIES.some((c) => c.id === section) ? section : "inicio";
 }
 
-/** Last item focused in each category, to come back to it. */
+/** Last item focused and scroll position in each category, to come back to it. */
 const lastInCategory = new Map<string, string>();
+const scrollByCategory = new Map<string, number>();
 
 function gameMeta(g: GameRecord): string {
   const parts = [g.platformLabel || providerDisplayName(g.provider)];
@@ -320,9 +322,10 @@ function XbRow({ item, category, autoFocus }: { item: XbItem; category: string; 
   );
 }
 
-export function CrossBarHome({ entry: _entry }: ScreenProps) {
+export function CrossBarHome({ entry }: ScreenProps) {
   const category = crossBarCategory(homeSection.value);
   const index = XB_CATEGORIES.findIndex((c) => c.id === category);
+  const active = topScreen.value.key === entry.key;
   const items = useMemo(() => itemsFor(category), [
     category,
     locale.value,
@@ -343,16 +346,18 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     if (connected.value && guilds.value.length === 0) void loadGuilds();
   }, [connected.value]);
 
-  // Coming to a category: its last item, or the first game (keeping Downloads one tap up).
+  // Coming to a category: restore its last item and scroll position.
   const want = lastInCategory.get(category);
   const startId =
     want && items.some((i) => i.id === want)
       ? want
       : (category === "inicio" ? items.find((i) => i.game)?.id : undefined) ?? items[0]?.id;
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = scrollByCategory.get(category) ?? 0;
+  }, [category]);
   useEffect(() => {
     const id = startId;
-    if (id) window.requestAnimationFrame(() => focusById(id, { silent: true }));
-    listRef.current?.scrollTo?.({ top: 0 });
+    if (id) window.requestAnimationFrame(() => focusById(id, { silent: true, scroll: false }));
   }, [category]);
 
   const go = (delta: number) => {
@@ -388,7 +393,9 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     { action: "start", label: t("common.menu") },
   ]);
 
-  const preview = focusedItem?.game ? resolveGameArtwork(focusedItem.game, "hero") : undefined;
+  const previewGame = category === "inicio" ? focusedItem?.game ?? null : null;
+  const preview = previewGame ? resolveGameArtwork(previewGame, "hero") : undefined;
+  const clip = useGameClip(previewGame, { active: active && category === "inicio", delayMs: 650 });
   return (
     <div class="home xb" data-category={category}>
       <TopBar
@@ -396,7 +403,11 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
         onOpenFriends={() => pushScreen("friends")}
         onOpenNotifications={() => pushScreen("profile", { section: "notificacoes" })}
       />
-      {preview && <div class="xb-preview" key={preview} style={{ backgroundImage: `url("${preview}")` }} aria-hidden="true" />}
+      {(preview || clip) && (
+        <div class="xb-preview" key={previewGame?.id ?? preview} style={preview ? { backgroundImage: `url("${preview}")` } : undefined} aria-hidden="true">
+          {clip && <Clip key={`${previewGame?.id}:${clip}`} src={clip} paused={!active} class="xb-preview-clip" />}
+        </div>
+      )}
       <nav class="xb-bar" aria-label={t("nav.categories")} style={{ "--xb-index": String(index) }}>
         {XB_CATEGORIES.map((c, i) => {
           const I = c.icon;
@@ -419,7 +430,16 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
           );
         })}
       </nav>
-      <div class="xb-list" ref={listRef} key={category} data-focus-region="content" data-scroll-pad-y="9rem">
+      <div
+        class="xb-list"
+        ref={listRef}
+        key={category}
+        data-focus-region="content"
+        data-scroll-pad-y="9rem"
+        onScroll={(e) => {
+          scrollByCategory.set(category, e.currentTarget.scrollTop);
+        }}
+      >
         {items.map((it) => (
           <XbRow key={it.id} item={it} category={category} autoFocus={it.id === startId} />
         ))}

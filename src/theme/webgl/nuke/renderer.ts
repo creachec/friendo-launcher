@@ -29,13 +29,13 @@ export interface NukeState {
   embers: boolean;
 }
 
-/** What each level of the "Fundo animado" setting is allowed to spend. */
+/** Render budgets for Nuke (gaming PC native quality; `performance` is kept only for static reduced-motion frames). */
 export const NUKE_TIERS: Record<PerformanceMode, {
   width: number; volume: number; steps: number; mirror: number; embers: number; fps: number; budgetMs: number;
 }> = {
-  quality: { width: 2560, volume: 0.5, steps: 84, mirror: 26, embers: 1400, fps: 60, budgetMs: 8 },
-  auto: { width: 1920, volume: 0.42, steps: 56, mirror: 16, embers: 700, fps: 30, budgetMs: 9 },
-  performance: { width: 1280, volume: 0.5, steps: 56, mirror: 16, embers: 300, fps: 0, budgetMs: 0 },
+  quality: { width: 3840, volume: 0.55, steps: 84, mirror: 26, embers: 1400, fps: 120, budgetMs: 8 },
+  auto: { width: 3840, volume: 0.5, steps: 84, mirror: 26, embers: 1400, fps: 60, budgetMs: 8 },
+  performance: { width: 3840, volume: 0.5, steps: 84, mirror: 26, embers: 1400, fps: 0, budgetMs: 0 },
 };
 
 const LADDER = [1, 0.82, 0.66, 0.52, 0.4];
@@ -112,7 +112,7 @@ export class NukeRenderer {
   constructor(private canvas: HTMLCanvasElement, private mode: PerformanceMode) {
     const gl = canvas.getContext("webgl2", {
       alpha: false, antialias: false, depth: false, stencil: false,
-      powerPreference: mode === "performance" ? "low-power" : "high-performance",
+      powerPreference: "high-performance",
       // A still frame has to survive after the only draw.
       preserveDrawingBuffer: mode === "performance",
     });

@@ -2,16 +2,40 @@
    Mesa: the desk layout, the command box and the menu at the pointer.
    Everything in rem, but on this layout one rem is smaller: who is at the desk
    sits at 60 cm, not at 3 m, so the whole app gets denser with it.
+   Keep the in-game HUD overlay and toast window at full 10-foot scale.
    ========================================================================== */
-html[data-layout="mesa"]:has(.tv) {
+html[data-layout="mesa"]:not([data-window="overlay"]):not([data-window="toast"]):has(.tv) {
   font-size: clamp(10.5px, min(calc(100vh / 86), calc(100vw / 152)), 16px);
   --pad-x: 2.5rem;
   --pad-y: 1.25rem;
   --hints-band: 2.5rem;
 }
-html[data-layout="mesa"] .hints { right: 1.5rem; bottom: 0; height: 3rem; font-size: 1.1rem; gap: 1.25rem; }
-html[data-layout="mesa"] .glyph { transform: scale(0.88); }
-html[data-layout="mesa"] .screen-overlay { backdrop-filter: none; }
+html[data-layout="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .hints { right: 1.5rem; bottom: 0; height: 3rem; font-size: 1.1rem; gap: 1.25rem; }
+html[data-layout="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .glyph { transform: scale(0.88); }
+
+/* Mesa neutral #0A0B0E base everywhere (outside library, pages and dialogs), preserving palettes. */
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .wallpaper {
+  background: #0a0b0e;
+}
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .wallpaper::after {
+  background: linear-gradient(180deg, rgba(10, 11, 14, 0.86), rgba(10, 11, 14, 0.94));
+}
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .screen:not([data-screen-id="home"]):not([data-screen-id="viewer"]):not([data-screen-id="game"]):not([data-overlay]),
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .home-content:not([data-section="inicio"]),
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .desk-page,
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .page:not(.game-page):not(.cat-page) {
+  background-color: #0a0b0e;
+}
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .page:is(.tab-page, .cat-page:not(.cg-back + *)) {
+  background-color: #0a0b0e;
+}
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) .screen-overlay {
+  background: rgba(10, 11, 14, 0.72);
+  backdrop-filter: blur(0.45rem);
+}
+html[data-theme="mesa"]:not([data-window="overlay"]):not([data-window="toast"]) :is(.dialog, .sheet, .palette, .menu-pop, .tour-card, .panel-strong) {
+  background-color: #14151a;
+}
 
 .mark { width: 1.75rem; height: 1.75rem; }
 kbd { display: inline-block; min-width: 1.6em; padding: 0 0.4em; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 0.35em; font: 600 0.9em/1.55 var(--font-body); text-align: center; color: var(--text-dim); }
@@ -23,16 +47,16 @@ kbd { display: inline-block; min-width: 1.6em; padding: 0 0.4em; border: 1px sol
   display: grid;
   grid-template-rows: 5rem minmax(0, 1fr) 3rem;
   font-size: 1.2rem;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  background: #0a0b0e;
 }
-.desk-bar { display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem 0 1rem; background: color-mix(in srgb, var(--bg-deep) 72%, transparent); border-bottom: 1px solid var(--border); }
+.desk-bar { display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem 0 1rem; background: #0d0e12; border-bottom: 1px solid var(--border); }
 .desk-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem;
   min-width: 2.9rem; height: 2.9rem; padding: 0 0.7rem; border-radius: 0.5rem;
   color: var(--text-dim); white-space: nowrap; transition: background 90ms, color 90ms;
 }
 .desk-btn svg { flex: none; width: 1.45rem; height: 1.45rem; }
-.desk-btn:hover { background: #29242a; color: var(--text); }
+.desk-btn:hover { background: #1e2027; color: var(--text); }
 .desk-btn[aria-pressed="true"] { color: var(--accent); }
 .desk-btn[data-disabled] { opacity: 0.5; }
 .desk :is(button, label, .text-field)[data-focused] { z-index: 2; }
@@ -54,7 +78,7 @@ html:is([data-input="keyboard"], [data-input="gamepad"]) .desk .desk-game[data-f
 .desk-x:hover { background: #c42b1c; color: #fff; }
 .desk .badge-count { min-width: 1.5rem; height: 1.5rem; font-size: 0.95rem; }
 .desk-page { padding: 1.5rem 0 3rem; }
-.desk-foot { display: flex; align-items: center; gap: 1.5rem; padding: 0 1rem; color: var(--text-dim); font-size: 1.1rem; background: color-mix(in srgb, var(--bg-deep) 80%, transparent); border-top: 1px solid var(--border); }
+.desk-foot { display: flex; align-items: center; gap: 1.5rem; padding: 0 1rem; color: var(--text-dim); font-size: 1.1rem; background: #0d0e12; border-top: 1px solid var(--border); }
 .desk-foot button { display: flex; align-items: center; gap: 0.6rem; max-width: 34rem; }
 .desk-foot button:hover { color: var(--text); }
 .desk-foot button > span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -66,15 +90,17 @@ html:is([data-input="keyboard"], [data-input="gamepad"]) .desk .desk-game[data-f
 /* ---------- Library ---------- */
 .desk-library { display: grid; grid-template: minmax(0, 1fr) / 21rem minmax(0, 1fr) 30rem; min-height: 0; }
 .desk-side { padding: 1.25rem 0.75rem 1.25rem 1rem; overflow-y: auto; border-right: 1px solid var(--border); }
-.desk-search { height: 3rem; min-height: 0; margin-bottom: 1.1rem; }
-.desk-search input { font-size: 1.15rem; }
+.desk-search { height: 3rem; min-height: 0; margin-bottom: 1.1rem; gap: 0.5rem; padding: 0 0.7rem; }
+.desk-search > svg { width: 1.25rem; height: 1.25rem; }
+.desk-search input { font-size: 1.12rem; }
+.desk-search kbd { padding: 0 0.35rem; font-size: 0.9rem; white-space: nowrap; }
 .desk-group { display: grid; gap: 1px; }
 .desk-side-title { margin: 1.4rem 0.75rem 0.4rem; font: 600 1.05rem/1.3 var(--font-body); color: var(--text-dim); }
 .desk-row { display: flex; align-items: center; gap: 0.75rem; width: 100%; height: 2.75rem; padding: 0 0.75rem; border-radius: 0.5rem; color: var(--text-dim); }
 .desk-row svg { flex: none; width: 1.35rem; height: 1.35rem; }
 .desk-row span { flex: 1; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .desk-row small { font-size: 1.05rem; opacity: 0.8; }
-.desk-row:hover { background: #29242a; color: var(--text); }
+.desk-row:hover { background: #1e2027; color: var(--text); }
 .desk-row[aria-pressed="true"] { background: var(--surface-strong); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 var(--accent); }
 .desk-main { display: grid; grid-template-rows: 5rem minmax(0, 1fr); min-width: 0; }
 .desk-tools { display: flex; align-items: center; gap: 0.35rem; padding: 0 1.5rem 0 2rem; }
@@ -112,17 +138,17 @@ html[data-input="gamepad"] .desk-more { display: none; }
 .desk-line .tile-fallback b { font-size: 0.9rem; }
 .desk-cell { overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .desk-line-fav svg { width: 1.1rem; height: 1.1rem; color: var(--accent); }
-.desk-line:hover { background: #29242a; }
+.desk-line:hover { background: #1e2027; }
 .desk-line[aria-pressed="true"] { background: var(--surface-strong); box-shadow: inset 3px 0 var(--accent); }
 .desk-none { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; padding: 6rem 2rem; text-align: center; color: var(--text-dim); }
 .desk-none p { flex: 1 0 100%; margin: 0 0 0.75rem; }
 .desk-none .desk-btn { background: var(--surface-strong); border: 1px solid var(--border); color: var(--text); }
 
 /* ---------- The selected game ---------- */
-.desk-detail { padding: 0 1.5rem 2rem; overflow-y: auto; border-left: 1px solid var(--border); background: color-mix(in srgb, #15161b 82%, transparent); }
+.desk-detail { padding: 0 1.5rem 2rem; overflow-y: auto; border-left: 1px solid var(--border); background: #121318; }
 .desk-hero { position: relative; margin: 0 -1.5rem; aspect-ratio: 16 / 9; overflow: hidden; background: var(--surface-strong); animation: art-in 180ms both; }
 .desk-hero img, .desk-hero .clip { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 25%; }
-.desk-hero::after { content: ""; position: absolute; inset: 45% 0 0; background: linear-gradient(transparent, #15161b); }
+.desk-hero::after { content: ""; position: absolute; inset: 45% 0 0; background: linear-gradient(transparent, #121318); }
 .desk-hero-ribbon { position: absolute; z-index: 1; right: -6.5rem; top: 1.1rem; width: 22rem; height: 2.1rem; transform: rotate(45deg); background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 70%, #000) 30%, var(--accent) 60%, color-mix(in srgb, var(--accent) 65%, #fff)); opacity: 0.92; }
 .desk-hero-mark { position: absolute; z-index: 2; right: 3.15rem; top: 0.9rem; width: 2.5rem; height: 2.5rem; padding: 0.35rem; border-radius: 50%; background: #0a0b0e; color: #f3e6d1; }
 .desk-detail h2 { position: relative; margin: -1.4rem 0 0; font: 500 2.6rem/1.08 var(--font-display); text-wrap: balance; }

@@ -1,5 +1,6 @@
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
+import type { GameRecord } from "../types";
 import { favoriteGames, recentGames, resolveGameArtwork } from "../state/appStore";
 import { FadeArt } from "./FadeArt";
 import { HdrArt, hdrStatus } from "./HdrSurface";
@@ -8,6 +9,7 @@ import { BackgroundStage } from "../theme/webgl/BackgroundStage";
 import type { ResolvedTheme } from "../theme/manifest";
 import { legacyPresetFor, themePicture } from "../theme/manifest";
 import { launchedAt, settings, standbyActive } from "../state/appStore";
+import { Clip, useGameClip, useReducedMotion } from "../views/downloads/catalogUi";
 
 const BUBBLES = [
   { left: "8%", top: "62%", size: 9, delay: 0 },
@@ -63,6 +65,8 @@ export interface BackdropProps {
   theme: ResolvedTheme;
   /** Hero art of the focused game (themes with `background.heroArt`). */
   heroUrl?: string | null;
+  /** Focused game eligible for silent gameplay clip on Início (never on system screens). */
+  clipGame?: GameRecord | null;
   /** False on non-game menus (Ajustes, Onboarding, Contas, Mídia...) so game art never bleeds behind them. */
   allowGameBackdrop?: boolean;
   /** The home screen's first section is open, alone or under an overlay. */
@@ -101,7 +105,7 @@ function useFinale(enabled: boolean): boolean {
   return enabled && at !== over;
 }
 
-function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropProps & { live: boolean }) {
+function Wallpaper({ theme, heroUrl, clip, clipKey, live, allowGameBackdrop = true }: BackdropProps & { clip?: string | null; clipKey?: string; live: boolean }) {
   const mode = settings.value.wallpaperMode;
   const base = `/themes/${theme.manifest.id}.webp`;
   const [broken, setBroken] = useState<string | null>(null);
@@ -121,19 +125,22 @@ function Wallpaper({ theme, heroUrl, live, allowGameBackdrop = true }: BackdropP
   }, [key, live, mode, heroUrl, allowGameBackdrop]);
   const next = !allowGameBackdrop || mode === "theme" ? base : rotation || heroUrl || base;
   const art = next === broken ? base : next;
+  const showClip = allowGameBackdrop && mode !== "theme" && Boolean(clip);
   return (
-    <div class={`wallpaper${live ? " live" : ""}`}>
+    <div class={`wallpaper${live ? " live" : ""}`} data-video={showClip ? "" : undefined}>
       {live && settings.value.particlesEnabled && <span class="wallpaper-dust" />}
       {/* Leaving the game screens drops the game art at once instead of fading it. */}
       <FadeArt key={String(allowGameBackdrop)} src={art} initial={base} delay={art === base ? 0 : 180} onError={() => { if (art !== base) setBroken(art); }} />
+      {showClip && clip && <Clip key={clipKey ?? clip} src={clip} paused={!live} class="bg-hero-clip" />}
       <HdrArt src={art} />
     </div>
   );
 }
 
 /** The background is part of the theme: streaks, WebGL silk, CRT... */
-export function Backdrop({ theme, heroUrl, allowGameBackdrop = true, onStart = false, onHome = false }: BackdropProps) {
+export function Backdrop({ theme, heroUrl, clipGame = null, allowGameBackdrop = true, onStart = false, onHome = false }: BackdropProps) {
   const s = settings.value;
+  const reduced = useReducedMotion();
   const [hidden, setHidden] = useState(document.hidden);
   const [settled, setSettled] = useState(false);
   useEffect(() => {
@@ -142,10 +149,18 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true, onStart = f
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
   const kind = theme.manifest.background.kind;
-  const moving = !s.reduceMotion && s.performanceMode !== "performance";
+  const moving = !reduced;
   const finale = useFinale(kind === "nuke" && moving);
   const idle = hidden || (standbyActive.value && !finale) || ["viewer", "stream", "idle"].includes(topScreen.value.id);
   const live = moving && !idle;
+  const homeClipEligible =
+    allowGameBackdrop &&
+    onStart &&
+    live &&
+    theme.manifest.background.heroArt &&
+    !(kind === "nuke" && (onHome || finale)) &&
+    (kind !== "wallpaper" || s.wallpaperMode !== "theme");
+  const clip = useGameClip(homeClipEligible ? clipGame : null, { active: homeClipEligible, delayMs: 650 });
   useEffect(() => {
     if (!heroUrl || idle) setSettled(false);
   }, [heroUrl, idle]);
@@ -155,14 +170,15 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true, onStart = f
   const hero = allowGameBackdrop && kind !== "wallpaper" && !(kind === "nuke" && (onHome || finale)) && theme.manifest.background.heroArt ? heroUrl : null;
   // The silk keeps drawing until the art really covers it, then stops costing anything.
   const covered = kind === "silk" && Boolean(hero) && settled;
+  const clipKey = clipGame && clip ? `${clipGame.id}:${clip}` : undefined;
   return (
     <div class="bg-layer" aria-hidden="true">
       {kind === "wallpaper" ? (
-        <Wallpaper theme={theme} heroUrl={allowGameBackdrop ? heroUrl : null} allowGameBackdrop={allowGameBackdrop} live={live && topScreen.value.id === "home"} />
+        <Wallpaper theme={theme} heroUrl={allowGameBackdrop ? heroUrl : null} clip={clip} clipKey={clipKey} allowGameBackdrop={allowGameBackdrop} live={live && topScreen.value.id === "home"} />
       ) : kind === "nuke" ? (
         <NukeSky
           theme={theme}
-          mode={s.performanceMode}
+          mode="quality"
           still={!moving}
           paused={Boolean(hero) && settled}
           aside={onStart}
@@ -183,21 +199,22 @@ export function Backdrop({ theme, heroUrl, allowGameBackdrop = true, onStart = f
           theme={legacyPresetFor(theme)}
           heroUrl={null}
           // Palco's silk is meant to be discreet: no bokeh bubbles behind the art.
-          particlesEnabled={(kind === "wave" || kind === "video") && s.particlesEnabled && !s.reduceMotion}
+          particlesEnabled={(kind === "wave" || kind === "video") && s.particlesEnabled && !reduced}
           crtDimEnabled={kind === "crt" || s.crtDimEnabled}
-          performanceMode={s.performanceMode}
+          performanceMode="quality"
           standbyActive={standbyActive.value}
           wideGamut={hdrStatus.value === "extended"}
           dimHero={false}
         />
       )}
-      {hero && (
+      {(hero || (allowGameBackdrop && kind !== "wallpaper" && clip)) && (
         <>
           <div class="bg-hero">
-            <FadeArt src={hero} onSettled={() => setSettled(true)} onError={() => setSettled(false)} />
+            {hero && <FadeArt src={hero} onSettled={() => setSettled(true)} onError={() => setSettled(false)} />}
+            {clip && <Clip key={clipKey} src={clip} paused={!live} class="bg-hero-clip" />}
           </div>
-          <HdrArt src={hero} />
-          <div class="bg-hero-scrim" />
+          {hero && <HdrArt src={hero} />}
+          <div class="bg-hero-scrim" data-video={clip ? "" : undefined} />
         </>
       )}
     </div>
