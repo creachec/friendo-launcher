@@ -55,6 +55,12 @@ const PRESERVED_SAVE_DIRS: &[&str] = &[
     "user",
 ];
 
+/// Save file extensions at the root of a recomp install directory that must never be deleted
+/// during uninstall (e.g. `default.sav` written next to the executable by libultraship ports).
+const PRESERVED_SAVE_EXTS: &[&str] = &[
+    "sav", "srm", "eep", "fla", "sra", "mpk", "save", "dsv", "gci", "mcr", "ps2",
+];
+
 fn null_as_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -385,8 +391,17 @@ pub struct RecompManager {
     net: Net,
     entries: Vec<RecompEntry>,
     in_flight: Mutex<HashSet<String>>,
+    state_lock: Mutex<()>,
     release_cache: Mutex<HashMap<String, CachedRelease>>,
     mods_cache: mods::ThunderstoreCache,
+}
+
+struct StagingDirGuard(PathBuf);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 struct InFlightGuard<'a> {
@@ -413,6 +428,7 @@ impl RecompManager {
             net,
             entries,
             in_flight: Mutex::new(HashSet::new()),
+            state_lock: Mutex::new(()),
             release_cache: Mutex::new(HashMap::new()),
             mods_cache: mods::ThunderstoreCache::default(),
         })
@@ -426,9 +442,24 @@ impl RecompManager {
             net: Net::for_tests(),
             entries,
             in_flight: Mutex::new(HashSet::new()),
+            state_lock: Mutex::new(()),
             release_cache: Mutex::new(HashMap::new()),
             mods_cache: mods::ThunderstoreCache::default(),
         }
+    }
+
+    fn acquire_in_flight(&self, id: &str) -> Result<InFlightGuard<'_>> {
+        let mut lock = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !lock.insert(id.to_string()) {
+            bail!("{}", crate::i18n::msg("err.recomp.already_installing"));
+        }
+        Ok(InFlightGuard {
+            set: &self.in_flight,
+            id: id.to_string(),
+        })
     }
 
     pub fn recomps_root(&self) -> PathBuf {
@@ -442,16 +473,33 @@ impl RecompManager {
             .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.not_found")))
     }
 
+    pub fn try_load_states(&self) -> Result<HashMap<String, InstalledRecompState>> {
+        Ok(self
+            .db
+            .get_kv::<HashMap<String, InstalledRecompState>>(RECOMPS_STATE_KEY)?
+            .unwrap_or_default())
+    }
+
     pub fn load_states(&self) -> HashMap<String, InstalledRecompState> {
-        self.db
-            .get_kv::<HashMap<String, InstalledRecompState>>(RECOMPS_STATE_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        self.try_load_states().unwrap_or_default()
     }
 
     fn save_states(&self, states: &HashMap<String, InstalledRecompState>) -> Result<()> {
         self.db.set_kv(RECOMPS_STATE_KEY, states)
+    }
+
+    fn update_states<F, R>(&self, f: F) -> Result<R>
+    where
+        F: FnOnce(&mut HashMap<String, InstalledRecompState>) -> Result<R>,
+    {
+        let _guard = self
+            .state_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut states = self.try_load_states()?;
+        let out = f(&mut states)?;
+        self.save_states(&states)?;
+        Ok(out)
     }
 
     fn verified_installed_state(state: &InstalledRecompState) -> bool {
@@ -533,13 +581,20 @@ impl RecompManager {
         } else {
             None
         };
-        let latest_version = entry
+        let cached_latest = entry
             .repo
             .as_deref()
-            .and_then(|r| self.cached_latest_tag(r))
-            .or_else(|| entry.checked_tag.clone());
+            .and_then(|r| self.cached_latest_tag(r));
+        let from_checked_tag = cached_latest.is_none();
+        let latest_version = cached_latest.or_else(|| entry.checked_tag.clone());
         let update_available = match (installed_version.as_deref(), latest_version.as_deref()) {
-            (Some(inst), Some(lat)) => is_tag_newer(lat, inst),
+            (Some(inst), Some(lat)) => {
+                if from_checked_tag {
+                    looks_semver(lat) && looks_semver(inst) && is_newer_semver(lat, inst)
+                } else {
+                    is_tag_newer(lat, inst)
+                }
+            }
             _ => false,
         };
         let rom_path = state.and_then(|s| s.rom_path.clone());
@@ -606,19 +661,7 @@ impl RecompManager {
             .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.invalid_repo")))?
             .to_string();
 
-        let _guard = {
-            let mut lock = self
-                .in_flight
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !lock.insert(entry.id.clone()) {
-                bail!("{}", crate::i18n::msg("err.recomp.already_installing"));
-            }
-            InFlightGuard {
-                set: &self.in_flight,
-                id: entry.id.clone(),
-            }
-        };
+        let _guard = self.acquire_in_flight(&entry.id)?;
 
         let emit = |phase: &str, done: u64, total: Option<u64>, error: Option<String>| {
             if let Some(h) = app {
@@ -701,10 +744,7 @@ impl RecompManager {
         let safe_id = files::clean_name(&entry.id, "recomp");
         let staging = root.join(format!(".staging-{safe_id}-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&staging).context(crate::i18n::msg("err.recomp.folder_create_failed"))?;
-
-        let cleanup_staging = |p: &Path| {
-            let _ = fs::remove_dir_all(p);
-        };
+        let _staging_guard = StagingDirGuard(staging.clone());
 
         let archive_name = files::clean_name(&asset.name, "package.zip");
         let mut parts = vec![Part {
@@ -727,10 +767,7 @@ impl RecompManager {
 
         let stop = CancellationToken::new();
         let progress = EmitProgress { emit };
-        if let Err(e) = http::download(&self.net, &staging, &mut parts, &progress, &stop).await {
-            cleanup_staging(&staging);
-            return Err(e);
-        }
+        http::download(&self.net, &staging, &mut parts, &progress, &stop).await?;
 
         let downloaded_name = parts[0]
             .name
@@ -738,7 +775,6 @@ impl RecompManager {
             .unwrap_or_else(|| archive_name.clone());
         let archive_path = staging.join(&downloaded_name);
         if !archive_path.is_file() {
-            cleanup_staging(&staging);
             bail!("{}", crate::i18n::msg("err.recomp.download_missing"));
         }
 
@@ -750,7 +786,6 @@ impl RecompManager {
                 .await
                 .map_err(|e| anyhow!(e))??;
             if !actual.eq_ignore_ascii_case(&expected_sha256) {
-                cleanup_staging(&staging);
                 bail!("{}", crate::i18n::msg("err.recomp.checksum_mismatch"));
             }
             emit("verifying", 100, Some(100), None);
@@ -765,23 +800,14 @@ impl RecompManager {
             .to_ascii_lowercase();
         let archive_for_extract = archive_path.clone();
         let extracted_dir = match ext.as_str() {
-            "zip" => {
-                let res = tokio::task::spawn_blocking(move || {
-                    files::extract_zip(&archive_for_extract, None, &|_, _| {})
-                })
-                .await
-                .map_err(|e| anyhow!(e))?;
-                match res {
-                    Ok(dir) => dir,
-                    Err(e) => {
-                        cleanup_staging(&staging);
-                        return Err(e);
-                    }
-                }
-            }
+            "zip" => tokio::task::spawn_blocking(move || {
+                files::extract_zip(&archive_for_extract, None, &|_, _| {})
+            })
+            .await
+            .map_err(|e| anyhow!(e))??,
             "rar" | "7z" => {
                 let pct = Percent::default();
-                let res = tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     extract::hatch(&archive_for_extract, None, None, &pct, &|_| {}).or_else(
                         |hatch_err| {
                             if let Some(sz) = find_seven_zip() {
@@ -793,35 +819,31 @@ impl RecompManager {
                     )
                 })
                 .await
-                .map_err(|e| anyhow!(e))?;
-                match res {
-                    Ok(dir) => dir,
-                    Err(e) => {
-                        cleanup_staging(&staging);
-                        return Err(e);
-                    }
-                }
+                .map_err(|e| anyhow!(e))??
             }
             _ => {
-                cleanup_staging(&staging);
                 bail!("{}", crate::i18n::msg("err.recomp.unsupported_archive"));
             }
         };
         emit("extracting", 100, Some(100), None);
 
-        // Move extracted content into `<app_data_dir>/recomps/<safe_id>` while preserving any
-        // existing saves or mods when updating in place.
+        // Validate executable before touching `install_dir`, then copy payload on blocking pool
+        // with rollback if an existing target file is locked or an I/O error occurs.
         let install_dir = root.join(&safe_id);
-        let payload_root = unwrap_single_subdir(&extracted_dir);
-        if let Err(e) = install_payload_into_dir(&payload_root, &install_dir) {
-            cleanup_staging(&staging);
-            return Err(e);
-        }
-        cleanup_staging(&staging);
-
-        // Locate executable inside `install_dir`.
-        let exe_path = find_recomp_executable(&install_dir, entry.exe.as_deref())
-            .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.exe_not_found")))?;
+        let install_dir_for_copy = install_dir.clone();
+        let backup_dir = staging.join(".rollback");
+        let preferred_exe = entry.exe.clone();
+        let exe_path = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
+            let payload_root = unwrap_single_subdir(&extracted_dir);
+            if find_recomp_executable(&payload_root, preferred_exe.as_deref()).is_none() {
+                bail!("{}", crate::i18n::msg("err.recomp.exe_not_found"));
+            }
+            install_payload_into_dir(&payload_root, &install_dir_for_copy, &backup_dir)?;
+            find_recomp_executable(&install_dir_for_copy, preferred_exe.as_deref())
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.exe_not_found")))
+        })
+        .await
+        .map_err(|e| anyhow!(e))??;
 
         let now = chrono::Utc::now().timestamp_millis();
         let game_id = format!("recomp:{}", entry.id);
@@ -846,22 +868,23 @@ impl RecompManager {
         let game_rec = build_recomp_game_record(entry, &install_dir, &exe_path);
         self.db.upsert_game(&game_rec)?;
 
-        let mut states = self.load_states();
-        let prev = states.get(&entry.id).cloned().unwrap_or_default();
-        let next = InstalledRecompState {
-            id: entry.id.clone(),
-            installed: true,
-            version: Some(tag_name.to_string()),
-            install_dir: Some(install_dir.to_string_lossy().into_owned()),
-            exe_path: Some(exe_path.to_string_lossy().into_owned()),
-            game_id: Some(game_id),
-            rom_path: prev.rom_path,
-            rom_hash: prev.rom_hash,
-            rom_verified: prev.rom_verified,
-            installed_at: Some(now),
-        };
-        states.insert(entry.id.clone(), next.clone());
-        self.save_states(&states)?;
+        let next = self.update_states(|states| {
+            let prev = states.get(&entry.id).cloned().unwrap_or_default();
+            let next = InstalledRecompState {
+                id: entry.id.clone(),
+                installed: true,
+                version: Some(tag_name.to_string()),
+                install_dir: Some(install_dir.to_string_lossy().into_owned()),
+                exe_path: Some(exe_path.to_string_lossy().into_owned()),
+                game_id: Some(game_id),
+                rom_path: prev.rom_path,
+                rom_hash: prev.rom_hash,
+                rom_verified: prev.rom_verified,
+                installed_at: Some(now),
+            };
+            states.insert(entry.id.clone(), next.clone());
+            Ok(next)
+        })?;
 
         let locale = crate::i18n::resolve_locale(&self.db.get_settings().language);
         Ok(self.build_catalog_item(entry, Some(&next), locale))
@@ -932,15 +955,16 @@ impl RecompManager {
                 (None, None, None, Vec::new(), None)
             };
 
-        let mut states = self.load_states();
-        let state = states.entry(entry.id.clone()).or_insert_with(|| InstalledRecompState {
-            id: entry.id.clone(),
-            ..Default::default()
-        });
-        state.rom_path = Some(trimmed.to_string());
-        state.rom_hash = computed_hash.clone();
-        state.rom_verified = verified;
-        self.save_states(&states)?;
+        self.update_states(|states| {
+            let state = states.entry(entry.id.clone()).or_insert_with(|| InstalledRecompState {
+                id: entry.id.clone(),
+                ..Default::default()
+            });
+            state.rom_path = Some(trimmed.to_string());
+            state.rom_hash = computed_hash.clone();
+            state.rom_verified = verified;
+            Ok(())
+        })?;
 
         Ok(RecompRomResult {
             id: entry.id,
@@ -955,51 +979,66 @@ impl RecompManager {
 
     /// Removes a recomp installation ONLY if its folder is inside `<app_data_dir>/recomps/`
     /// and carries our `.friendo-recomp.json` marker for `id`. Never deletes user saves or ROMs.
+    /// If the folder was already removed externally, still cleans up the library & DB state.
     pub fn uninstall(&self, app: Option<&AppHandle>, id: &str) -> Result<()> {
         let entry = self.entry(id)?.clone();
-        let mut states = self.load_states();
-        let Some(state) = states.get(&entry.id).cloned() else {
-            bail!("{}", crate::i18n::msg("err.recomp.not_installed"));
+        let _guard = self.acquire_in_flight(&entry.id)?;
+
+        let state = {
+            let _lock = self
+                .state_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let states = self.try_load_states()?;
+            states
+                .get(&entry.id)
+                .cloned()
+                .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.not_installed")))?
         };
         let Some(install_dir_str) = state.install_dir.as_deref() else {
             bail!("{}", crate::i18n::msg("err.recomp.not_installed"));
         };
 
         let install_dir = PathBuf::from(install_dir_str);
-        let root = self.recomps_root();
-        verify_managed_install_dir(&root, &install_dir, &entry.id)?;
+        if install_dir.exists() {
+            let root = self.recomps_root();
+            verify_managed_install_dir(&root, &install_dir, &entry.id)?;
 
-        let rom_canon = state
-            .rom_path
-            .as_deref()
-            .and_then(|p| Path::new(p).canonicalize().ok());
-        remove_managed_dir_preserving_user_data(&install_dir, rom_canon.as_deref())?;
+            let rom_canon = state
+                .rom_path
+                .as_deref()
+                .and_then(|p| Path::new(p).canonicalize().ok());
+            remove_managed_dir_preserving_user_data(&install_dir, rom_canon.as_deref())?;
+        }
 
         if let Some(gid) = state.game_id.as_deref() {
             let _ = self.db.delete_game(gid);
         }
 
         // Clear install fields while preserving rom_path metadata if the user keeps their ROM.
-        if state.rom_path.is_some() {
-            states.insert(
-                entry.id.clone(),
-                InstalledRecompState {
-                    id: entry.id.clone(),
-                    installed: false,
-                    version: None,
-                    install_dir: None,
-                    exe_path: None,
-                    game_id: None,
-                    rom_path: state.rom_path,
-                    rom_hash: state.rom_hash,
-                    rom_verified: state.rom_verified,
-                    installed_at: None,
-                },
-            );
-        } else {
-            states.remove(&entry.id);
-        }
-        self.save_states(&states)?;
+        self.update_states(|states| {
+            let cur = states.get(&entry.id).cloned().unwrap_or(state.clone());
+            if cur.rom_path.is_some() {
+                states.insert(
+                    entry.id.clone(),
+                    InstalledRecompState {
+                        id: entry.id.clone(),
+                        installed: false,
+                        version: None,
+                        install_dir: None,
+                        exe_path: None,
+                        game_id: None,
+                        rom_path: cur.rom_path,
+                        rom_hash: cur.rom_hash,
+                        rom_verified: cur.rom_verified,
+                        installed_at: None,
+                    },
+                );
+            } else {
+                states.remove(&entry.id);
+            }
+            Ok(())
+        })?;
 
         if let Some(h) = app {
             let _ = h.emit("library-art-updated", 1usize);
@@ -1110,6 +1149,15 @@ pub fn verify_github_download_url(raw_url: &str, repo: &str, allow_local_test: b
     Ok(())
 }
 
+fn looks_semver(s: &str) -> bool {
+    let core = s.trim().trim_start_matches(['v', 'V']).split('-').next().unwrap_or("");
+    !core.is_empty()
+        && core.contains('.')
+        && core
+            .split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Compares release tags: semver when both look numeric (`v1.2.3`), otherwise exact inequality.
 pub fn is_tag_newer(latest: &str, installed: &str) -> bool {
     let l = latest.trim();
@@ -1117,14 +1165,6 @@ pub fn is_tag_newer(latest: &str, installed: &str) -> bool {
     if l.is_empty() || l.eq_ignore_ascii_case(i) {
         return false;
     }
-    let looks_semver = |s: &str| {
-        let core = s.trim_start_matches(['v', 'V']).split('-').next().unwrap_or("");
-        !core.is_empty()
-            && core.contains('.')
-            && core
-                .split('.')
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    };
     if looks_semver(l) && looks_semver(i) {
         is_newer_semver(l, i)
     } else {
@@ -1144,13 +1184,20 @@ pub fn pick_release_asset<'a>(
         }
         bail!("{}", crate::i18n::msg("err.recomp.no_matching_asset"));
     }
-    // Fallback when `assetPattern` is null: pick a Windows zip/rar/7z asset if unambiguous.
+    // Fallback when `assetPattern` is null: pick a Windows zip/rar/7z asset if unambiguous,
+    // excluding macOS (`darwin` contains `"win"`) and Linux packages.
     release
         .assets
         .iter()
         .find(|a| {
             let low = a.name.to_ascii_lowercase();
-            (low.contains("win") || low.contains("windows"))
+            let is_non_win = low.contains("darwin")
+                || low.contains("macos")
+                || low.contains("osx")
+                || low.contains("linux")
+                || low.contains("appimage");
+            !is_non_win
+                && low.contains("win")
                 && (low.ends_with(".zip") || low.ends_with(".rar") || low.ends_with(".7z"))
         })
         .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.no_matching_asset")))
@@ -1177,13 +1224,17 @@ async fn fetch_github_release(
 
     // 2. Fallback to `/releases?per_page=10` (covers repos that only ship beta/dev prereleases).
     let list_url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
-    if let Ok(list) = fetch_github_release_list(net, &list_url).await {
-        if let Some(rel) = list
-            .into_iter()
-            .find(|r| !r.draft && pick_release_asset(r, asset_pattern).is_ok())
-        {
-            return Ok(rel);
+    match fetch_github_release_list(net, &list_url).await {
+        Ok(list) => {
+            if let Some(rel) = list
+                .into_iter()
+                .find(|r| !r.draft && pick_release_asset(r, asset_pattern).is_ok())
+            {
+                return Ok(rel);
+            }
         }
+        Err(e) if e.to_string().contains(RATE_LIMITED) => return Err(e),
+        Err(_) => {}
     }
 
     // 3. Last fallback: pinned `checkedTag` from `recomps.json`.
@@ -1192,10 +1243,10 @@ async fn fetch_github_release(
             "https://api.github.com/repos/{repo}/releases/tags/{}",
             win_util::url_encode_component(tag)
         );
-        if let Ok(rel) = fetch_github_release_url(net, &tag_url).await {
-            if pick_release_asset(&rel, asset_pattern).is_ok() {
-                return Ok(rel);
-            }
+        match fetch_github_release_url(net, &tag_url).await {
+            Ok(rel) if pick_release_asset(&rel, asset_pattern).is_ok() => return Ok(rel),
+            Err(e) if e.to_string().contains(RATE_LIMITED) => return Err(e),
+            _ => {}
         }
     }
 
@@ -1273,36 +1324,79 @@ fn unwrap_single_subdir(dir: &Path) -> PathBuf {
 }
 
 /// Copies/overlays extracted release files into `install_dir` without deleting existing user
-/// saves or mods when upgrading in place.
-fn install_payload_into_dir(src_root: &Path, dst_root: &Path) -> Result<()> {
-    fs::create_dir_all(dst_root).context(crate::i18n::msg("err.recomp.folder_create_failed"))?;
-    for entry in WalkDir::new(src_root).follow_links(false).into_iter().flatten() {
-        if entry.depth() == 0 {
+/// saves or mods when upgrading in place. Propagates walk/path errors, verifies existing targets
+/// are writable first, and rolls back overwritten files if any copy fails mid-update.
+fn install_payload_into_dir(src_root: &Path, dst_root: &Path, backup_dir: &Path) -> Result<()> {
+    let mut dirs_to_create: Vec<PathBuf> = Vec::new();
+    let mut files_to_copy: Vec<(PathBuf, PathBuf)> = Vec::new();
+
+    for entry in WalkDir::new(src_root).follow_links(false) {
+        let entry = entry?;
+        if entry.depth() == 0 || entry.path_is_symlink() {
             continue;
         }
-        if entry.path_is_symlink() {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(src_root) else {
-            continue;
-        };
+        let rel = entry.path().strip_prefix(src_root)?;
         let parts: Vec<&str> = rel
             .components()
-            .filter_map(|c| c.as_os_str().to_str())
-            .collect();
-        let Some(safe_rel) = files::safe_relative(parts) else {
-            continue;
-        };
+            .map(|c| {
+                c.as_os_str()
+                    .to_str()
+                    .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.folder_create_failed")))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let safe_rel = files::safe_relative(parts)
+            .ok_or_else(|| anyhow!(crate::i18n::msg("err.recomp.folder_create_failed")))?;
         let target = dst_root.join(safe_rel);
         if entry.file_type().is_dir() {
-            fs::create_dir_all(&target)?;
+            dirs_to_create.push(target);
         } else if entry.file_type().is_file() {
+            files_to_copy.push((entry.into_path(), target));
+        }
+    }
+
+    // Fail fast before modifying anything if any existing target file (e.g. running `.exe`) is locked.
+    for (_, target) in &files_to_copy {
+        if target.is_file() {
+            fs::OpenOptions::new().write(true).open(target)?;
+        }
+    }
+
+    fs::create_dir_all(dst_root).context(crate::i18n::msg("err.recomp.folder_create_failed"))?;
+    for dir in &dirs_to_create {
+        fs::create_dir_all(dir)?;
+    }
+
+    let mut backed_up: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut newly_created: Vec<PathBuf> = Vec::new();
+
+    let copy_all: Result<()> = (|| {
+        for (idx, (src, target)) in files_to_copy.iter().enumerate() {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(entry.path(), &target)?;
+            if target.is_file() {
+                fs::create_dir_all(backup_dir)?;
+                let bak = backup_dir.join(format!("bak-{idx}"));
+                fs::copy(target, &bak)?;
+                backed_up.push((bak, target.clone()));
+            } else {
+                newly_created.push(target.clone());
+            }
+            fs::copy(src, target)?;
         }
+        Ok(())
+    })();
+
+    if let Err(err) = copy_all {
+        for (bak, orig) in backed_up.into_iter().rev() {
+            let _ = fs::copy(&bak, &orig);
+        }
+        for added in newly_created.into_iter().rev() {
+            let _ = fs::remove_file(&added);
+        }
+        return Err(err);
     }
+
     Ok(())
 }
 
@@ -1418,8 +1512,9 @@ fn verify_managed_install_dir(root: &Path, install_dir: &Path, expected_id: &str
     Ok(())
 }
 
-/// Deletes files in a managed recomp directory while strictly preserving any save directory
-/// or user ROM file that happens to sit inside it.
+/// Deletes files in a managed recomp directory while strictly preserving any save directory,
+/// root save files, or user ROM file that happens to sit inside it. Removes the ownership marker
+/// last so an interrupted uninstall (e.g. running `.exe`) can always be retried cleanly.
 fn remove_managed_dir_preserving_user_data(
     install_dir: &Path,
     rom_canon: Option<&Path>,
@@ -1427,14 +1522,23 @@ fn remove_managed_dir_preserving_user_data(
     let canon_dir = install_dir.canonicalize()?;
     let rom_inside = rom_canon.is_some_and(|r| r.starts_with(&canon_dir));
     let mut kept_anything = false;
+    let mut marker_path: Option<PathBuf> = None;
 
     for entry in fs::read_dir(&canon_dir)? {
         let entry = entry?;
         let p = entry.path();
         let name_lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        let is_save_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
-            && PRESERVED_SAVE_DIRS.contains(&name_lower.as_str());
-        if is_save_dir {
+        if name_lower == MARKER_FILE {
+            marker_path = Some(p);
+            continue;
+        }
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let is_save_dir = is_dir && PRESERVED_SAVE_DIRS.contains(&name_lower.as_str());
+        let is_save_file = !is_dir
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| PRESERVED_SAVE_EXTS.contains(&ext.to_ascii_lowercase().as_str()));
+        if is_save_dir || is_save_file {
             kept_anything = true;
             continue;
         }
@@ -1448,11 +1552,15 @@ fn remove_managed_dir_preserving_user_data(
                 }
             }
         }
-        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+        if is_dir {
             fs::remove_dir_all(&p)?;
         } else {
             fs::remove_file(&p)?;
         }
+    }
+
+    if let Some(mp) = marker_path {
+        fs::remove_file(&mp)?;
     }
 
     if !kept_anything {

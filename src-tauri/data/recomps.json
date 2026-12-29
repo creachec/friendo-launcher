@@ -577,14 +577,6 @@
       {
         "algo": "md5",
         "value": "7f4171b0c8d17815be37913f535e4e93"
-      },
-      {
-        "algo": "md5",
-        "value": "538d2b75945eae069b29c46193e74790"
-      },
-      {
-        "algo": "md5",
-        "value": "d9b5cd305d228424891ce38e71bc9213"
       }
     ],
     "modsDir": null,
@@ -1074,23 +1066,23 @@
   {
     "id": "goldeneye-recomp",
     "title": "GoldenEye Recomp",
-    "game": "GoldenEye 007",
-    "platform": "n64",
-    "year": 1997,
+    "game": "GoldenEye 007 (XBLA)",
+    "platform": "x360",
+    "year": 2008,
     "genres": [
       "First-Person Shooter"
     ],
     "developer": "Rare",
-    "publisher": "Nintendo",
+    "publisher": "Microsoft / Nintendo",
     "steamAppId": null,
     "repo": "SunJaycy/GoldenEye-Recomp",
     "license": "Unlicense",
     "assetPattern": "^GoldenEye-Recomp-Win\\.rar$",
     "exe": "ge.exe",
-    "needs": "rom",
+    "needs": "disc",
     "needsText": {
-      "pt-BR": "Você precisa da sua própria ROM de GoldenEye 007 (N64).",
-      "en": "You need your own N64 ROM of GoldenEye 007."
+      "pt-BR": "Você precisa dos arquivos da sua própria cópia de GoldenEye 007 XBLA (Xbox 360, com assets/default.xex).",
+      "en": "You need the files from your own Xbox 360 XBLA copy of GoldenEye 007 (including assets/default.xex)."
     },
     "romHashes": [],
     "modsDir": null,

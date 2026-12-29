@@ -8,7 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+static INDEX_GENERATION: AtomicU64 = AtomicU64::new(1);
+const STORE_CARD_TTL: Duration = Duration::from_secs(3600);
 
 static DATA: &[u8] = include_bytes!("../../data/catalog.br");
 
@@ -152,6 +157,7 @@ struct Platform {
 }
 
 pub struct Index {
+    generation: u64,
     built: i64,
     tags: Vec<Tag>,
     names: Vec<String>,
@@ -443,6 +449,7 @@ impl Index {
             consoles.push(Game { app_id: 0, plain: plain(&title), title, year, day: 0, reviews: 0, score: 0, tags, dev, publisher, couch, flags, platform: Some(platform), cover });
         }
         Ok(Self {
+            generation: INDEX_GENERATION.fetch_add(1, Ordering::Relaxed),
             built: raw.day,
             tags,
             names,
@@ -754,7 +761,7 @@ fn today() -> i64 {
     chrono::Utc::now().timestamp() / DAY
 }
 
-type PresenceKey = (String, i64, Mode);
+type PresenceKey = (u64, String, i64, Mode);
 
 /// The index in memory, read the first time it is needed.
 pub struct Catalog {
@@ -789,12 +796,13 @@ impl Catalog {
     /// Which games each source has. Asked once per source until the source changes.
     pub fn presence(&self, index: &Index, mode: Mode, sources: Vec<(String, String, i64, Arc<crate::downloads::source::Loaded>)>) -> Vec<Presence> {
         let mut kept = lock(&self.presence);
-        kept.retain(|(id, at, _), _| sources.iter().any(|(k, _, t, _)| k == id && t == at));
+        let gen = index.generation;
+        kept.retain(|(g, id, at, _), _| *g == gen && sources.iter().any(|(k, _, t, _)| k == id && t == at));
         sources
             .into_iter()
             .map(|(id, name, updated_at, loaded)| {
                 let bits = kept
-                    .entry((id.clone(), updated_at, mode))
+                    .entry((gen, id.clone(), updated_at, mode))
                     .or_insert_with(|| {
                         let keys = index.keys(mode);
                         let mut bits = vec![0u64; keys.len().div_ceil(64)];
@@ -822,6 +830,9 @@ impl Catalog {
         let since = old.games.iter().map(|g| g.day).max().unwrap_or(0).max(self.index()?.built) - 7;
         let mut games: HashMap<u32, Fresh> = old.games.into_iter().map(|g| (g.id, g)).collect();
         let popular = store_page(10, 0).await?;
+        if popular.is_empty() {
+            return Ok(false);
+        }
         let mut order = Vec::with_capacity(popular.len());
         for g in popular {
             order.push(g.id);
@@ -899,7 +910,7 @@ fn parse_card(item: &Value) -> Option<StoreCard> {
 }
 
 pub async fn store_cards(app_ids: &[u32], locale: &str) -> Result<Vec<StoreCard>> {
-    type Cache = Mutex<HashMap<(u32, bool), StoreCard>>;
+    type Cache = Mutex<HashMap<(u32, bool), (Instant, StoreCard)>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(Mutex::default);
     let english = crate::i18n::is_english(locale);
@@ -908,8 +919,8 @@ pub async fn store_cards(app_ids: &[u32], locale: &str) -> Result<Vec<StoreCard>
         let kept = lock(cache);
         for id in app_ids.iter().take(MAX_PAGE) {
             match kept.get(&(*id, english)) {
-                Some(card) => out.push(card.clone()),
-                None => missing.push(*id),
+                Some((at, card)) if at.elapsed() < STORE_CARD_TTL => out.push(card.clone()),
+                _ => missing.push(*id),
             }
         }
     }
@@ -925,8 +936,9 @@ pub async fn store_cards(app_ids: &[u32], locale: &str) -> Result<Vec<StoreCard>
         if kept.len() > 5_000 {
             kept.clear();
         }
+        let now = Instant::now();
         for card in &new {
-            kept.insert((card.app_id, english), card.clone());
+            kept.insert((card.app_id, english), (now, card.clone()));
         }
         out.extend(new);
     }

@@ -270,7 +270,9 @@ pub fn classify_manifest_state(
     }
     if has(STATE_UPDATE_REQUIRED) {
         return if has(STATE_FULLY_INSTALLED) {
-            SteamGameState::Updating
+            // StateFlags = 6 (installed + update pending, not running/started/paused) is a
+            // scheduled update, not an active download.
+            SteamGameState::Installed
         } else {
             SteamGameState::Queued
         };
@@ -1465,11 +1467,13 @@ impl SteamDownloadTracker {
         let mut current_active = Vec::new();
         let mut next_active_ids = HashSet::new();
         let mut installed_ids = HashSet::new();
+        let mut seen_ids = HashSet::new();
 
         for m in manifests {
             if is_filtered_steam_app(m.app_id, &m.name, None, show_steam_tools) {
                 continue;
             }
+            seen_ids.insert(m.app_id);
             if m.state.is_active_download() {
                 next_active_ids.insert(m.app_id);
                 current_active.push(SteamLibraryGame {
@@ -1486,6 +1490,13 @@ impl SteamDownloadTracker {
                 installed_ids.insert(m.app_id);
             }
         }
+        // Keep previously active IDs that transiently vanished from one scan (e.g. manifest
+        // locked/rewritten mid-read) so their transition to Installed is not missed.
+        for &id in &self.active_ids {
+            if !seen_ids.contains(&id) {
+                next_active_ids.insert(id);
+            }
+        }
         current_active.sort_by_key(|g| g.app_id);
 
         let mut finished_app_ids: Vec<u32> = self
@@ -1497,7 +1508,7 @@ impl SteamDownloadTracker {
         finished_app_ids.sort_unstable();
 
         let has_active = !current_active.is_empty();
-        let had_active = !self.active_ids.is_empty();
+        let had_active = self.last_emitted.is_some();
 
         let emit = if has_active {
             if self.last_emitted.as_ref() != Some(&current_active) {
@@ -1548,6 +1559,7 @@ impl SteamDownloadWatcher {
         let wake = self.wake.clone();
         tauri::async_runtime::spawn(async move {
             let mut tracker = SteamDownloadTracker::default();
+            let mut refresh_pending = false;
             loop {
                 let settings = db.get_settings();
                 let show_tools = settings.show_steam_tools;
@@ -1564,22 +1576,32 @@ impl SteamDownloadWatcher {
                     let _ = app.emit(STEAM_DOWNLOADS_EVENT, &payload);
                 }
                 if !outcome.finished_app_ids.is_empty() {
+                    refresh_pending = true;
+                }
+                if refresh_pending {
                     let db_ref = db.clone();
                     let app_ref = app.clone();
                     let settings_clone = settings.clone();
-                    let updated = tokio::task::spawn_blocking(move || {
-                        let Ok((games, _)) = steam::scan_steam_games(&settings_clone) else {
-                            return 0usize;
-                        };
+                    let res = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+                        let (games, _) = steam::scan_steam_games(&settings_clone)
+                            .map_err(|e| e.to_string())?;
                         let count = games.len();
-                        let _ = db_ref.upsert_games(&games);
-                        count
+                        db_ref.upsert_games(&games).map_err(|e| e.to_string())?;
+                        Ok(count)
                     })
                     .await
-                    .unwrap_or(0);
-                    if updated > 0 {
-                        // Reuse the existing library refresh notification listened to by Shell.tsx.
-                        let _ = app_ref.emit("library-art-updated", updated);
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    match res {
+                        Ok(updated) => {
+                            refresh_pending = false;
+                            if updated > 0 {
+                                // Reuse the existing library refresh notification listened to by Shell.tsx.
+                                let _ = app_ref.emit("library-art-updated", updated);
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("[steam-watcher] library refresh failed, will retry: {err}");
+                        }
                     }
                 }
 
@@ -1807,6 +1829,17 @@ mod tests {
         assert_eq!(updating.state, SteamGameState::Updating);
         assert_eq!(updating.done_bytes, 300, "falls back to staging progress when patching");
         assert_eq!(updating.total_bytes, 1000);
+
+        // StateFlags = 6 (FullyInstalled | UpdateRequired, not running/started/paused) is a
+        // pending scheduled update, NOT an active download.
+        let pending_update = parse_manifest_progress(
+            r#""AppState" { "appid" "730" "name" "Counter-Strike 2" "StateFlags" "6" "SizeOnDisk" "45000" }"#,
+        )
+        .unwrap();
+        assert_eq!(pending_update.state, SteamGameState::Installed);
+        assert!(!pending_update.state.is_active_download());
+        assert_eq!(pending_update.done_bytes, 0);
+        assert_eq!(pending_update.total_bytes, 0);
     }
 
     #[test]
@@ -1962,6 +1995,21 @@ mod tests {
         let t5 = tracker.update(&finished, false);
         assert!(t5.emit.is_none());
         assert!(t5.finished_app_ids.is_empty());
+
+        // Transiently missing manifest during active download preserves completion detection
+        let mut t_miss = SteamDownloadTracker::default();
+        let active = vec![
+            parse_manifest_progress(r#""AppState" { "appid" "620" "name" "Portal 2" "StateFlags" "1026" "BytesDownloaded" "200" "BytesToDownload" "1000" }"#).unwrap(),
+        ];
+        assert!(t_miss.update(&active, false).has_active);
+        let gone = t_miss.update(&installed_only, false);
+        assert_eq!(gone.emit, Some(Vec::new()));
+        assert!(gone.finished_app_ids.is_empty());
+        // Second missing tick must NOT spam empty lists
+        assert!(t_miss.update(&installed_only, false).emit.is_none());
+        // Reappears as Installed -> completion reported!
+        let done = t_miss.update(&finished, false);
+        assert_eq!(done.finished_app_ids, vec![620]);
     }
 
     #[test]

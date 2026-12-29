@@ -38,22 +38,40 @@ use std::sync::{Arc, Mutex};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, State};
 
+#[cfg(debug_assertions)]
+#[derive(Debug, PartialEq, Eq)]
+enum QaProfileResolution {
+    NotRequested,
+    Valid(PathBuf),
+    Invalid(&'static str),
+}
+
 /// Debug-only isolated QA profile helper.
 /// Active ONLY in debug builds when BOTH `FRIENDO_QA_ISOLATED=1` and an explicit absolute
-/// `FRIENDO_QA_DATA_DIR` distinct from the real LocalAppData folder are provided.
-/// Never compiled into release builds and never relaxes any runtime protection.
+/// `FRIENDO_QA_DATA_DIR` without `..` traversal and distinct from the real LocalAppData folder
+/// are provided. Never compiled into release builds and never falls back silently to the real
+/// profile when QA isolation was explicitly requested with an invalid path.
 #[cfg(debug_assertions)]
-fn resolve_qa_data_dir(
+fn resolve_qa_profile(
     isolated: Option<&str>,
     raw_dir: Option<&std::ffi::OsStr>,
     real_default: Option<&std::path::Path>,
-) -> Option<PathBuf> {
+) -> QaProfileResolution {
     if isolated != Some("1") {
-        return None;
+        return QaProfileResolution::NotRequested;
     }
-    let path = PathBuf::from(raw_dir?);
+    let Some(raw) = raw_dir else {
+        return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR is required when FRIENDO_QA_ISOLATED=1");
+    };
+    let path = PathBuf::from(raw);
     if !path.is_absolute() {
-        return None;
+        return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR must be an absolute path");
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR must not contain '..' components");
     }
     if let Some(real) = real_default {
         let norm = |p: &std::path::Path| -> String {
@@ -71,22 +89,30 @@ fn resolve_qa_data_dir(
             || p_norm.starts_with(&format!("{r_norm}\\"))
             || path.starts_with(real)
         {
-            return None;
+            return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR must not point inside the real profile");
         }
     }
-    Some(path)
+    QaProfileResolution::Valid(path)
 }
 
 #[cfg(debug_assertions)]
-fn qa_isolated_data_dir() -> Option<PathBuf> {
+fn qa_profile_state() -> QaProfileResolution {
     let isolated = std::env::var("FRIENDO_QA_ISOLATED").ok();
     let raw_dir = std::env::var_os("FRIENDO_QA_DATA_DIR");
     let real_default = dirs::data_local_dir().map(|d| d.join("Friendo Launcher"));
-    resolve_qa_data_dir(
+    resolve_qa_profile(
         isolated.as_deref(),
         raw_dir.as_deref(),
         real_default.as_deref(),
     )
+}
+
+#[cfg(debug_assertions)]
+fn qa_isolated_data_dir() -> Option<PathBuf> {
+    match qa_profile_state() {
+        QaProfileResolution::Valid(path) => Some(path),
+        _ => None,
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -2325,6 +2351,9 @@ fn apply_runtime_settings(app: &AppHandle, settings: &ShellSettings) {
         }
     }
     i18n::update_tray_menu(app, i18n::resolve_locale(&settings.language));
+    if is_qa_isolated() {
+        return;
+    }
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
@@ -2396,9 +2425,11 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: ShellSett
     }
     apply_runtime_settings(&app, &settings);
     let _ = app.emit("settings-changed", &settings);
-    state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
-    if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
-        state.discord_rpc.set_browsing(&settings.profile_custom_status);
+    if !is_qa_isolated() {
+        state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
+        if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
+            state.discord_rpc.set_browsing(&settings.profile_custom_status);
+        }
     }
     Ok(settings)
 }
@@ -2791,6 +2822,11 @@ fn app_power_action(app: AppHandle, action: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(debug_assertions)]
+    if let QaProfileResolution::Invalid(reason) = qa_profile_state() {
+        eprintln!("Refusing to start with invalid isolated QA profile: {reason}");
+        return;
+    }
     let qa_isolated = is_qa_isolated();
     let lock_ok = if qa_isolated {
         system::single_instance::install_with_suffix(Some("qa"))
@@ -3050,9 +3086,7 @@ pub fn run() {
             }
 
             // 4. Keyboard shortcut for the in-game overlay and Modo Gamer, from the settings.
-            if !qa_isolated {
-                apply_runtime_settings(&handle, &app.state::<AppState>().db.get_settings());
-            }
+            apply_runtime_settings(&handle, &app.state::<AppState>().db.get_settings());
 
             // 5. Bring main window and its WebView2 controller to foreground focus on launch.
             restore_main_window(&handle);
@@ -3250,12 +3284,10 @@ pub fn run() {
         .run(|app, event| {
             // Never leave a game paused by the HUD when the launcher closes.
             if let tauri::RunEvent::Exit = event {
-                if !is_qa_isolated() {
-                    system::hud_focus::release();
-                    // Never leave background apps (OneDrive, Teams...) frozen by Modo Gamer either.
-                    if let Some(state) = app.try_state::<AppState>() {
-                        state.sessions.modo_gamer.restore();
-                    }
+                system::hud_focus::release();
+                // Never leave background apps (OneDrive, Teams...) frozen by Modo Gamer either.
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.sessions.modo_gamer.restore();
                 }
                 system::single_instance::release();
             }
@@ -3301,6 +3333,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn qa_isolated_data_dir_requires_flag_and_distinct_absolute_path() {
+        use super::{resolve_qa_profile, QaProfileResolution};
         use std::ffi::OsStr;
         use std::path::Path;
 
@@ -3315,15 +3348,22 @@ mod tests {
             Path::new("/tmp/friendo-qa-profile/data")
         };
         let nested_in_real = real.join("sub");
+        let traversal = if cfg!(windows) {
+            OsStr::new(r"C:\Temp\..\Users\demo\AppData\Local\Friendo Launcher")
+        } else {
+            OsStr::new("/tmp/../home/demo/.local/share/Friendo Launcher")
+        };
 
-        assert_eq!(super::resolve_qa_data_dir(None, Some(qa.as_os_str()), Some(real)), None);
-        assert_eq!(super::resolve_qa_data_dir(Some("0"), Some(qa.as_os_str()), Some(real)), None);
-        assert_eq!(super::resolve_qa_data_dir(Some("1"), Some(OsStr::new("relative/qa")), Some(real)), None);
-        assert_eq!(super::resolve_qa_data_dir(Some("1"), Some(real.as_os_str()), Some(real)), None);
-        assert_eq!(super::resolve_qa_data_dir(Some("1"), Some(nested_in_real.as_os_str()), Some(real)), None);
+        assert_eq!(resolve_qa_profile(None, Some(qa.as_os_str()), Some(real)), QaProfileResolution::NotRequested);
+        assert_eq!(resolve_qa_profile(Some("0"), Some(qa.as_os_str()), Some(real)), QaProfileResolution::NotRequested);
+        assert!(matches!(resolve_qa_profile(Some("1"), None, Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(OsStr::new("relative/qa")), Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(traversal), Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(real.as_os_str()), Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(nested_in_real.as_os_str()), Some(real)), QaProfileResolution::Invalid(_)));
         assert_eq!(
-            super::resolve_qa_data_dir(Some("1"), Some(qa.as_os_str()), Some(real)),
-            Some(qa.to_path_buf())
+            resolve_qa_profile(Some("1"), Some(qa.as_os_str()), Some(real)),
+            QaProfileResolution::Valid(qa.to_path_buf())
         );
     }
 }

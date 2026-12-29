@@ -19,8 +19,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+fn mods_fs_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 const MODS_META_FILE: &str = ".friendo-mods.json";
 const DISABLED_SUFFIX: &str = ".disabled";
@@ -402,7 +407,14 @@ fn to_online_mods(pkgs: &[TsPackage]) -> Vec<OnlineRecompMod> {
                 .filter(|s| s.starts_with("https://"))
                 .map(str::to_string),
             downloads: total_downloads,
-            url: pkg.package_url.clone(),
+            url: {
+                let u = pkg.package_url.trim();
+                if u.starts_with("https://") || u.starts_with("http://") {
+                    u.to_string()
+                } else {
+                    String::new()
+                }
+            },
             dependencies: ver.dependencies.clone(),
         });
     }
@@ -448,9 +460,25 @@ fn pick_ver_in<'a>(pkg: &'a TsPackage, wanted: Option<&str>) -> Option<&'a TsVer
         .or_else(|| pkg.versions.first())
 }
 
+fn version_gt(a: &str, b: &str) -> bool {
+    let ta = a.trim();
+    let tb = b.trim();
+    if ta == tb {
+        return false;
+    }
+    crate::system::updater::is_newer_semver(ta, tb)
+}
+
+fn version_gte(a: &str, b: &str) -> bool {
+    let ta = a.trim();
+    let tb = b.trim();
+    ta == tb || version_gt(ta, tb)
+}
+
 /// Resolves a `(owner, name, optional version)` and all its transitive Thunderstore
 /// dependencies in topological install order (dependencies first, root last) with cycle
-/// protection and an upper package cap.
+/// protection, highest-version conflict resolution across diamond dependencies, and an upper
+/// package cap.
 fn resolve_install_plan<'a>(
     pkgs: &'a [TsPackage],
     owner: &str,
@@ -462,38 +490,79 @@ fn resolve_install_plan<'a>(
     let root_ver = pick_ver_in(root_pkg, version)
         .ok_or_else(|| anyhow!(crate::i18n::msg("err.mods.package_not_found")))?;
 
-    let mut plan: Vec<(&'a TsPackage, &'a TsVersion)> = Vec::new();
-    let mut visited: HashSet<(String, String)> = HashSet::new();
+    // Pass 1: discover every reachable package and pick the highest requested version per package
+    // (preserving the exact user-requested version for the root package).
+    let root_key = (
+        root_pkg.owner.to_ascii_lowercase(),
+        root_pkg.name.to_ascii_lowercase(),
+    );
+    let mut chosen: HashMap<(String, String), (&'a TsPackage, &'a TsVersion)> = HashMap::new();
+    let mut queue: std::collections::VecDeque<(&'a TsPackage, &'a TsVersion)> =
+        std::collections::VecDeque::new();
+    chosen.insert(root_key.clone(), (root_pkg, root_ver));
+    queue.push_back((root_pkg, root_ver));
 
-    fn dfs<'a>(
-        pkgs: &'a [TsPackage],
-        pkg: &'a TsPackage,
-        ver: &'a TsVersion,
-        visited: &mut HashSet<(String, String)>,
-        plan: &mut Vec<(&'a TsPackage, &'a TsVersion)>,
-    ) -> Result<()> {
-        let key = (
-            pkg.owner.to_ascii_lowercase(),
-            pkg.name.to_ascii_lowercase(),
-        );
-        if !visited.insert(key) {
-            return Ok(());
-        }
-        if visited.len() > MAX_DEPENDENCY_PACKAGES {
-            bail!("{}", crate::i18n::msg("err.mods.too_many_dependencies"));
-        }
+    while let Some((_, ver)) = queue.pop_front() {
         for dep in &ver.dependencies {
             if let Some((dep_pkg, dep_ver_str)) = find_dep_in(pkgs, dep) {
                 if let Some(dep_ver) = pick_ver_in(dep_pkg, dep_ver_str) {
-                    dfs(pkgs, dep_pkg, dep_ver, visited, plan)?;
+                    let key = (
+                        dep_pkg.owner.to_ascii_lowercase(),
+                        dep_pkg.name.to_ascii_lowercase(),
+                    );
+                    if key == root_key {
+                        continue;
+                    }
+                    let should_update = match chosen.get(&key) {
+                        None => true,
+                        Some((_, prev_ver)) => {
+                            version_gt(&dep_ver.version_number, &prev_ver.version_number)
+                        }
+                    };
+                    if should_update {
+                        chosen.insert(key, (dep_pkg, dep_ver));
+                        if chosen.len() > MAX_DEPENDENCY_PACKAGES {
+                            bail!("{}", crate::i18n::msg("err.mods.too_many_dependencies"));
+                        }
+                        queue.push_back((dep_pkg, dep_ver));
+                    }
+                }
+            }
+        }
+    }
+
+    // Pass 2: emit topological order (dependencies first, root last) using the chosen versions.
+    let mut plan: Vec<(&'a TsPackage, &'a TsVersion)> = Vec::new();
+    let mut visited: HashSet<(String, String)> = HashSet::new();
+
+    fn emit_order<'a>(
+        pkgs: &'a [TsPackage],
+        chosen: &HashMap<(String, String), (&'a TsPackage, &'a TsVersion)>,
+        key: &(String, String),
+        visited: &mut HashSet<(String, String)>,
+        plan: &mut Vec<(&'a TsPackage, &'a TsVersion)>,
+    ) {
+        if !visited.insert(key.clone()) {
+            return;
+        }
+        let Some(&(pkg, ver)) = chosen.get(key) else {
+            return;
+        };
+        for dep in &ver.dependencies {
+            if let Some((dep_pkg, _)) = find_dep_in(pkgs, dep) {
+                let dep_key = (
+                    dep_pkg.owner.to_ascii_lowercase(),
+                    dep_pkg.name.to_ascii_lowercase(),
+                );
+                if chosen.contains_key(&dep_key) {
+                    emit_order(pkgs, chosen, &dep_key, visited, plan);
                 }
             }
         }
         plan.push((pkg, ver));
-        Ok(())
     }
 
-    dfs(pkgs, root_pkg, root_ver, &mut visited, &mut plan)?;
+    emit_order(pkgs, &chosen, &root_key, &mut visited, &mut plan);
     Ok(plan)
 }
 
@@ -540,7 +609,8 @@ fn validate_zip_clean(zip_bytes: &[u8]) -> Result<u64> {
 }
 
 /// Extracts ONLY allowed mod files from a Thunderstore `.zip` archive directly into `canon_dir`.
-/// Rejects archives containing executables, symlinks, path traversal, or zero valid mod files.
+/// Stages to temporary files before renaming, rejects duplicate basenames, preserves unrelated
+/// user files, and removes obsolete files from earlier versions of the same `(owner, name)`.
 fn extract_thunderstore_zip_into_mods_dir(
     zip_bytes: &[u8],
     canon_dir: &Path,
@@ -549,6 +619,10 @@ fn extract_thunderstore_zip_into_mods_dir(
     pkg_name: &str,
     pkg_version: &str,
 ) -> Result<Vec<String>> {
+    let _fs_guard = mods_fs_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
     let total_uncompressed = validate_zip_clean(zip_bytes)?;
     if files::free_space(canon_dir).is_some_and(|free| free < total_uncompressed) {
         bail!("{}", crate::i18n::msg("err.downloads.no_disk_space_extract"));
@@ -576,11 +650,25 @@ fn extract_thunderstore_zip_into_mods_dir(
         }
     }
 
-    let mut installed_files = Vec::new();
+    let mut meta = load_meta(canon_dir);
+    let owned_by_pkg = |m: &StoredModMeta| {
+        m.owner
+            .as_deref()
+            .is_some_and(|o| o.eq_ignore_ascii_case(pkg_owner))
+            && m.name.eq_ignore_ascii_case(pkg_name)
+    };
+
+    let mut staged: Vec<(PathBuf, String)> = Vec::new();
+    let cleanup_staged = |items: &[(PathBuf, String)]| {
+        for (tmp, _) in items {
+            let _ = fs::remove_file(tmp);
+        }
+    };
 
     if !matching_indices.is_empty() {
+        let mut seen_lower: HashSet<String> = HashSet::new();
         let mut buf = vec![0u8; 128 * 1024];
-        for (idx, raw_name) in matching_indices {
+        for (seq, (idx, raw_name)) in matching_indices.into_iter().enumerate() {
             let mut entry = archive
                 .by_index(idx)
                 .map_err(|_| anyhow!(crate::i18n::msg("err.mods.invalid_archive")))?;
@@ -591,13 +679,34 @@ fn extract_thunderstore_zip_into_mods_dir(
             let ext = path_ext_lower(Path::new(base));
             let safe_name = files::clean_name(base, &format!("{pkg_name}.{ext}"));
             if !files::is_safe_component(&safe_name) || classify_mod_filename(&safe_name, allowed).is_none() {
+                cleanup_staged(&staged);
                 bail!("{}", crate::i18n::msg("err.mods.invalid_file"));
             }
+            if !seen_lower.insert(safe_name.to_ascii_lowercase()) {
+                cleanup_staged(&staged);
+                bail!("{}", crate::i18n::msg("err.mods.invalid_file"));
+            }
+            // Refuse overwriting a file that belongs to another mod or local user import.
             let target = canon_dir.join(&safe_name);
+            let disabled_name = format!("{safe_name}{DISABLED_SUFFIX}");
+            let disabled_target = canon_dir.join(&disabled_name);
+            let target_conflict = (target.exists()
+                && !meta.get(&safe_name).is_some_and(owned_by_pkg))
+                || (disabled_target.exists()
+                    && !meta.get(&disabled_name).is_some_and(owned_by_pkg));
+            if target_conflict {
+                cleanup_staged(&staged);
+                bail!("{}", crate::i18n::msg("err.mods.target_exists"));
+            }
+
+            let tmp_path = canon_dir.join(format!(
+                ".friendo-mod-tmp-{}-{seq}",
+                uuid::Uuid::new_v4().simple()
+            ));
             let declared = entry.size();
             let mut written = 0u64;
-            let mut out = File::create(&target)?;
-            let copy_res: Result<()> = (|| {
+            let write_res: Result<()> = (|| {
+                let mut out = File::create(&tmp_path)?;
                 loop {
                     let n = entry.read(&mut buf)?;
                     if n == 0 {
@@ -609,25 +718,75 @@ fn extract_thunderstore_zip_into_mods_dir(
                     }
                     out.write_all(&buf[..n])?;
                 }
+                out.flush()?;
                 Ok(())
             })();
-            if let Err(e) = copy_res {
-                let _ = fs::remove_file(&target);
+            if let Err(e) = write_res {
+                let _ = fs::remove_file(&tmp_path);
+                cleanup_staged(&staged);
                 return Err(e);
             }
-            installed_files.push(safe_name);
+            staged.push((tmp_path, safe_name));
         }
     } else if allows_raw_zip {
         // Community stores mods directly as `.zip` packs (already validated executable-free above).
         let safe_name = files::clean_name(&format!("{pkg_owner}-{pkg_name}.zip"), "mod.zip");
         let target = canon_dir.join(&safe_name);
-        fs::write(&target, zip_bytes)?;
-        installed_files.push(safe_name);
+        let disabled_name = format!("{safe_name}{DISABLED_SUFFIX}");
+        let disabled_target = canon_dir.join(&disabled_name);
+        let target_conflict = (target.exists() && !meta.get(&safe_name).is_some_and(owned_by_pkg))
+            || (disabled_target.exists() && !meta.get(&disabled_name).is_some_and(owned_by_pkg));
+        if target_conflict {
+            bail!("{}", crate::i18n::msg("err.mods.target_exists"));
+        }
+        let tmp_path = canon_dir.join(format!(".friendo-mod-tmp-{}", uuid::Uuid::new_v4().simple()));
+        if let Err(e) = fs::write(&tmp_path, zip_bytes) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e.into());
+        }
+        staged.push((tmp_path, safe_name));
     } else {
         bail!("{}", crate::i18n::msg("err.mods.no_valid_files"));
     }
 
-    let mut meta = load_meta(canon_dir);
+    // Commit staged files atomically (removing previous target first on Windows where rename
+    // does not overwrite an existing file).
+    let mut installed_files = Vec::with_capacity(staged.len());
+    for (idx, (tmp_path, safe_name)) in staged.iter().enumerate() {
+        let target = canon_dir.join(safe_name);
+        if target.exists() {
+            let _ = fs::remove_file(&target);
+        }
+        if let Err(e) = fs::rename(tmp_path, &target) {
+            cleanup_staged(&staged[idx..]);
+            return Err(e.into());
+        }
+        installed_files.push(safe_name.clone());
+    }
+
+    // Remove obsolete files from previous versions of the same `(owner, name)` (including any
+    // `.disabled` copies) so updates never leave duplicate or conflicting mod files behind.
+    let installed_lower: HashSet<String> = installed_files
+        .iter()
+        .map(|f| f.to_ascii_lowercase())
+        .collect();
+    let stale_keys: Vec<String> = meta
+        .iter()
+        .filter(|(fname, m)| {
+            owned_by_pkg(m) && !installed_lower.contains(&fname.to_ascii_lowercase())
+        })
+        .map(|(fname, _)| fname.clone())
+        .collect();
+    for stale in stale_keys {
+        if files::is_safe_component(&stale) {
+            let p = canon_dir.join(&stale);
+            if p.is_file() {
+                let _ = fs::remove_file(&p);
+            }
+        }
+        meta.remove(&stale);
+    }
+
     for file in &installed_files {
         meta.insert(
             file.clone(),
@@ -705,15 +864,32 @@ async fn install_from_package_list(
     let (canon_dir, allowed) = require_mods_dir(entry, state)?;
     let plan = resolve_install_plan(pkgs, owner, name, version)?;
 
-    let existing_meta = load_meta(&canon_dir);
+    let existing_meta = {
+        let _fs_guard = mods_fs_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        load_meta(&canon_dir)
+    };
     for (pkg, ver) in plan {
-        // Skip dependency if this exact (owner, name, version) is already present on disk.
+        let is_root = pkg.owner.eq_ignore_ascii_case(owner.trim())
+            && pkg.name.eq_ignore_ascii_case(name.trim());
+        // Root package checks exact requested version; dependencies skip when an equal or newer
+        // version is already installed on disk so newer shared deps are never downgraded.
         let already_installed = existing_meta.iter().any(|(fname, m)| {
-            m.owner
+            let same_pkg = m
+                .owner
                 .as_deref()
                 .is_some_and(|o| o.eq_ignore_ascii_case(&pkg.owner))
-                && m.name.eq_ignore_ascii_case(&pkg.name)
-                && m.version.as_deref() == Some(ver.version_number.as_str())
+                && m.name.eq_ignore_ascii_case(&pkg.name);
+            let ver_ok = m.version.as_deref().is_some_and(|inst_v| {
+                if is_root {
+                    inst_v == ver.version_number.as_str()
+                } else {
+                    version_gte(inst_v, &ver.version_number)
+                }
+            });
+            same_pkg
+                && ver_ok
                 && (canon_dir.join(fname).is_file()
                     || canon_dir.join(format!("{fname}{DISABLED_SUFFIX}")).is_file())
         });
@@ -755,6 +931,9 @@ pub fn toggle_mod(
     file: &str,
     enabled: bool,
 ) -> Result<Vec<InstalledRecompMod>> {
+    let _fs_guard = mods_fs_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (canon_dir, allowed) = require_mods_dir(entry, state)?;
     let target = resolve_mod_file_inside(&canon_dir, file)?;
     let fname = target
@@ -796,6 +975,9 @@ pub fn remove_mod(
     state: Option<&InstalledRecompState>,
     file: &str,
 ) -> Result<Vec<InstalledRecompMod>> {
+    let _fs_guard = mods_fs_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (canon_dir, allowed) = require_mods_dir(entry, state)?;
     let target = resolve_mod_file_inside(&canon_dir, file)?;
     let fname = target
@@ -823,6 +1005,9 @@ pub fn add_mod_file(
     state: Option<&InstalledRecompState>,
     src_path: &Path,
 ) -> Result<Vec<InstalledRecompMod>> {
+    let _fs_guard = mods_fs_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (canon_dir, allowed) = require_mods_dir(entry, state)?;
     if !src_path.is_absolute() {
         bail!("{}", crate::i18n::msg("err.mods.invalid_file"));
