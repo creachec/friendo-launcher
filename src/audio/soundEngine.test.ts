@@ -372,7 +372,7 @@ describe("identidade sonora do menu", () => {
   });
 
   it("reserva um som para cada gesto e separa confirmação de conquistas", () => {
-    expect(new Set(Object.values(PACK_BGM)).size).toBe(9);
+    expect(new Set(Object.values(PACK_BGM)).size).toBe(PACKS.length);
     for (const pack of PACKS) {
       expect(new Set(CUES.map(cue => sampleFor(pack, cue))).size).toBe(CUES.length);
     }

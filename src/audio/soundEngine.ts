@@ -5,7 +5,7 @@
 // ============================================================================
 
 /** Navigation sound families chosen by the theme manifest (ADR-0005). */
-export type SoundPack = "classic" | "bubble" | "velvet" | "chiptune" | "vita" | "orbit" | "lumen" | "covers" | "nuke";
+export type SoundPack = "classic" | "bubble" | "velvet" | "chiptune" | "vita" | "orbit" | "lumen" | "covers" | "nuke" | "desk";
 
 /** Every sound the launcher makes. */
 export type Cue =
@@ -63,6 +63,7 @@ export const PACK_SAMPLES: Record<SoundPack, Surface> = {
     tick: "nuke_tick", confirm: "nuke_select", back: "nuke_back", category: "nuke_tab",
     open: "nuke_open", close: "nuke_close", launch: "nuke_launch",
   },
+  desk: { tick: "desk_tick", confirm: "desk_select", back: "desk_back", category: "desk_tab", open: "desk_open", close: "desk_close" },
 };
 
 /** Per-cue loudness (the raw samples are mastered differently). */
@@ -95,6 +96,7 @@ export const PACK_BGM: Record<SoundPack, string> = {
   lumen: BASE + "bgm/lumen.mp3",
   chiptune: BASE + "bgm/chiptune.mp3",
   nuke: BASE + "bgm/nuke.mp3",
+  desk: BASE + "bgm/desk.mp3",
 };
 
 /** The sample file a cue plays in a pack. */

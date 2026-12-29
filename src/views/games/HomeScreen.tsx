@@ -30,7 +30,7 @@ import type { ScreenProps } from "../../shell/Outlet";
 import { compareLocale, locale, t, type TranslationKey } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { activeScreenRoot, focusedId, focusById, rememberInGroup } from "../../nav/focus";
-import { pushScreen } from "../../nav/router";
+import { pushScreen, topScreen } from "../../nav/router";
 import { soundEngine } from "../../audio/soundEngine";
 import {
   appEntries,
@@ -40,12 +40,12 @@ import {
   filteredGames,
   formatPlayTime,
   gameSortMode,
-  games,
   isScanning,
   libraryGames,
   providerDisplayName,
   recentGames,
   resolveGameArtwork,
+  resolvedTheme,
   homeLayout,
   selectedProviderFilter,
   settings,
@@ -67,12 +67,16 @@ import { FriendsPlayingShelf, VoiceSection } from "../social/SocialScreens";
 import { CrossBarHome } from "./CrossBarHome";
 import { Action, ConsoleFrame, ConsoleHome, Welcome, consoleTab, stepConsoleTab } from "./ConsoleHome";
 import { BubbleHome } from "./BubbleHome";
+import { DeskHome } from "./DeskHome";
 import { NukeInicio } from "./NukeHome";
+import { GetGames } from "../downloads/GetGames";
+import { Clip, useGameClip } from "../downloads/catalogUi";
 import { achievementPct, lastPlayed, playTime } from "../../state/gameStats";
 
 const HOME_SECTION_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: typeof House }> = [
   { id: "inicio", labelKey: "nav.home", icon: House },
   { id: "biblioteca", labelKey: "nav.library", icon: LibraryBig },
+  { id: "baixar", labelKey: "nav.getGames", icon: Download },
   { id: "conquistas", labelKey: "nav.achievements", icon: Trophy },
   { id: "voice", labelKey: "nav.voice", icon: Headphones },
   { id: "midia", labelKey: "nav.media", icon: Images },
@@ -114,9 +118,16 @@ function ContinueHero({ game }: { game: GameRecord }) {
     stageGameId.value = game.id;
   };
   const played = playTime(game) > 0 || lastPlayed(game);
+  // Themes without full-screen hero art (Cristal, Fliperama) play the silent gameplay clip inside the hero card.
+  const onHero = !resolvedTheme.value.manifest.background.heroArt && topScreen.value.id === "home" && homeSection.value === "inicio";
+  const clip = useGameClip(game, { active: onHero, delayMs: 650 });
   return (
-    <section class="hero glass">
-      {hero && <div class="hero-art" style={{ backgroundImage: `url("${hero}")` }} />}
+    <section class="hero glass" data-video={clip ? "" : undefined}>
+      {(hero || clip) && (
+        <div class="hero-art" style={hero ? { backgroundImage: `url("${hero}")` } : undefined}>
+          {clip && <Clip key={`${game.id}:${clip}`} src={clip} paused={!onHero} class="hero-clip" />}
+        </div>
+      )}
       <div class="hero-text">
         <span class="t-label">{played ? t("home.continuePlaying") : t("home.startHere")}</span>
         {logo ? <img class="hero-logo" src={logo} alt={game.title} /> : <h1 class="t-hero">{game.title}</h1>}
@@ -144,7 +155,7 @@ function EmptyLibrary() {
       </p>
       <div class="hero-actions">
         <Button id="empty:scan" label={t("home.scanGames")} icon={RefreshCw} variant="primary" autoFocus onConfirm={() => void scanLibraries()} />
-        <Button id="empty:downloads" label={t("nav.downloads")} icon={Download} onConfirm={() => pushScreen("downloads")} />
+        <Button id="empty:downloads" label={t("nav.getGames")} icon={Download} onConfirm={() => (homeSection.value = "baixar")} />
       </div>
     </section>
   );
@@ -203,9 +214,26 @@ const SORT_DEFS: Array<{ id: GameSortMode; labelKey: TranslationKey }> = [
 ];
 
 type Collection = "all" | "favorites" | "played";
+/** Module state so returning to the console library restores collection, filters, scroll and focus. */
+export const consoleCollection = signal<Collection>("all");
+let consoleLibScroll = 0;
+let consoleLibFocus: string | null = null;
+const sectionScroll = new Map<string, number>();
+const sectionFocus = new Map<string, string>();
+
+export function resetHomeViewMemory(): void {
+  consoleCollection.value = "all";
+  consoleLibScroll = 0;
+  consoleLibFocus = null;
+  sectionScroll.clear();
+  sectionFocus.clear();
+}
 
 function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (id: string) => void }) {
-  const [collection, setCollection] = useState<Collection>("all");
+  const collection = consoleCollection.value;
+  const setCollection = (next: Collection) => {
+    consoleCollection.value = next;
+  };
   const compact = compactLibrary.value;
   const grid = useRef<HTMLDivElement>(null);
   const games = libraryGames.value;
@@ -227,8 +255,20 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
   const store = source === "all" ? t("library.allStores") : providerDisplayName(source);
   const activeDownloads = activeDownloadsCount.value;
   useLayoutEffect(() => {
+    const el = grid.current;
+    if (el) el.scrollTop = consoleLibScroll;
+    return () => {
+      if (el) consoleLibScroll = el.scrollTop;
+    };
+  }, []);
+  const viewKey = `${source}|${sortDef.id}|${collection}|${compact}`;
+  const lastViewKey = useRef(viewKey);
+  useLayoutEffect(() => {
+    if (lastViewKey.current === viewKey) return;
+    lastViewKey.current = viewKey;
+    consoleLibScroll = 0;
     if (grid.current) grid.current.scrollTop = 0;
-  }, [source, sortDef.id, collection, compact]);
+  }, [viewKey]);
   useScreenActions((direction) => {
     if (direction !== "left" && direction !== "right" && direction !== "up" && direction !== "down") return;
     const el = activeScreenRoot()?.querySelector<HTMLElement>("[data-focused]");
@@ -276,12 +316,17 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
       gameSortMode.value = SORT_DEFS[(SORT_DEFS.indexOf(sortDef) + 1) % SORT_DEFS.length].id;
     }}><ArrowDownAZ /><span>{sortLabel}</span></Action>
     <Action id="flt:lists" name={t("library.listsAndStorage")} run={() => pushScreen("organizer")}><LibraryBig /><span>{t("library.lists")}</span></Action>
-    <Action id="flt:downloads" name={t("nav.downloads")} run={() => pushScreen("downloads")}><Download /><span>{activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads")}</span></Action>
+    {activeDownloads > 0 && <Action id="flt:downloads" name={t("nav.downloads")} run={() => pushScreen("downloads")}><Download /><span>{t("home.downloadsCount", { count: activeDownloads })}</span></Action>}
     {list.length > 0 && <Action id="flt:pick" name={t("library.pickRandomGame")} run={() => openGamePicker(selection)}><Dices /><span>{t("library.pickRandom")}</span></Action>}
     <Action id="flt:size" name={compact ? t("library.largerCovers") : t("library.smallerCovers")} run={() => { compactLibrary.value = !compact; }}>
       <Grid2X2 /><span>{compact ? t("library.compact") : t("library.standard")}</span>
     </Action>
   </div>;
+  const focusTarget = list.some((g) => `lib:${g.id}` === consoleLibFocus)
+    ? consoleLibFocus
+    : list[0]
+      ? `lib:${list[0].id}`
+      : null;
   return <div class="console-library" data-compact={compact}>
     {tabs}
     <div class="collection-body">
@@ -290,8 +335,29 @@ function ConsoleLibrary({ lumen, openSection }: { lumen: boolean; openSection: (
         <span>{t("common.gamesCount", { count: list.length })}</span>
         {actions}
       </div>
-      <div ref={grid} class="collection-grid" data-focus-region="games" data-scroll-pad-y="1rem">
-        {list.map((g,i) => <Tile key={g.id} id={`lib:${g.id}`} group="lib-grid" autoFocus={i===0} game={g} {...tileHandlers(g)} />)}
+      <div
+        ref={grid}
+        class="collection-grid"
+        data-focus-region="games"
+        data-scroll-pad-y="1rem"
+        onScroll={(e) => {
+          consoleLibScroll = e.currentTarget.scrollTop;
+        }}
+      >
+        {list.map((g) => (
+          <Tile
+            key={g.id}
+            id={`lib:${g.id}`}
+            group="lib-grid"
+            autoFocus={focusTarget === `lib:${g.id}`}
+            game={g}
+            {...tileHandlers(g)}
+            onFocus={() => {
+              consoleLibFocus = `lib:${g.id}`;
+              stageGameId.value = g.id;
+            }}
+          />
+        ))}
         {!list.length && <div class="collection-empty">
           <p>{source !== "all" ? t("library.emptyStore", { store }) : collection === "favorites"
             ? t("library.emptyFavorites") : t("library.emptyPlayed")}</p>
@@ -320,7 +386,7 @@ function Biblioteca() {
       <div class="section-head">
         <h1 class="t-section">{t("nav.library")}</h1>
         <Button id="lib:lists" icon={LibraryBig} label={t("library.listsAndStorage")} onConfirm={() => pushScreen("organizer")} />
-        <Button id="lib:downloads" icon={Download} label={activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads")} onConfirm={() => pushScreen("downloads")} />
+        {activeDownloads > 0 && <Button id="lib:downloads" icon={Download} label={t("home.downloadsCount", { count: activeDownloads })} onConfirm={() => pushScreen("downloads")} />}
         <Button id="lib:search" icon={Search} label={t("library.searchGame")} onConfirm={() => pushScreen("search")} />
         {list.length > 0 && <Button id="lib:pick" icon={Dices} label={t("library.pickForMe")} onConfirm={() => openGamePicker(filteredGames)} />}
         <span class="t-caption t-num">{t("common.gamesCount", { count: list.length })}</span>
@@ -487,6 +553,7 @@ function CoverInicio() {
 const CONTENT: Record<string, () => preact.JSX.Element> = {
   inicio: Inicio,
   biblioteca: Biblioteca,
+  baixar: GetGames,
   conquistas: Conquistas,
   voice: Voice,
   midia: Midia,
@@ -501,8 +568,15 @@ export function HomeScreen(props: ScreenProps) {
   const layout = homeLayout.value;
   if (layout === "barra-cruzada") return <CrossBarHome {...props} />;
   if (layout === "bolhas") return <BubbleHome {...props} />;
+  if (layout === "mesa") return <DeskHome {...props} section={homeSection.value} open={openDeskSection} content={CONTENT} empty={EmptyLibrary} />;
   return <GridDockHome {...props} layout={layout} />;
 }
+
+const openDeskSection = (id: string) => {
+  if (homeSection.peek() === id) return;
+  homeSection.value = id;
+  soundEngine.playCategory();
+};
 
 /** Grade + Dock: top bar + section + dock. */
 function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
@@ -546,6 +620,12 @@ function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
       }
       return;
     }
+    const prev = homeSection.peek();
+    if (contentRef.current) sectionScroll.set(prev, contentRef.current.scrollTop);
+    const curFocus = focusedId.peek();
+    if (curFocus && !curFocus.startsWith("dock:") && !curFocus.startsWith("top:")) {
+      sectionFocus.set(prev, curFocus);
+    }
     if (consoleLayout && homeSection.value === "inicio") {
       homeTarget.current = focusedId.peek();
       homeGame.current = stageGameId.peek();
@@ -556,8 +636,15 @@ function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
     homeSection.value = id;
     rememberInGroup(entry.key, "dock", `dock:${id}`);
     soundEngine.playCategory();
-    contentRef.current?.scrollTo({ top: 0 });
   };
+
+  useLayoutEffect(() => {
+    if (consoleLayout) return;
+    const el = contentRef.current;
+    if (!el) return;
+    const savedScroll = sectionScroll.get(section) ?? 0;
+    el.scrollTop = savedScroll;
+  }, [consoleLayout, section]);
 
   useEffect(() => {
     rememberInGroup(entry.key, "dock", `dock:${homeSection.value}`);
@@ -622,7 +709,16 @@ function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
         onOpenFriends={() => pushScreen("friends")}
         onOpenNotifications={() => pushScreen("profile", { section: "notificacoes" })}
       />
-      <main class="home-content" ref={contentRef} data-section={section} data-focus-region="content" data-scroll-pad-y="4.5rem">
+      <main
+        class="home-content"
+        ref={contentRef}
+        data-section={section}
+        data-focus-region="content"
+        data-scroll-pad-y="4.5rem"
+        onScroll={(e) => {
+          sectionScroll.set(section, e.currentTarget.scrollTop);
+        }}
+      >
         <Content key={section} />
       </main>
       <Dock
@@ -635,8 +731,10 @@ function GridDockHome({ entry, layout }: ScreenProps & { layout: string }) {
         onEnterSection={(id) => {
           window.clearTimeout(switchTimer.current);
           setSection(id);
-          // Move into the content: the first focusable item of the section.
+          // Move into the content: restore the last focused item of the section, else its first focusable.
           window.requestAnimationFrame(() => {
+            const remembered = sectionFocus.get(id);
+            if (remembered && focusById(remembered, { scroll: false })) return;
             const first = contentRef.current?.querySelector<HTMLElement>("[data-focus-id]");
             if (first?.dataset.focusId) focusById(first.dataset.focusId);
           });

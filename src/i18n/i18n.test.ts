@@ -165,7 +165,7 @@ describe("i18n dictionaries, variables, and glossary parity", () => {
     expect(en["nuke.playTime"]).toBe("Play time");
     expect(en["nuke.lastPlayed"]).toBe("Last played");
     expect(en["organizer.tab.couch"]).toBe("Couch");
-    expect(en["downloads.nav.sources"]).toBe("Sources");
+    expect(en["downloads.nav.sources"]).toBe("My sources");
 
     // 9 themes + 4 Nuke palettes
     expect(en["themes.cristal.name"]).toBe("Crystal");

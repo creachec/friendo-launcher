@@ -70,10 +70,16 @@ import { MenuSheet } from "../ui/MenuSheet";
 import { ConfirmDialog, askConfirm } from "../views/system/ConfirmDialog";
 import { IdleClock } from "../views/system/IdleClock";
 import { PowerMenu } from "../views/system/PowerMenu";
+import { PaletteScreen } from "../views/system/Palette";
+import { ShortcutsScreen } from "../views/system/Shortcuts";
+import { TourScreen } from "../views/system/Tour";
+import { installShortcuts } from "./shortcuts";
 import { Outlet, type ScreenRegistry } from "./Outlet";
 import { stageGame } from "./stage";
 import { startControllerBattery } from "../input/battery";
 import { CatalogGameScreen } from "../views/downloads/CatalogScreens";
+import { RecompScreen } from "../views/downloads/RecompViews";
+import { startOfficialInstalls } from "../state/steam";
 import { ExtractDialog } from "../views/downloads/ExtractDialog";
 import { TorrentFilesScreen } from "../views/downloads/TorrentFilesScreen";
 import { GameSavesScreen, startSaveBackupNotices } from "../views/games/GameSavesScreen";
@@ -119,6 +125,10 @@ const SCREENS: ScreenRegistry = {
   "game-saves": GameSavesScreen,
   extract: ExtractDialog,
   "catalog-game": CatalogGameScreen,
+  recomp: RecompScreen,
+  palette: PaletteScreen,
+  shortcuts: ShortcutsScreen,
+  tour: TourScreen,
 };
 
 const hydrated = signal(false);
@@ -156,10 +166,10 @@ export function Shell() {
     });
     // Screens not migrated yet (Onda 1) still read the --fl-* variables.
     applyThemePreset(legacyPresetFor(theme), s.visualStyle, s.uiTextScale);
-    document.documentElement.dataset.performance = s.performanceMode;
+    delete document.documentElement.dataset.performance;
     if (hydrated.value) soundEngine.setSoundPack(theme.manifest.sounds);
     setFocusReduceMotion(s.reduceMotion);
-  }, [hydrated.value, theme, s.safeAreaPercent, s.reduceMotion, s.layoutOverride, s.visualStyle, s.uiTextScale, s.performanceMode]);
+  }, [hydrated.value, theme, s.safeAreaPercent, s.reduceMotion, s.layoutOverride, s.visualStyle, s.uiTextScale]);
 
   // 2. One input pipeline: Rust XInput handles Xbox/XInput pads even while main
   //    has focus (so input works before any click), W3C handles non-XInput pads
@@ -192,6 +202,7 @@ export function Shell() {
         if (action === "confirm" && oldKey === topScreen.value.key && topScreen.value.id !== "viewer") soundEngine.playConfirm();
       },
     });
+    const offShortcuts = installShortcuts();
     const offTick = onFocusMoved((_el, dir) => {
       if (dir) soundEngine.playTick(0);
     });
@@ -210,6 +221,7 @@ export function Shell() {
     });
     return () => {
       offInput();
+      offShortcuts();
       offTick();
       document.removeEventListener("click", click, true);
       offIpc();
@@ -388,6 +400,7 @@ export function Shell() {
     unsubs.push(startSocialLive());
     unsubs.push(startControllerBattery());
     unsubs.push(startDownloads());
+    unsubs.push(startOfficialInstalls());
     unsubs.push(startSaveBackupNotices());
     return () => {
       disposed = true;
@@ -505,10 +518,12 @@ export function Shell() {
   const screenId = topScreen.value.id;
   // What the user sees behind an overlay still counts as the open screen.
   const baseId = screenStack.value.filter((e) => !e.overlay).at(-1)?.id;
+  const isMesa = theme.manifest.id === "mesa";
   const showGameHero =
-    (screenId === "home" && (homeSection.value === "inicio" || homeSection.value === "biblioteca")) ||
-    ["game", "game-options", "edit-media", "standby", "recap"].includes(screenId);
-  const useWide = ready && showGameHero && !activeSession.value && s.performanceMode !== "performance" &&
+    !isMesa &&
+    ((screenId === "home" && (homeSection.value === "inicio" || homeSection.value === "biblioteca")) ||
+      ["game", "game-options", "edit-media", "standby", "recap"].includes(screenId));
+  const useWide = ready && (showGameHero || (isMesa && (screenId === "game" || (screenId === "home" && homeSection.value === "biblioteca")))) && !activeSession.value &&
     (theme.manifest.background.kind !== "wallpaper" || s.wallpaperMode !== "theme");
   useEffect(() => {
     if (!useWide || !selected || selected.provider === "windows_app") return;
@@ -517,6 +532,14 @@ export function Shell() {
   }, [useWide, selected?.id, selected?.title, selected?.heroPath, selected?.bannerPath, selected?.boxArtPath]);
 
   const heroUrl = showGameHero && theme.manifest.background.heroArt ? (resolveGameArtwork(stageGame.value, "hero") ?? null) : null;
+  const allowHomeClip =
+    ready &&
+    !isMesa &&
+    screenId === "home" &&
+    homeSection.value === "inicio" &&
+    !activeSession.value &&
+    !overlayOpen.value &&
+    !windowHidden.value;
 
   const showBootSplash = !hydrated.value || (!bootDone.value && s.bootAnimationEnabled);
 
@@ -530,9 +553,15 @@ export function Shell() {
       />
       {hydrated.value && (
         <>
-          <GameThemePlayer enabled={ready && showGameHero && !playingMedia && !overlayOpen.value && !windowHidden.value} />
-          <Backdrop theme={theme} heroUrl={heroUrl} allowGameBackdrop={showGameHero}
-            onHome={baseId === "home"} onStart={baseId === "home" && homeSection.value === "inicio"} />
+          <GameThemePlayer enabled={ready && (showGameHero || (isMesa && screenId === "game")) && !playingMedia && !overlayOpen.value && !windowHidden.value} />
+          <Backdrop
+            theme={theme}
+            heroUrl={heroUrl}
+            clipGame={allowHomeClip ? selected : null}
+            allowGameBackdrop={showGameHero}
+            onHome={baseId === "home"}
+            onStart={baseId === "home" && homeSection.value === "inicio"}
+          />
           <Outlet screens={SCREENS} />
           <HintBar />
           <Toasts />
@@ -544,6 +573,8 @@ export function Shell() {
           displayName={s.profileDisplayName}
           welcomeVoiceCueEnabled={s.welcomeVoiceCueEnabled}
           skipTick={bootSkipTick.value}
+          first={hydrated.value && !s.onboardingComplete}
+          reduceMotion={s.reduceMotion}
           onComplete={onBootDone}
         />
       )}

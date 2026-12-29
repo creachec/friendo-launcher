@@ -2,6 +2,8 @@ pub mod achievements;
 pub mod db;
 mod download_commands;
 pub mod i18n;
+pub mod recomp;
+mod recomp_commands;
 mod save_commands;
 pub mod saves;
 pub mod downloads;
@@ -36,10 +38,98 @@ use std::sync::{Arc, Mutex};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Listener, Manager, State};
 
+#[cfg(debug_assertions)]
+#[derive(Debug, PartialEq, Eq)]
+enum QaProfileResolution {
+    NotRequested,
+    Valid(PathBuf),
+    Invalid(&'static str),
+}
+
+/// Debug-only isolated QA profile helper.
+/// Active ONLY in debug builds when BOTH `FRIENDO_QA_ISOLATED=1` and an explicit absolute
+/// `FRIENDO_QA_DATA_DIR` without `..` traversal and distinct from the real LocalAppData folder
+/// are provided. Never compiled into release builds and never falls back silently to the real
+/// profile when QA isolation was explicitly requested with an invalid path.
+#[cfg(debug_assertions)]
+fn resolve_qa_profile(
+    isolated: Option<&str>,
+    raw_dir: Option<&std::ffi::OsStr>,
+    real_default: Option<&std::path::Path>,
+) -> QaProfileResolution {
+    if isolated != Some("1") {
+        return QaProfileResolution::NotRequested;
+    }
+    let Some(raw) = raw_dir else {
+        return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR is required when FRIENDO_QA_ISOLATED=1");
+    };
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR must be an absolute path");
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR must not contain '..' components");
+    }
+    if let Some(real) = real_default {
+        let norm = |p: &std::path::Path| -> String {
+            let s = p.to_string_lossy().replace('/', "\\");
+            let trimmed = s.trim_end_matches('\\');
+            if cfg!(windows) {
+                trimmed.to_ascii_lowercase()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let p_norm = norm(&path);
+        let r_norm = norm(real);
+        if p_norm == r_norm
+            || p_norm.starts_with(&format!("{r_norm}\\"))
+            || path.starts_with(real)
+        {
+            return QaProfileResolution::Invalid("FRIENDO_QA_DATA_DIR must not point inside the real profile");
+        }
+    }
+    QaProfileResolution::Valid(path)
+}
+
+#[cfg(debug_assertions)]
+fn qa_profile_state() -> QaProfileResolution {
+    let isolated = std::env::var("FRIENDO_QA_ISOLATED").ok();
+    let raw_dir = std::env::var_os("FRIENDO_QA_DATA_DIR");
+    let real_default = dirs::data_local_dir().map(|d| d.join("Friendo Launcher"));
+    resolve_qa_profile(
+        isolated.as_deref(),
+        raw_dir.as_deref(),
+        real_default.as_deref(),
+    )
+}
+
+#[cfg(debug_assertions)]
+fn qa_isolated_data_dir() -> Option<PathBuf> {
+    match qa_profile_state() {
+        QaProfileResolution::Valid(path) => Some(path),
+        _ => None,
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn qa_isolated_data_dir() -> Option<PathBuf> {
+    None
+}
+
+pub fn is_qa_isolated() -> bool {
+    qa_isolated_data_dir().is_some()
+}
+
 pub fn app_data_dir() -> PathBuf {
-    let dir = dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Friendo Launcher");
+    let dir = qa_isolated_data_dir().unwrap_or_else(|| {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Friendo Launcher")
+    });
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -61,6 +151,8 @@ pub struct AppState {
     pub active_netplay_room: Mutex<Option<NetplayRoom>>,
     pub downloads: download_commands::Downloads,
     pub saves: Arc<save_commands::Saves>,
+    pub steam_watcher: Arc<providers::steam_install::SteamDownloadWatcher>,
+    pub recomps: Arc<recomp::RecompManager>,
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -2259,6 +2351,9 @@ fn apply_runtime_settings(app: &AppHandle, settings: &ShellSettings) {
         }
     }
     i18n::update_tray_menu(app, i18n::resolve_locale(&settings.language));
+    if is_qa_isolated() {
+        return;
+    }
 
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
@@ -2330,9 +2425,11 @@ fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: ShellSett
     }
     apply_runtime_settings(&app, &settings);
     let _ = app.emit("settings-changed", &settings);
-    state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
-    if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
-        state.discord_rpc.set_browsing(&settings.profile_custom_status);
+    if !is_qa_isolated() {
+        state.discord_rpc.set_enabled(settings.discord_rpc_enabled);
+        if settings.discord_rpc_enabled && state.sessions.get_active_session().is_none() {
+            state.discord_rpc.set_browsing(&settings.profile_custom_status);
+        }
     }
     Ok(settings)
 }
@@ -2725,7 +2822,18 @@ fn app_power_action(app: AppHandle, action: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if !system::single_instance::install() {
+    #[cfg(debug_assertions)]
+    if let QaProfileResolution::Invalid(reason) = qa_profile_state() {
+        eprintln!("Refusing to start with invalid isolated QA profile: {reason}");
+        return;
+    }
+    let qa_isolated = is_qa_isolated();
+    let lock_ok = if qa_isolated {
+        system::single_instance::install_with_suffix(Some("qa"))
+    } else {
+        system::single_instance::install()
+    };
+    if !lock_ok {
         return;
     }
     let data_dir = app_data_dir();
@@ -2740,13 +2848,15 @@ pub fn run() {
     let game_running_flag = Arc::new(AtomicBool::new(false));
 
     let settings = db.get_settings();
-    if settings.discord_rpc_enabled {
+    if !qa_isolated && settings.discord_rpc_enabled {
         discord_rpc.set_enabled(true);
         discord_rpc.set_browsing(&settings.profile_custom_status);
     }
 
     let downloads = download_commands::Downloads::new(db.clone(), &data_dir).expect("failed to start the download manager");
     let saves = Arc::new(save_commands::Saves::new(db.clone(), vault.clone(), sessions.clone(), &data_dir).expect("failed to start the save backups"));
+    let steam_watcher = Arc::new(providers::steam_install::SteamDownloadWatcher::new());
+    let recomps = Arc::new(recomp::RecompManager::new(db.clone(), data_dir.clone()).expect("failed to start the recomp manager"));
     let app_state = AppState {
         app_data_dir: data_dir,
         db: db.clone(),
@@ -2764,6 +2874,8 @@ pub fn run() {
         active_netplay_room: Mutex::new(None),
         downloads,
         saves,
+        steam_watcher,
+        recomps,
     };
 
     tauri::Builder::default()
@@ -2776,7 +2888,9 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             // An emulator a crashed launcher left paused behind the HUD runs again.
-            system::hud_focus::recover();
+            if !qa_isolated {
+                system::hud_focus::recover();
+            }
             // Notifications over a running game (the HUD window takes focus; this one does not).
             if let Err(e) = system::toast_window::create(app.handle()) {
                 eprintln!("toast window not created: {e}");
@@ -2784,11 +2898,16 @@ pub fn run() {
             // Pre-warm D3D11 on HDR displays so even the first screenshot grabs in ~20-40 ms.
             std::thread::spawn(media::hdr::warm_up);
             let handle = app.handle().clone();
-            app.state::<AppState>().downloads.start(handle.clone());
+            if !qa_isolated {
+                app.state::<AppState>().downloads.start(handle.clone());
+                app.state::<AppState>()
+                    .steam_watcher
+                    .start(handle.clone(), app.state::<AppState>().db.clone());
+            }
 
             // Captures (replay, recordings, screenshots) from NVIDIA App, AMD Adrenalin
             // and Xbox Game Bar go to the captures folder as soon as they are saved.
-            {
+            if !qa_isolated {
                 let st = app.state::<AppState>();
                 let (db, sessions, h) = (st.db.clone(), st.sessions.clone(), handle.clone());
                 media::clip_watcher::spawn(media::clip_watcher::WatchContext {
@@ -2903,16 +3022,18 @@ pub fn run() {
             });
 
             // 2. Auto-reconnect Friendo Voice Gateway if token is saved in DPAPI vault
-            if let Some(token) = friendo_voice.load_token(&vault) {
-                let st = db.get_settings();
-                friendo_voice.start_gateway(
-                    token,
-                    st.friendo_voice_gateway_url,
-                    st.friendo_voice_api_url,
-                    Some(handle.clone()),
-                    db.clone(),
-                    notif_hub.clone(),
-                );
+            if !qa_isolated {
+                if let Some(token) = friendo_voice.load_token(&vault) {
+                    let st = db.get_settings();
+                    friendo_voice.start_gateway(
+                        token,
+                        st.friendo_voice_gateway_url,
+                        st.friendo_voice_api_url,
+                        Some(handle.clone()),
+                        db.clone(),
+                        notif_hub.clone(),
+                    );
+                }
             }
 
             // 3. System Tray (keeps Friendo Launcher alive cleanly in Standby!)
@@ -2991,6 +3112,9 @@ pub fn run() {
             download_commands::catalog_shelves,
             download_commands::catalog_search,
             download_commands::catalog_details,
+            download_commands::catalog_browse,
+            download_commands::catalog_cards,
+            download_commands::catalog_refresh,
             download_commands::catalog_download_options,
             download_commands::list_download_sources,
             download_commands::add_download_source,
@@ -3008,6 +3132,17 @@ pub fn run() {
             download_commands::link_download_executable,
             download_commands::run_download_installer,
             download_commands::open_download_folder,
+            recomp_commands::steam_library,
+            recomp_commands::install_steam_game,
+            recomp_commands::recomp_catalog,
+            recomp_commands::install_recomp,
+            recomp_commands::set_recomp_rom,
+            recomp_commands::uninstall_recomp,
+            recomp_commands::recomp_mods,
+            recomp_commands::install_recomp_mod,
+            recomp_commands::toggle_recomp_mod,
+            recomp_commands::remove_recomp_mod,
+            recomp_commands::add_recomp_mod_file,
             get_controller_battery,
             fill_play_modes,
             set_game_couch_players,
@@ -3193,5 +3328,42 @@ mod tests {
         assert!(parse_overlay_shortcut("Shift+F10").is_ok());
         assert!(parse_overlay_shortcut("Alt+Banana").is_err());
         assert!(parse_overlay_shortcut("").is_err());
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn qa_isolated_data_dir_requires_flag_and_distinct_absolute_path() {
+        use super::{resolve_qa_profile, QaProfileResolution};
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        let real = if cfg!(windows) {
+            Path::new(r"C:\Users\demo\AppData\Local\Friendo Launcher")
+        } else {
+            Path::new("/home/demo/.local/share/Friendo Launcher")
+        };
+        let qa = if cfg!(windows) {
+            Path::new(r"C:\Temp\friendo-qa-profile\data")
+        } else {
+            Path::new("/tmp/friendo-qa-profile/data")
+        };
+        let nested_in_real = real.join("sub");
+        let traversal = if cfg!(windows) {
+            OsStr::new(r"C:\Temp\..\Users\demo\AppData\Local\Friendo Launcher")
+        } else {
+            OsStr::new("/tmp/../home/demo/.local/share/Friendo Launcher")
+        };
+
+        assert_eq!(resolve_qa_profile(None, Some(qa.as_os_str()), Some(real)), QaProfileResolution::NotRequested);
+        assert_eq!(resolve_qa_profile(Some("0"), Some(qa.as_os_str()), Some(real)), QaProfileResolution::NotRequested);
+        assert!(matches!(resolve_qa_profile(Some("1"), None, Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(OsStr::new("relative/qa")), Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(traversal), Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(real.as_os_str()), Some(real)), QaProfileResolution::Invalid(_)));
+        assert!(matches!(resolve_qa_profile(Some("1"), Some(nested_in_real.as_os_str()), Some(real)), QaProfileResolution::Invalid(_)));
+        assert_eq!(
+            resolve_qa_profile(Some("1"), Some(qa.as_os_str()), Some(real)),
+            QaProfileResolution::Valid(qa.to_path_buf())
+        );
     }
 }

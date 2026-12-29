@@ -1,43 +1,52 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   Archive, Compass, Download, Gauge, ListChecks, FolderOpen, Gamepad2, Globe, HardDrive, KeyRound, Layers, Library, Link, ListVideo, PackageOpen, Pause, Play, Plus,
-  RefreshCw, Search, Settings2, Trash2,
+  RefreshCw, Search, Settings2, Trash2, WandSparkles,
 } from "lucide-preact";
 import * as api from "../../api/tauri";
 import { focusById, useFocusable } from "../../nav/focus";
 import { closeScreen, pushScreen } from "../../nav/router";
 import type { ScreenProps } from "../../shell/Outlet";
-import { games } from "../../state/appStore";
+import { games, resolveGameArtwork } from "../../state/appStore";
 import { downloadDetail, downloadPercent, downloads, downloadSources, formatBytes, loadDownloads } from "../../state/downloads";
-import type { DownloadFiles, DownloadItem, DownloadOption, DownloadSource, GameRecord } from "../../types";
-import { iconStroke } from "../../ui/controls";
+import type { DownloadFiles, DownloadItem, DownloadOption, GameRecord, SteamGame } from "../../types";
 import { ActionRow, FormSection, PickerRow } from "../../ui/form";
 import { useHints } from "../../ui/hints";
 import { askText } from "../../ui/keyboard";
 import { openMenu, type MenuItem } from "../../ui/MenuSheet";
-import { Page, SplitPage } from "../../ui/Page";
+import { Page, TabPage, type NavEntry } from "../../ui/Page";
 import { pushToast } from "../../ui/toast";
 import { openGameDetails, playGame } from "../games/gameActions";
 import { askConfirm } from "../system/ConfirmDialog";
-import { formatDate, formatNumber, localizeBackendText, localizeError, t } from "../../i18n";
+import { formatNumber, localizeBackendText, localizeError, t, type TranslationKey } from "../../i18n";
 import { chooseDownload, mirrorIcon, mirrorLabel, openInBrowser, quietly, uploadedLabel } from "./downloadActions";
-import { Discover } from "./CatalogScreens";
+import { askStoreFor, cardByName, storeCards } from "../../state/catalog";
+import { recompsWithUpdate, steamActive, steamPercent } from "../../state/steam";
+import { Explore } from "./Explore";
+import { addSource, SourceList } from "./SourceList";
+import { RecompTab } from "./RecompViews";
+import { SteamTab, steamHeader } from "./SteamTab";
 import "../../ui/downloads.css";
 
-function navItems() {
+function tabs(running: number): NavEntry[] {
   return [
-    { id: "queue", label: t("downloads.nav.queue"), icon: Download },
     { id: "discover", label: t("downloads.nav.discover"), icon: Compass },
-    { id: "search", label: t("downloads.nav.search"), icon: Search },
+    { id: "steam", label: t("downloads.nav.steam"), icon: Library },
+    { id: "recomps", label: t("downloads.nav.recomps"), icon: WandSparkles, badge: recompsWithUpdate.value || undefined },
+    { id: "queue", label: t("downloads.nav.queue"), icon: Download, badge: running || undefined },
     { id: "sources", label: t("downloads.nav.sources"), icon: Layers },
     { id: "settings", label: t("downloads.nav.settings"), icon: Settings2 },
   ];
 }
 
-/** Downloads: the queue, a search in the user's sources, the sources and the folder. */
+/** Baixar jogos: the catalogue, the Steam library, the recomps, the queue, the user's sources and the folder. */
 export function DownloadsScreen({ entry }: ScreenProps) {
-  const [section, setSection] = useState(String(entry.params.section ?? "queue"));
-  useHints([]);
+  const [section, setSection] = useState(() => {
+    const asked = String(entry.params.section ?? "queue");
+    // The search in the sources lives with the sources.
+    return asked === "search" ? "sources" : asked;
+  });
   useEffect(() => {
     void loadDownloads()
       .then(async () => {
@@ -45,22 +54,49 @@ export function DownloadsScreen({ entry }: ScreenProps) {
       })
       .catch(() => {});
   }, []);
-  const running = downloads.value.items.filter((i) => i.status !== "completed").length;
+  const running = downloads.value.items.filter((i) => i.status !== "completed").length + steamActive.value.length;
   return (
-    <SplitPage
-      title={t("nav.downloads")}
-      active={section}
-      onSelect={setSection}
-      nav={navItems().map((n) => (n.id === "queue" && running ? { ...n, badge: running } : n))}
-    >
-      {section === "queue" && <Queue />}
-      {section === "discover" && <Discover />}
-      {section === "search" && <SourceSearch />}
-      {section === "sources" && <SourceList />}
-      {section === "settings" && <FolderAndQueue />}
-    </SplitPage>
+    <TabPage title={t("nav.getGames")} tabs={tabs(running)} active={section} onSelect={setSection}>
+      {section === "discover" ? <Explore /> : section === "steam" ? <SteamTab /> : section === "recomps" ? <RecompTab /> : (
+        <Column>
+          {section === "queue" && <Queue />}
+          {section === "sources" && <Sources />}
+          {section === "settings" && <FolderAndQueue />}
+        </Column>
+      )}
+    </TabPage>
   );
 }
+
+function Column(p: { children: ComponentChildren }) {
+  useHints([{ action: "lb", label: t("explore.tabs") }]);
+  return <div class="tab-scroll tab-column" data-focus-region="content" data-scroll-pad-y="4rem">{p.children}</div>;
+}
+
+function Sources() {
+  return (
+    <>
+      {downloadSources.value.length > 0 && <SourceSearch />}
+      <SourceList />
+    </>
+  );
+}
+
+/** The game's picture, uncovered from the bottom as the bytes arrive. */
+function DownloadArt({ title, gameId, pct, live }: { title: string; gameId: string | null; pct: number | null; live: boolean }) {
+  const owned = games.value.find((g) => g.id === gameId);
+  const card = owned ? null : cardByName(plainName(title));
+  const src = owned ? resolveGameArtwork(owned, "card") : (card?.appId != null ? storeCards.value.get(card.appId)?.image : null) ?? card?.image;
+  return (
+    <span class="dl-art" data-live={live ? "" : undefined} style={{ "--fill": `${pct ?? 0}%` }} aria-hidden="true">
+      {src ? <><img class="dl-art-dim" src={src} alt="" /><img class="dl-art-full" src={src} alt="" /></> : <Gamepad2 />}
+      {live && <i class="dl-art-level" />}
+    </span>
+  );
+}
+
+/** "Game (v1.2 + DLCs) [Repack]" → "Game": what the catalogue knows it by. */
+const plainName = (title: string) => title.replace(/[([{].*$/, "").replace(/\s+(v?\d+(\.\d+)+.*|[-–:]\s*(build|update)\b.*)$/i, "").trim() || title;
 
 async function linkInstalledExecutable(
   item: DownloadItem,
@@ -178,15 +214,14 @@ function openItemMenu(item: DownloadItem): void {
   if (items.length) openMenu({ kicker: item.sourceName, title: item.title, items });
 }
 
-function QueueRow({ item }: { item: DownloadItem }) {
+export function QueueRow({ item }: { item: DownloadItem }) {
   // The menu shows the state of the moment it opens, not of when this row was drawn.
   const open = () => openItemMenu(downloads.peek().items.find((i) => i.id === item.id) ?? item);
   const { ref, props } = useFocusable<HTMLButtonElement>({ id: `dl:i:${item.id}`, group: "dl-queue", onConfirm: open, onOptions: open });
   const pct = downloadPercent(item);
-  const Icon = item.status === "completed" ? Gamepad2 : item.status === "paused" ? Pause : mirrorIcon(item.kind);
   return (
     <button ref={ref} {...props} type="button" class="form-row dl-row" data-status={item.status} data-hint-confirm={t("common.options")}>
-      <Icon strokeWidth={iconStroke()} />
+      <DownloadArt title={item.title} gameId={item.libraryGameId ?? item.gameId} pct={pct} live={item.status === "downloading" || item.status === "extracting"} />
       <span class="form-text">
         <span class="form-label">{item.title}</span>
         <span class="form-desc">{downloadDetail(item)}</span>
@@ -201,18 +236,41 @@ function QueueRow({ item }: { item: DownloadItem }) {
   );
 }
 
+/** What the Steam client is downloading: shown here, controlled there. */
+function SteamRow({ g }: { g: SteamGame }) {
+  const pct = steamPercent(g);
+  const art = storeCards.value.get(g.appId)?.image ?? steamHeader(g.appId);
+  useEffect(() => void askStoreFor([g.appId]).catch(() => {}), [g.appId]);
+  const { ref, props } = useFocusable<HTMLButtonElement>({ id: `dl:steam:${g.appId}`, group: "dl-queue", onConfirm: () => quietly(api.installSteamGame(g.appId)) });
+  return (
+    <button ref={ref} {...props} type="button" class="form-row dl-row" data-status={g.state} data-hint-confirm={t("steam.openInSteam")}>
+      <span class="dl-art" data-live={g.state === "downloading" ? "" : undefined} style={{ "--fill": `${pct ?? 0}%` }} aria-hidden="true">
+        <img class="dl-art-dim" src={art} alt="" /><img class="dl-art-full" src={art} alt="" />
+      </span>
+      <span class="form-text">
+        <span class="form-label">{g.title}</span>
+        <span class="form-desc">{["Steam", t(`steam.state.${g.state}` as TranslationKey), g.totalBytes ? t("common.xOfY", { current: formatBytes(g.doneBytes), total: formatBytes(g.totalBytes) }) : t("steam.calculating")].join(" · ")}</span>
+        <span class="progress" role="progressbar" aria-label={g.title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}><span style={{ width: `${pct ?? 0}%` }} /></span>
+      </span>
+      {pct !== null && <span class="form-value t-num">{pct}%</span>}
+    </button>
+  );
+}
+
 function Queue() {
   const items = downloads.value.items;
   const active = items.filter((i) => i.status !== "completed");
   const done = items.filter((i) => i.status === "completed").reverse();
+  const steam = steamActive.value;
   return (
     <>
       <FormSection title={t("downloads.inProgress")} desc={t("downloads.inProgressDesc")}>
         {active.map((i) => <QueueRow key={i.id} item={i} />)}
+        {steam.map((g) => <SteamRow key={g.appId} g={g} />)}
         {!active.length && (
           <>
-            <p class="t-body">{t("downloads.noneInProgress")}</p>
-            <ActionRow id="dl:go-search" icon={Search} label={t("downloads.searchMySources")} onConfirm={() => focusById("nav:search")} />
+            {!steam.length && <p class="t-body">{t("downloads.noneInProgress")}</p>}
+            {!steam.length && <ActionRow id="dl:go-explore" icon={Compass} label={t("getGames.explore")} onConfirm={() => focusById("nav:discover")} />}
           </>
         )}
       </FormSection>
@@ -281,93 +339,6 @@ function SourceSearch() {
           {found && <OptionRows options={found} gameId={null} />}
         </>
       )}
-    </FormSection>
-  );
-}
-
-async function addSource(): Promise<void> {
-  const url = (await askText({ title: t("downloads.sourceUrlTitle"), placeholder: t("downloads.sourceUrlPlaceholder"), maxLength: 2048, submitLabel: t("common.add") }))?.trim();
-  if (!url) return;
-  pushToast({ id: "dl-source", kind: "info", title: t("downloads.readingSource") });
-  try {
-    const added = await api.addDownloadSource(url);
-    downloadSources.value = await api.listDownloadSources();
-    pushToast({ id: "dl-source", kind: "success", title: added.name, body: t("downloads.availableDownloads", { count: formatNumber(added.count) }) });
-  } catch (err) {
-    if (!api.isTauriRuntime()) {
-      pushToast({
-        id: "dl-source",
-        kind: "error",
-        title: t("downloads.addSourceFailed"),
-        body: err instanceof Error ? localizeError(err) : t("common.desktopOnly"),
-      });
-    }
-  }
-}
-
-function SourceList() {
-  const [busy, setBusy] = useState(false);
-  const refresh = async (id: string | null) => {
-    setBusy(true);
-    try {
-      downloadSources.value = await api.refreshDownloadSources(id);
-      const failed = downloadSources.peek().find((s) => s.error && (!id || s.id === id));
-      pushToast(
-        failed
-          ? { kind: "error", title: t("downloads.sourceNotUpdated", { name: failed.name }), body: failed.error ? localizeBackendText(failed.error) : undefined }
-          : { kind: "success", title: t("downloads.sourcesUpdated") },
-      );
-    } catch {
-      // Keep the previous source list; the IPC layer already showed the error.
-    } finally {
-      setBusy(false);
-    }
-  };
-  const open = (s: DownloadSource) =>
-    openMenu({
-      kicker: new URL(s.url).host,
-      title: s.name,
-      items: [
-        { id: "refresh", icon: RefreshCw, label: t("common.refresh"), disabled: busy, onConfirm: () => void refresh(s.id) },
-        {
-          id: "remove",
-          icon: Trash2,
-          label: t("downloads.removeSource"),
-          danger: true,
-          onConfirm: () =>
-            askConfirm({
-              title: t("downloads.removeSourceTitle"),
-              body: t("downloads.removeSourceBody", { name: s.name }),
-              confirmLabel: t("common.remove"),
-              onConfirm: async () => {
-                try {
-                  downloadSources.value = await api.removeDownloadSource(s.id);
-                } catch {
-                  // Keep the previous source list; the IPC layer already showed the error.
-                }
-              },
-            }),
-        },
-      ],
-    });
-  const sources = downloadSources.value;
-  return (
-    <FormSection title={t("downloads.mySources")} desc={t("downloads.mySourcesDesc")}>
-      <p class="t-caption dl-note">{t("downloads.sourcesDisclaimer")}</p>
-      <ActionRow id="dl:add" icon={Plus} label={t("downloads.addSource")} desc={t("downloads.addSourceDesc")} onConfirm={() => void addSource()} />
-      {sources.length > 0 && <ActionRow id="dl:refresh" icon={RefreshCw} label={busy ? t("playerHub.updating") : t("downloads.refreshAll")} disabled={busy} hint={t("common.refresh")} onConfirm={() => void refresh(null)} />}
-      {sources.map((s) => (
-        <ActionRow
-          key={s.id}
-          id={`dl:s:${s.id}`}
-          icon={Link}
-          label={s.name}
-          desc={s.error ? t("downloads.sourceErrorDesc", { error: localizeBackendText(s.error) }) : t("downloads.sourceReadOn", { host: new URL(s.url).host, date: formatDate(s.updatedAt) })}
-          value={formatNumber(s.count)}
-          hint={t("common.options")}
-          onConfirm={() => open(s)}
-        />
-      ))}
     </FormSection>
   );
 }

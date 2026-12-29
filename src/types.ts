@@ -759,6 +759,90 @@ export interface CatalogShelf {
   games: CatalogGame[];
 }
 
+/** Filters of "Baixar jogos" (src-tauri/src/scrapers/catalog_index.rs). */
+export type CatalogMode = "pc" | "consoles";
+export type CatalogSort = "popular" | "newest" | "oldest" | "az" | "za" | "bestRated" | "worstRated";
+
+export interface CatalogFilters {
+  mode: CatalogMode;
+  text: string;
+  sort: CatalogSort;
+  yearFrom: number | null;
+  yearTo: number | null;
+  genres: number[];
+  tags: number[];
+  features: string[];
+  platforms: string[];
+  developers: string[];
+  publishers: string[];
+  sources: string[];
+  /** At least this many players on one PC; 0 = does not matter. */
+  players: number;
+  page: number;
+  pageSize?: number;
+  developerText: string;
+  publisherText: string;
+}
+
+export interface CatalogCard {
+  key: string;
+  appId: number | null;
+  title: string;
+  year: number | null;
+  image: string | null;
+  platform: string | null;
+  platformName: string | null;
+  /** 0 = not on one PC, 1 = yes but nobody says how many, 2+ = up to that many. */
+  players: number;
+  score: number | null;
+  reviews: number;
+  features: string[];
+  genres: string[];
+  developer: string | null;
+  publisher: string | null;
+  /** Names of the user's sources that have it. */
+  sources: string[];
+}
+
+export interface CatalogCount<T extends string | number = string> {
+  id: T;
+  name: string;
+  count: number;
+}
+
+export interface CatalogFacets {
+  years: Array<[number, number]>;
+  genres: CatalogCount<number>[];
+  tags: CatalogCount<number>[];
+  features: CatalogCount[];
+  players: [number, number, number];
+  platforms: Array<CatalogCount & { maker: string }>;
+  sources: CatalogCount[];
+  developers: CatalogCount[];
+  developersTotal: number;
+  publishers: CatalogCount[];
+  publishersTotal: number;
+}
+
+export interface CatalogFound {
+  total: number;
+  page: number;
+  pageSize: number;
+  items: CatalogCard[];
+  facets: CatalogFacets;
+}
+
+/** What only the store knows of a game on screen. */
+export interface StoreCard {
+  appId: number;
+  image: string | null;
+  cover: string | null;
+  hero: string | null;
+  price: string | null;
+  discount: number;
+  clip: string | null;
+}
+
 export interface CatalogDetails {
   appId: number;
   title: string;
@@ -770,6 +854,98 @@ export interface CatalogDetails {
   price: string | null;
   score: number | null;
   screenshots: string[];
+}
+
+// ----------------------------------------------------------------------------
+// The user's own Steam library, installed by the official client (src-tauri/src/providers/steam_install.rs)
+// ----------------------------------------------------------------------------
+export interface SteamGame {
+  appId: number;
+  title: string;
+  state: "installed" | "notInstalled" | "queued" | "downloading" | "paused" | "updating";
+  doneBytes: number;
+  totalBytes: number;
+  sizeOnDisk: number;
+  playTimeMs: number;
+  lastPlayedAt: number | null;
+}
+
+export interface SteamLibrary {
+  /** False without the Steam client on this PC. */
+  available: boolean;
+  games: SteamGame[];
+}
+
+// ----------------------------------------------------------------------------
+// Recomps: old games rebuilt for the PC by their fans (src-tauri/src/recomp/)
+// ----------------------------------------------------------------------------
+export interface Recomp {
+  id: string;
+  title: string;
+  game: string;
+  platform: string | null;
+  year: number | null;
+  genres: string[];
+  developer: string | null;
+  publisher: string | null;
+  steamAppId: number | null;
+  repo: string | null;
+  license: string | null;
+  /** What the user must already own: "rom", "disc" or "steam". */
+  needs: string | null;
+  needsText: string | null;
+  modsDir: string | null;
+  modExtensions: string[];
+  thunderstore: string | null;
+  gamebanana: number | null;
+  homepage: string | null;
+  installed: boolean;
+  installedVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  gameId: string | null;
+  romPath: string | null;
+  romVerified: boolean | null;
+}
+
+export interface RecompProgress {
+  id: string;
+  phase: string;
+  done: number;
+  total: number | null;
+  error: string | null;
+}
+
+export interface RecompRomResult {
+  id: string;
+  path: string;
+  verified: boolean | null;
+  warning: string | null;
+}
+
+export interface RecompMod {
+  file: string;
+  name: string;
+  version: string | null;
+  enabled: boolean;
+}
+
+export interface OnlineRecompMod {
+  name: string;
+  owner: string;
+  version: string;
+  description: string;
+  icon: string | null;
+  downloads: number;
+  url: string;
+  dependencies: string[];
+}
+
+export interface RecompMods {
+  dir: string | null;
+  installed: RecompMod[];
+  online: OnlineRecompMod[];
+  onlineError?: string | null;
 }
 
 // ----------------------------------------------------------------------------

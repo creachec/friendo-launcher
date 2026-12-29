@@ -206,6 +206,19 @@ impl Loaded {
         found.into_iter().map(|(_, i)| i).collect()
     }
 
+    /// Whether there is any download of a game, without listing them.
+    pub fn has(&self, game: &matcher::GameKey) -> bool {
+        if game.steam_id.as_ref().is_some_and(|id| self.by_steam.contains_key(id)) {
+            return true;
+        }
+        let candidates = game.first_word().and_then(|w| self.by_first_word.get(w));
+        candidates.into_iter().flatten().any(|i| {
+            let e = &self.feed.entries[*i as usize];
+            let other = matches!((&e.steam_id, &game.steam_id), (Some(a), Some(b)) if a != b);
+            !other && game.same_platform(e.platform.as_deref()) && self.keys[*i as usize].score(game).is_some()
+        })
+    }
+
     /// Titles with every word of the search (the last one may be incomplete).
     pub fn search(&self, query: &matcher::Query) -> Vec<(u8, usize)> {
         self.keys.iter().enumerate().filter_map(|(i, k)| Some((k.search_score(query)?, i))).collect()

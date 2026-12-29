@@ -46,7 +46,7 @@ export function TopBar(p: TopBarProps) {
   const now = useClock();
   const voice = cachedVoice.value;
   const name = voice?.player.name || profile.value.displayName || settings.value.profileDisplayName || t("common.playerDefault");
-  const online = friends.value.filter((f) => f.presence !== "invisible").length;
+  const online = friends.value.filter((f) => f.presence !== "invisible" && f.presence !== "offline").length;
   const unread = unreadNotificationCount.value;
   const avatar = voice?.player.avatar || profile.value.avatarUrl;
 
@@ -63,11 +63,13 @@ export function TopBar(p: TopBarProps) {
       <TopItem id="top:search" onConfirm={() => pushScreen("search")} hint={t("common.search")} iconOnly>
         <Search strokeWidth={iconStroke()} />
       </TopItem>
-      <TopItem id="top:friends" onConfirm={p.onOpenFriends} hint={t("nav.voice")}>
-        <Glyph action="lt" />
-        <Users strokeWidth={iconStroke()} />
-        <span class="t-num">{online}</span>
-      </TopItem>
+      {profile.value.connectedFriendoVoice && (
+        <TopItem id="top:friends" onConfirm={p.onOpenFriends} hint={t("nav.voice")}>
+          <Glyph action="lt" />
+          <Users strokeWidth={iconStroke()} />
+          <span class="t-num">{online}</span>
+        </TopItem>
+      )}
       <TopItem id="top:notifications" onConfirm={p.onOpenNotifications} hint={t("nav.notifications")} iconOnly>
         <Bell strokeWidth={iconStroke()} />
         {unread > 0 && <span class="badge-count">{unread > 99 ? "99+" : unread}</span>}

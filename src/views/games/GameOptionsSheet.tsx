@@ -1,7 +1,7 @@
 import { Bookmark, CloudUpload, BadgeCheck, Clock3, SlidersHorizontal, Sofa, Star, EyeOff, Eye, Heart, HeartOff, Image, Info, Play } from "lucide-preact";
 import type { ScreenProps } from "../../shell/Outlet";
 import { closeScreen, pushScreen } from "../../nav/router";
-import { games, saveGameRecord, toggleFavoriteGame, settings, updateSettingsPatch } from "../../state/appStore";
+import { games, toggleFavoriteGame, settings, updateSettingsPatch } from "../../state/appStore";
 import { supportsOptions } from "../../state/organizer";
 import { askText } from "../../ui/keyboard";
 import { PickerRow, ToggleRow } from "../../ui/form";
@@ -10,7 +10,7 @@ import { useHints } from "../../ui/hints";
 import * as api from "../../api/tauri";
 import { localizeError, t } from "../../i18n";
 import { pushToast } from "../../ui/toast";
-import { openEditMedia, openGameDetails, playGame } from "./gameActions";
+import { hideGame, openEditMedia, openGameDetails, playGame, toggleInList } from "./gameActions";
 
 /** X on a game: what you can do with it. */
 export function GameOptionsSheet({ entry }: ScreenProps) {
@@ -88,10 +88,10 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
           }} />
           <MenuRow id="go:later" icon={Bookmark} label={later ? t("gameOptions.removePlayLater") : t("tile.playLater")}
             value={later ? t("organizer.inQueue") : undefined}
-            onConfirm={() => void updateSettingsPatch({ playLater: later ? s.playLater.filter(id => id !== game.id) : [...s.playLater,game.id] })} />
+            onConfirm={() => toggleInList(game, "playLater")} />
           <MenuRow id="go:done" icon={BadgeCheck} label={done ? t("gameOptions.unmarkCompleted") : t("gameOptions.markCompleted")}
             value={done ? t("tile.completed") : undefined}
-            onConfirm={() => void updateSettingsPatch({ completedGames:done ? s.completedGames.filter(id=>id !== game.id) : [...s.completedGames,game.id] })} />
+            onConfirm={() => toggleInList(game, "completedGames")} />
           <PickerRow id="go:couch" group="menu" label={t("organizer.couchPlayers")} icon={Sofa}
             value={
               game.maxLocalPlayers && game.maxLocalPlayers >= 2
@@ -184,9 +184,7 @@ export function GameOptionsSheet({ entry }: ScreenProps) {
           label={game.hidden ? t("gameOptions.showInLibrary") : t("gameOptions.hideFromLibrary")}
           onConfirm={() => {
             close();
-            void saveGameRecord({ ...game, hidden: !game.hidden }).then(() =>
-              pushToast({ kind: "success", title: game.hidden ? t("gameOptions.unhiddenToast") : t("gameOptions.hiddenToast"), body: game.title }),
-            );
+            void hideGame(game, !game.hidden);
           }}
         />
       </aside>

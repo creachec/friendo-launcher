@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import { useScreenActions } from "../nav/dispatch";
 import { focusById, focusedId, useFocusable } from "../nav/focus";
 import { iconStroke } from "./controls";
+import { Glyph } from "./Glyph";
 
 type Icon = ComponentType<{ size?: number | string; strokeWidth?: number | string }>;
 
@@ -124,10 +125,61 @@ export function SplitPage(p: {
   );
 }
 
+/**
+ * Sections as tabs at the top, for screens whose content needs the whole width
+ * (Baixar jogos). LB / RB change tab from anywhere; B goes back to the tabs.
+ */
+export function TabPage(p: {
+  title: ComponentChildren;
+  tabs: NavEntry[];
+  active: string;
+  onSelect: (id: string) => void;
+  children: ComponentChildren;
+}) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const go = (delta: number) => {
+    const i = p.tabs.findIndex((tab) => tab.id === p.active);
+    const next = p.tabs[(i + delta + p.tabs.length) % p.tabs.length].id;
+    p.onSelect(next);
+    focusById(`nav:${next}`);
+  };
+  useScreenActions((action) => {
+    if (action === "lb" || action === "rb") {
+      go(action === "rb" ? 1 : -1);
+      return true;
+    }
+    const onTabs = focusedId.peek()?.startsWith("nav:");
+    if (onTabs && action === "down") {
+      enterFirst(bodyRef.current);
+      return true;
+    }
+    if (action !== "back" || onTabs) return false;
+    return focusById(`nav:${p.active}`);
+  });
+  return (
+    <div class="page tab-page">
+      <header class="tab-head" data-focus-region="nav">
+        <h1 class="t-section">{p.title}</h1>
+        <nav class="tab-bar" aria-label={t("common.sections")}>
+          <Glyph action="lb" />
+          {p.tabs.map((n) => (
+            <NavItem key={n.id} item={n} group="split-nav" active={n.id === p.active} onFocus={() => p.onSelect(n.id)} onEnter={() => {
+              p.onSelect(n.id);
+              enterFirst(bodyRef.current);
+            }} />
+          ))}
+          <Glyph action="rb" />
+        </nav>
+      </header>
+      <div class="tab-body" ref={bodyRef} key={p.active}>{p.children}</div>
+    </div>
+  );
+}
+
 /** Moves focus to the first focusable inside `root` (after it painted). */
 export function enterFirst(root: HTMLElement | null | undefined): void {
   window.requestAnimationFrame(() => {
-    const first = root?.querySelector<HTMLElement>("[data-focus-id]:not([data-disabled])");
+    const first = root?.querySelector<HTMLElement>("[data-autofocus]:not([data-disabled])") ?? root?.querySelector<HTMLElement>("[data-focus-id]:not([data-disabled])");
     if (first?.dataset.focusId) focusById(first.dataset.focusId);
   });
 }

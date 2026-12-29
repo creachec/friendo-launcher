@@ -6,9 +6,9 @@
 
 # Friendo Launcher
 
-**Your whole library, from the couch. A console-grade launcher for Windows, built for TV and controller.**
+**Your whole library, at the desk or from the couch. A console-grade launcher for Windows, built for gaming PCs, TVs, controllers, and keyboard + mouse.**
 
-All your stores, emulators, achievements and media in one fast, beautiful, local-first HDR interface.
+All your stores, emulators, PC recomps, achievements, save backups and media in one fast, local-first HDR interface.
 
 [![Download](https://img.shields.io/github/v/release/creachec/friendo-launcher?style=for-the-badge&label=Download&color=d8304b)](https://github.com/creachec/friendo-launcher/releases/latest)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-d8304b?style=for-the-badge&logo=windows&logoColor=white)](#-installation)
@@ -30,7 +30,7 @@ All your stores, emulators, achievements and media in one fast, beautiful, local
 </div>
 
 > [!IMPORTANT]
-> **Friendo Voice is invite-only.** Only invited people can test it, so its features (friends, chat, voice rooms and streaming) can't be tried inside Friendo Launcher without an invite. The rest of the launcher works without it. [See what changes](#-friendo-voice-invite-only).
+> **Friendo Voice is in testing and invite-only.** Only invited testers can sign in (invites are handled via [@binhoc on X](https://x.com/binhoc)), so its social features (friends, chat, voice rooms and streaming) can't be tried inside Friendo Launcher without an invite. Everything else in the launcher works offline and without an account. [See what changes](#-friendo-voice-invite-only).
 
 ---
 
@@ -38,11 +38,11 @@ All your stores, emulators, achievements and media in one fast, beautiful, local
 
 | | |
 |---|---|
-| **What it is** | A full-screen game launcher and media hub for Windows 10/11 |
-| **Made for** | TV and controller, with full keyboard and mouse support |
+| **What it is** | A full-screen game launcher, catalog explorer and media hub for Windows 10/11 |
+| **Made for** | Gaming PCs — from the couch with a controller or up close with keyboard and mouse (**Desk** theme) |
 | **Technology** | Tauri v2 (Rust + WebView2) · Preact · unified HDR (CSS/cICP/Display P3) · SQLite WAL |
-| **Stores and emulators** | 9 stores and 17 emulators, discovered automatically |
-| **Look** | 9 complete themes and 7 layouts, with their own sounds and animations |
+| **Stores and emulators** | 9 stores, 17 emulators and 32 open-source PC recomps, with automatic discovery |
+| **Look** | 10 complete themes and 8 layouts, with their own original sounds, palettes and animations |
 | **Interface languages** | English and Brazilian Portuguese (auto-detects Windows locale; switch live in **Settings › System** or during first-run setup) |
 | **Friendo Voice** | Optional and [invite-only](#-friendo-voice-invite-only) |
 | **Privacy** | Local library, no telemetry and no required accounts; automatic metadata search is on by default through a shared proxy |
@@ -66,53 +66,52 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 
 The launcher only opens emulators you have already installed. It doesn't distribute emulators, ROMs or BIOS files.
 
-### 🕹️ 100% controller, HDR interface
+### 🕹️ 100% controller + full keyboard & mouse (**Desk** theme)
 
-- **Unified spatial focus**: move through any screen with just the D-pad.
+- **Unified spatial focus**: move through any screen with just the D-pad, or switch seamlessly to keyboard and mouse with the **Desk (Mesa)** theme (`Ctrl+K` command palette, `Ctrl+F` search, double-click to launch, right-click context menus, cover size slider and keyboard shortcuts).
 - **Automatic glyphs** for Xbox, PlayStation and Nintendo, based on the connected controller.
 - **Optional A/B swap**, Nintendo style.
 - **Controller battery** in the top bar and in the HUD on every theme (with native Bluetooth reading on Windows), plus a warning when a wireless controller runs low, even on top of the game.
 - **Button and Guide shortcut remapping** in **Settings › Controller**, with automatic conflict swapping, updated glyphs and a 10-second check when you change Confirm/Back.
 - **TV safe area** adjustable from 0 to 10%.
-- **Unified HDR on all 9 themes**, including the light Crystal: 16-bit cICP PNGs (BT.2020/PQ), Display-P3 and luminance control through CSS, with automatic fallback to SDR.
+- **Unified HDR on all 10 themes**, including the light Crystal: 16-bit cICP PNGs (BT.2020/PQ), Display-P3 and luminance control through CSS, with automatic fallback to SDR.
+- **Built for gaming PCs**: runs WebGL backgrounds and animations at full quality without arbitrary weak-PC caps, while preserving GPU fallback safety and full reduced-motion accessibility.
 - **Controller from the first second**: native XInput and immediate focus in WebView2, with no mouse click needed first.
 
-### 📚 Library organization
+### 📚 Library organization & Game page
 
-- **Favorites**, a **Play later** queue and a **Completed** status.
-- **Personal rating** from 1 to 5 stars.
+- **Silent gameplay previews**: Home and the **Game page** smoothly fade from the game's artwork into a muted gameplay clip with localized contrast scrims, instant focus switching (never showing stale video), automatic offscreen pause, reduced-motion respect, and zero video bleeding behind system menus.
+- **Before you play**: a discreet strip on the Game page surfaces real local data before you launch — save backup count and date, remaining achievements, install size, emulator, launch options and HUD pause — while keeping **Play** front and center.
+- **State restoration**: your search query, active filters, scroll position and focused game return cleanly when you come back from a game page or submenu.
+- **Favorites**, a **Play later** queue, a **Completed** status and a **personal 1–5 star rating**.
 - **Automatic collections** by store, genre, progress, rating, favorites and **play mode** (couch co-op, split screen, local or online versus, Remote Play Together, single player), number of people and full controller support.
 - **Couch**: a ready-made list of PC and emulator games to play together on the same TV. Modes come from the Steam store, IGDB, `gamelist.xml` (Skraper) and manual adjustment in **Game options**.
-- **Launch options** per game.
-- **Instant search** that tolerates typos (`Y` button).
-- **Storage**: install size of each game and free space per drive.
+- **Launch options** per game, **typo-tolerant instant search** (`Y` button or `Ctrl+K`) and **storage** overview per drive.
 - **Metadata and artwork**: SteamGridDB/IGDB integration with a shared proxy when enabled, priority for personal keys and an online gallery in **Edit media** for cover, background, logo, banner and icon.
-- **Game page**: IGDB rating, official trailer when available and automatic metadata.
 
-### ⬇️ Built-in downloads
+### 🧭 Get games: catalog, Steam library & PC recomps
 
-- **Your own sources**: add your download lists by address, in JSON and in the same format that [Hydra](https://github.com/hydralauncher/hydra) reads. The launcher doesn't include or recommend any source: having the right to download what a source offers is the responsibility of whoever adds it.
-- **On the game page and in the library**: the **Download** button appears when one of your sources has that game. You can also open the queue from the **Downloads** shortcut in the **Library** or in **Quick menu › Downloads**.
-- **Its own queue**: torrents (magnet and `.torrent`) and direct links, with progress, pause, resume after closing the launcher, folder choice, up to 3 at a time, speed limit and file selection inside a torrent. Links that are web pages open in the browser.
-- **Extraction your way**: `.zip`, `.7z` and `.rar` with 7-Zip 25.01 or newer installed on the PC (the archive stays whole) or with [HatchZip](https://github.com/xevrion/hatchzip) (it deletes the archive as it extracts and only needs space for the game). The launcher explains the pros and cons of each one when you choose.
-- **Discover**: public lists and search from the Steam store, with price, description and images. The download button only appears for what exists in your sources.
-- **From download to library**: once a download finishes, you can add it to the library, pick an installed executable or shortcut (`.exe`/`.lnk`), open the folder or press **Play now** right from the Downloads screen. No downloaded file runs without your confirmation.
+Available directly from every theme's main navigation:
 
-### 💾 Save backup
+- **Offline catalog with 99,510 PC games and 32,551 console entries**: explore PC games and console classics (built from Steam public data, Wikidata CC0 and libretro CC BY-SA 4.0) with fast faceted filters by genre, tag, year range, developer, publisher, features, **Couch 2 / 3 / 4+ players**, plus a **Surprise me** picker.
+- **Your Steam library**: view owned Steam games and trigger installation through the official Steam client (`steam://install`) — Steam handles the download and progress appears right inside the launcher.
+- **PC Recomps & mods**: browse and install **32 open-source PC recompilation and decompilation projects** directly from their official GitHub Releases (with origin verification and SHA-256 checks when provided), manage optional **Thunderstore** mods, and point each project to your own legal ROM/disc files. Friendo never distributes ROMs, ISOs or copyrighted game assets.
+- **Built-in download queue**: supports user-supplied JSON lists (the same format Hydra reads; add yours in *Settings → Download sources*), torrents (magnet and `.torrent`) and direct links with pause, resume after restart, folder choice, up to 3 concurrent transfers, speed limit, file selection inside a torrent, and extraction via **7-Zip 25.01+** or **[HatchZip](https://github.com/xevrion/hatchzip)** (in-place extraction). The launcher never ships or recommends download sources, and no downloaded file runs without your confirmation.
 
-- **Per game**: in **Game options › Save backups**, the launcher suggests where the game keeps its saves (ignoring cache files and folders by default), shows a preview before you confirm and accepts custom exclusions per game. It backs up on its own when the game closes, only if something changed, and keeps the last 5.
-- **Google Drive in 1 click** (optional): connect in **Settings › Accounts** by choosing **Sign in with Google**, or use your own key in the advanced mode. The launcher uses the `drive.file` permission, which only gives access to files it created itself.
-- **Safe restore**: if the saves on this PC are newer than the backup, the launcher warns you and asks again. Your current saves are always kept before the swap, and items you excluded by hand are preserved.
+### 💾 Save backups
+
+- **Stacked backup cards**: in **Game options › Save backups** (or directly from the **Before you play** strip), backups appear as controller-navigable stacked cards with readable dates and a **Latest** badge.
+- **Per-game smart detection**: suggests where the game keeps its saves (ignoring cache files and folders by default), shows a preview before you confirm, accepts custom exclusions per game, backs up automatically when the game closes if anything changed, and keeps the last 5.
+- **Google Drive in 1 click** (optional): connect in **Settings › Accounts** by choosing **Sign in with Google**, or use your own key in the advanced mode. Uses the narrow `drive.file` scope, accessing only files it created itself.
+- **Safe restore**: asks for confirmation before restoring, warns again if this PC's saves are newer than the backup, always saves a safety copy of current files before swapping, and preserves manually excluded items.
 
 ### ⏸️ Standby, HUD and session recap
 
 - **Standby**: when a game opens, the launcher pauses animations and music, then resumes at the exact second where it stopped.
-- **Gamer Mode** (optional): lists the managed programs with their memory use before pausing them, lets you uncheck any app, protects essential system and Friendo Voice processes, asks for confirmation and restores everything when you turn it off or close the game.
-- **HUD over the game** with the `Guide` button or `Alt+Shift+G`: clock, game and system volume, achievements, screenshots, recording and instant replay (NVIDIA App, AMD Adrenalin and Xbox Game Bar), plus optional pause for offline games. It shows over games in borderless windows, not in exclusive full screen.
-- **Session recap**: one screen with what happened, as soon as you close the game.
-- **My sessions**: local history with filters by period, playtime and access to the captures still available in the gallery. Open it from **Profile**, **Activity** or **Game options › Session history**. It needs no account and doesn't mix in Friendo Voice data.
-- **Native HDR captures** through D3D11/DXGI, with an instant notification and background saving (HDR10 AVIF, or PNG as the SDR fallback).
-- **Boot and tray**: loading screen from the first frame, startup that doesn't wait for social sync, and music paused when the window is hidden in the tray, when available.
+- **Gamer Mode** (optional): lists managed background apps with RAM usage before pausing them, lets you uncheck any app, protects essential Windows and Friendo Voice processes, asks for confirmation and restores everything on exit.
+- **HUD over the game** with the `Guide` button or `Alt+Shift+G`: clock, game and system volume, achievements, screenshots, recording and instant replay (NVIDIA App, AMD Adrenalin and Xbox Game Bar), plus optional pause for offline games. Keeps full 10-foot scale even when using the **Desk** theme. Shows over borderless windowed games, not exclusive full screen.
+- **Session recap & My sessions**: instant post-game summary plus a local session history with period filters, playtime and gallery captures — no account required.
+- **Native HDR captures** through D3D11/DXGI (HDR10 AVIF or SDR PNG fallback).
 
 ### 🏆 Achievements, media and social
 
@@ -121,7 +120,7 @@ All optional and local-first:
 | Area | What you get |
 |---|---|
 | **Achievements** | Steam + RetroAchievements in one place (`rcheevos` hash, hardcore mode) |
-| **Music** | Local player with synced lyrics and control through Windows SMTC; 9 original menu tracks and 122 sound effects across the themes |
+| **Music** | Local player with synced lyrics (LRCLIB) and Windows SMTC control; original menu tracks and sound effects across all 10 themes |
 | **Game music** | Music for the selected game: your own file or automatic search (see [Optional programs](#-optional-programs)) |
 | **Gallery** | Screenshots and videos with thumbnails, HDR files included |
 | **News** | RSS reader for gaming feeds |
@@ -133,16 +132,14 @@ All optional and local-first:
 ### 🎧 Friendo Voice: invite-only
 
 > [!IMPORTANT]
-> Only invited people can test Friendo Voice. **Without an invite, you can't try this feature inside Friendo Launcher.** The Friendo Voice screens do show up in the launcher, but they ask for an account.
+> Friendo Voice is in testing and **invite-only** ([@binhoc on X](https://x.com/binhoc)). **Without an invite, you can't sign in to this area inside Friendo Launcher.** The Friendo Voice screens remain visible in the launcher with an invite notice, and everything else works normally without it.
 
 | Needs a Friendo Voice invite | Works without Friendo Voice |
 |---|---|
-| Friends list, chat, servers and voice rooms | Library, stores, emulators, themes, HDR and controller |
-| Streaming your game and watching friends stream | HUD over the game, screenshots, recording and Gamer Mode |
+| Friends list, chat, servers and voice rooms | Library, stores, emulators, Get games catalog, Steam install, Recomps, themes, HDR and controller |
+| Streaming your game and watching friends stream | HUD over the game, screenshots, recording, Save backups and Gamer Mode |
 | Sending a netplay invite through the chat | Netplay by copying the room code and sending it any way you like |
 | Trophies and playtime from accounts linked in Friendo Voice, such as Xbox and Nintendo | Steam and RetroAchievements achievements, and this PC's session history |
-
-If you do have an invite, the account is still optional: it only connects when you choose to sign in or import the session from the installed app.
 
 ### 🧩 Optional programs
 
@@ -155,24 +152,26 @@ The launcher runs without them. Each one unlocks something extra:
 | [7-Zip](https://www.7-zip.org) 25.01 or newer | Extracting downloads without deleting the original archive |
 | [Tailscale](https://tailscale.com) | Netplay between two PCs |
 
-### 🧭 First-run setup
+### 🧭 First-run setup & interactive tour
 
-Five steps and you're on the couch:
+A skippable intro animation leads into a 6-step setup, followed by an optional 5-stop interactive tour:
 
-1. **Profile, language & display**
+1. **Where you play** (Desk with keyboard & mouse vs. Couch with TV & controller) + language
 2. **Theme**, chosen with a live preview
-3. **Controller test** and button icons
-4. **Scan** of libraries and ROMs
-5. **Optional accounts**
+3. **You** (display name & avatar)
+4. **Games** (automatic scan of stores, emulators and folders)
+5. **Friendo Voice** (invite-only testing info)
+6. **Optional accounts** (RetroAchievements, Google Drive, SteamGridDB/IGDB)
 
 ---
 
 ## ✦ Themes and layouts
 
-Nine complete themes built on seven layouts. Each theme changes the **layout, cover shape, typography, original sound pack, background and animation**. In **Settings › Appearance** you can also change the color and use one theme's layout with another theme's look.
+Ten complete themes built on eight layouts. Each theme changes the **layout, cover shape, typography, original sound pack, background and animation**. In **Settings › Appearance** you can also switch color palettes and mix one theme's layout with another theme's look.
 
 | Theme | Style | Highlights |
 |---|---|---|
+| **Desk (Mesa)** | Neutral dark (`#0A0B0E`), keyboard & mouse | Full grid/list library, sidebar filters, `Ctrl+K` palette, `Ctrl+F` search, 4 accent palettes (Crimson, Copper, Sage, Steel) |
 | **Crystal** | Light, glass | Grid + Dock, square covers |
 | **Stage** | Dark crimson and cream | Portrait covers, full-screen game art, silk WebGL shader |
 | **Wave** | Cross bar (XMB) | 18 palettes, animated WebGL shader |
@@ -180,17 +179,15 @@ Nine complete themes built on seven layouts. Each theme changes the **layout, co
 | **Covers** | Handheld-style carousel | Large portrait covers + dock, full-screen art |
 | **Arcade** | Retro CRT arcade | Square corners, chiptune sound pack |
 | **Orbit** | Xbox Series-style console home | Star map wallpaper + rotating artwork |
-| **Lumen** | PS5-style console home | Top game rail, full-screen highlight, welcome panel |
-| **Nuke** | Dark, reactor | Real-time 3D explosion behind the game row, 4 colors |
-
-In **Nuke**, the "Automatic" background uses less power, the "Performance" mode shows a still image, and everything shuts off when a game opens.
+| **Lumen** | PS5-style console home | Top game rail, full-screen highlight + silent gameplay preview, welcome panel |
+| **Nuke** | Dark, reactor | Real-time 3D explosion behind the game row, 4 colors (static still image when Reduced Motion is on; turns off while playing) |
 
 <details>
 <summary><b>Import <code>.zip</code> themes</b></summary>
 
 <br />
 
-Besides the nine built-in themes, Friendo imports `.zip` themes compatible with the `COLOR.txt` format. Use **Settings › Appearance › Import theme (.zip)**: the imported theme joins the color list.
+Besides the ten built-in themes, Friendo imports `.zip` themes compatible with the `COLOR.txt` format. Use **Settings › Appearance › Import theme (.zip)**: the imported theme joins the color list.
 
 </details>
 
@@ -198,18 +195,20 @@ Besides the nine built-in themes, Friendo imports `.zip` themes compatible with 
 
 ## ✦ Screenshots
 
+| **Desk (Mesa)** theme (keyboard & mouse) | **Get games** (99,510 PC games, Steam & Recomps) |
+|---|---|
+| ![Desk theme](./docs/screenshots/mesa.png) | ![Get games](./docs/screenshots/baixar-jogos.png) |
+
+| **Game page** (gameplay preview + Before you play) | **First-run setup** (6 steps: Desk or Couch) |
+|---|---|
+| ![Game page](./docs/screenshots/ficha-jogo.png) | ![First-run setup](./docs/screenshots/onboarding.png) |
+
 | **Lumen** theme (console home) | **Orbit** theme (star map + bottom strip) |
 |---|---|
 | ![Lumen theme](./docs/screenshots/lumen.png) | ![Orbit theme](./docs/screenshots/orbita.png) |
 
 <p align="center">
   <img src="./docs/screenshots/nuke.png" alt="Nuke theme: real-time 3D explosion behind the game row" width="78%" />
-</p>
-
-<p align="center">
-  <img src="./docs/screenshots/onboarding.png" alt="First-run setup" width="78%" />
-  <br />
-  <sub>First-run setup in 5 steps, made for controller and TV.</sub>
 </p>
 
 ---
@@ -222,10 +221,10 @@ Download the latest version from the **[Releases](https://github.com/creachec/fr
 
 | File | What it is for |
 |---|---|
-| `Friendo-Launcher_1.3.0_x64-setup.exe` | Installer for Windows 10/11 (x64) |
-| `Friendo-Launcher_1.3.0_x64-setup.zip` | The same installer, zipped |
+| `Friendo-Launcher_1.4.0_x64-setup.exe` | Installer for Windows 10/11 (x64) |
+| `Friendo-Launcher_1.4.0_x64-setup.zip` | The same installer, zipped |
 | `SHA256SUMS.txt` | SHA-256 hashes to check the files |
-| `latest.json` + `Friendo-Launcher_1.3.0_x64-setup.exe.sig` | Signed metadata for automatic updates |
+| `latest.json` + `Friendo-Launcher_1.4.0_x64-setup.exe.sig` | Signed metadata for automatic updates |
 
 ### Automatic updates
 
@@ -245,7 +244,7 @@ Every release goes through two layers of cryptographic verification.
 It proves that the installer was built by this repository's CI from the public code. To check it, with the [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.3.0_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.4.0_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Updater signature**
@@ -255,7 +254,7 @@ Every update package is signed. The launcher refuses any update whose signature 
 **Manual hash check**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.3.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.4.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare the result with the matching line in `SHA256SUMS.txt`.
@@ -282,7 +281,7 @@ That doesn't mean the file was changed. Check the attestation or the hash above 
 | **Telemetry** | None |
 | **Required accounts** | None |
 
-External integrations (achievements, Discord and Friendo Voice) depend on your settings. The shared proxy is on by default. With automatic search after a scan enabled (also the default), the artwork and metadata search sends the game title, the Steam identifier and the platform to the proxy or the providers, with no further action from you. When artwork or a description is missing, the launcher also looks at public sources such as the Steam store and Wikipedia. The Discover screen queries the public Steam store, without your account. Song lyrics come from LRCLIB, using the track's title and artist. If yt-dlp and FFmpeg are installed, music for the selected game is searched on YouTube by title; to turn it off, use **Settings › Audio › Download game music automatically**. Save backups stay in the launcher's data folder on this PC and, if you connect Google Drive, go only to your own Drive, with the PC's name; the connection is encrypted with DPAPI. Download sources stay on this PC only, and the launcher talks directly to their address and to the files' address; in a torrent, your IP address is visible to everyone taking part in it, as in any torrent program. Personal keys take priority; to turn the proxy off, use Settings. See the [proxy documentation](./workers/metadata-proxy/README.md) (in Portuguese).
+External integrations (achievements, Discord and Friendo Voice) depend on your settings. The shared metadata proxy is on by default; with automatic search after a scan enabled, artwork and metadata lookup sends the game title, Steam ID and platform to the proxy or providers. When artwork, clips or descriptions are missing, the launcher queries public endpoints such as the Steam Store, libretro thumbnails and Wikipedia without using your account. The **Get games** catalog runs locally from a bundled index (built with Steam public data, Wikidata CC0 and libretro CC BY-SA 4.0); **Recomps** fetches official packages from GitHub Releases and optional mods from Thunderstore only when you browse or install them. Song lyrics come from LRCLIB by title and artist. If yt-dlp and FFmpeg are installed, game preview music is searched on YouTube by title (disable under **Settings › Audio › Download game music automatically**). Save backups stay in the launcher's local data folder and, if you connect Google Drive, sync only to your own Drive under the restricted `drive.file` scope (encrypted with DPAPI). User-added download lists stay on this PC only; in torrents, your IP address is visible to peers as in any torrent client. Personal keys always take priority, and the shared proxy can be disabled in Settings. See the [proxy documentation](./workers/metadata-proxy/README.md) (in Portuguese).
 
 ---
 
@@ -315,9 +314,9 @@ Changes go through a branch + pull request to `main`, passing the **Windows CI**
 
 Created by **Binho** ([@creachec](https://github.com/creachec)).
 
-Friendo Launcher takes inspiration from XOrA, iiSU, the PlayStation and Xbox dashboards and Playnite, **without redistributing any proprietary asset**. The Sora, Newsreader and Antonio fonts follow the SIL OFL 1.1, and the sounds, wallpapers and icon are original.
+Friendo Launcher takes inspiration from XOrA, iiSU, the PlayStation and Xbox dashboards and Playnite, **without redistributing any proprietary asset**. The Sora, Newsreader and Antonio fonts follow the SIL OFL 1.1; sounds, wallpapers, editorial art and icons are original; catalog metadata uses Steam public APIs, Wikidata (CC0 1.0), libretro (CC BY-SA 4.0), Thunderstore and 32 open-source recompilation projects.
 
-The full list of inspirations, fonts, libraries and services is in **[CREDITS.md](./CREDITS.md)** (in Portuguese).
+The full list of inspirations, fonts, libraries, recomps and services is in **[CREDITS.md](./CREDITS.md)** (in Portuguese).
 
 ---
 
@@ -337,9 +336,9 @@ Distributed under the [MIT License](./LICENSE).
 
 # Friendo Launcher em português
 
-**Sua biblioteca inteira, do sofá. Um launcher console-grade para Windows, feito para TV e controle.**
+**Sua biblioteca inteira, na mesa ou no sofá. Um launcher console-grade para Windows, feito para PC gamer, TV, controle e teclado + mouse.**
 
-Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápida, bonita e local-first.
+Todas as suas lojas, emuladores, recomps de PC, conquistas, backups de saves e mídias em uma interface HDR rápida e local-first.
 
 [English](#english) · **Português**
 
@@ -356,7 +355,7 @@ Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápi
 </div>
 
 > [!IMPORTANT]
-> **O Friendo Voice é só para convidados.** Somente pessoas convidadas podem testar, então as funções dele (amigos, chat, salas de voz e transmissão) não podem ser testadas dentro do Friendo Launcher sem um convite. O resto do launcher funciona sem ele. [Veja o que muda](#-friendo-voice-só-para-convidados).
+> **O Friendo Voice está em testes e é só para convidados.** Somente pessoas convidadas podem entrar (convites via [@binhoc no X](https://x.com/binhoc)), então as funções sociais dele (amigos, chat, salas de voz e transmissão) não podem ser testadas dentro do Friendo Launcher sem convite. Todo o restante do launcher funciona offline e sem conta. [Veja o que muda](#-friendo-voice-só-para-convidados).
 
 ---
 
@@ -364,11 +363,11 @@ Todas as suas lojas, emuladores, conquistas e mídias em uma interface HDR rápi
 
 | | |
 |---|---|
-| **O que é** | Launcher de jogos e hub de mídia em tela cheia para Windows 10/11 |
-| **Feito para** | TV e controle, com suporte total a teclado e mouse |
+| **O que é** | Launcher de jogos, explorador de catálogo e hub de mídia em tela cheia para Windows 10/11 |
+| **Feito para** | PC gamer — do sofá com controle ou perto do monitor com teclado e mouse (tema **Mesa**) |
 | **Tecnologia** | Tauri v2 (Rust + WebView2) · Preact · HDR unificado (CSS/cICP/Display P3) · SQLite WAL |
-| **Lojas e emuladores** | 9 lojas e 17 emuladores com descoberta automática |
-| **Visual** | 9 temas completos e 7 layouts, com sons e animações próprios |
+| **Lojas e emuladores** | 9 lojas, 17 emuladores e 32 recomps open source de PC com descoberta automática |
+| **Visual** | 10 temas completos e 8 layouts, com sons originais, paletas e animações próprios |
 | **Idiomas da interface** | Inglês e português do Brasil (detecta o idioma do Windows; troca na hora em **Ajustes › Sistema** ou na configuração inicial) |
 | **Friendo Voice** | Opcional e [só para convidados](#-friendo-voice-só-para-convidados) |
 | **Privacidade** | Biblioteca local, sem telemetria e sem contas obrigatórias; busca automática de metadados ativa por padrão via proxy compartilhado |
@@ -392,53 +391,52 @@ RetroArch · PCSX2 · RPCS3 · Dolphin · DuckStation · PPSSPP · Cemu · Azaha
 
 O launcher só abre os emuladores que você já instalou. Ele não distribui emuladores, ROMs nem BIOS.
 
-### 🕹️ 100% controle, interface HDR
+### 🕹️ 100% controle + teclado e mouse completos (tema **Mesa**)
 
-- **Foco espacial unificado**: navegue por qualquer tela só com o direcional.
+- **Foco espacial unificado**: navegue por qualquer tela só com o direcional, ou use teclado e mouse no tema **Mesa** (paleta `Ctrl+K`, busca `Ctrl+F`, clique duplo para jogar, menu no botão direito, ajuste de tamanho das capas e atalhos de teclado).
 - **Glifos automáticos** de Xbox, PlayStation e Nintendo, conforme o controle conectado.
 - **Troca de A/B** opcional, no estilo Nintendo.
 - **Bateria do controle** na barra do topo e no HUD em todos os temas (com leitura Bluetooth nativa no Windows), com aviso quando um controle sem fio fica com bateria fraca (inclusive por cima do jogo).
 - **Remapeamento de botões e atalhos com o Guide** em **Ajustes › Controle**, com troca automática de conflitos, atualização dos glifos e verificação de 10 s ao mudar Confirmar/Voltar.
 - **Área segura para TV** calibrável de 0 a 10%.
-- **HDR unificado nos 9 temas**, inclusive Cristal: PNGs de 16 bits cICP (BT.2020/PQ), Display-P3 e controle de luminância via CSS, com fallback automático para SDR.
+- **HDR unificado nos 10 temas**, inclusive Cristal: PNGs de 16 bits cICP (BT.2020/PQ), Display-P3 e controle de luminância via CSS, com fallback automático para SDR.
+- **Feito para PC gamer**: fundos WebGL e animações rodam na qualidade máxima sem travas arbitrárias para PC fraco, mantendo fallback de segurança de GPU e acessibilidade de movimento reduzido.
 - **Controle desde a inicialização**: XInput nativo e foco imediato no WebView2, sem exigir clique prévio do mouse.
 
-### 📚 Organização da biblioteca
+### 📚 Organização da biblioteca e Ficha do jogo
 
-- **Favoritos**, fila **Jogar depois** e status **Zerados**.
-- **Avaliação pessoal** de 1 a 5 estrelas.
+- **Gameplay ao fundo em silêncio**: no **Início** e na **Ficha do jogo**, a arte faz transição suave para um clipe curto em silêncio com contraste localizado, troca imediata ao mudar de foco (sem vídeo atrasado), pausa automática fora da tela, respeito a movimento reduzido e nenhum vídeo atrás de telas de sistema.
+- **Antes de jogar**: faixa discreta na ficha do jogo com dados reais antes de abrir — backups de saves com data legível, conquistas restantes, tamanho em disco, emulador, opções de inicialização e pausa no HUD — mantendo o botão **Jogar** em destaque.
+- **Retorno inteligente**: busca, filtros, rolagem e jogo em foco voltam exatamente de onde você parou ao retornar de uma ficha ou subseção.
+- **Favoritos**, fila **Jogar depois**, status **Zerados** e **avaliação pessoal** de 1 a 5 estrelas.
 - **Coleções automáticas** por loja, gênero, progresso, nota, favoritos e **modo de jogo** (co-op no sofá, tela dividida, competitivo local ou online, Remote Play Together, para jogar sozinho), número de pessoas e suporte completo a controle.
 - **No sofá**: lista pronta com os jogos de PC e emuladores para jogar junto na mesma TV. Os modos vêm da loja Steam, do IGDB, do `gamelist.xml` (Skraper) e de ajuste manual em **Opções do jogo**.
-- **Opções de inicialização** por jogo.
-- **Busca instantânea** tolerante a erros de digitação (botão `Y`).
-- **Armazenamento**: tamanho de instalação de cada jogo e espaço livre por unidade de disco.
+- **Opções de inicialização** por jogo, **busca instantânea** tolerante a erros de digitação (`Y` ou `Ctrl+K`) e **armazenamento** por unidade de disco.
 - **Metadados e artes**: integração SteamGridDB/IGDB com proxy compartilhado quando habilitado, prioridade para chaves pessoais e galeria online em **Editar mídia** (capa, fundo, logo, banner e ícone).
-- **Ficha do jogo**: nota IGDB, trailer oficial quando disponível e enriquecimento automático de metadados.
 
-### ⬇️ Downloads
+### 🧭 Baixar jogos: catálogo, biblioteca Steam e recomps
 
-- **Fontes do usuário**: adicione por endereço as suas listas de downloads, em JSON e no mesmo formato que o [Hydra](https://github.com/hydralauncher/hydra) lê. O launcher não traz nem indica nenhuma fonte: ter o direito de baixar o que uma fonte oferece é responsabilidade de quem a adiciona.
-- **Na ficha do jogo e na Biblioteca**: o botão **Baixar** aparece quando uma das suas fontes tem aquele jogo. Também dá para abrir a fila pelo atalho **Downloads** na **Biblioteca** ou em **Menu rápido › Downloads**.
-- **Fila própria**: torrent (magnet e `.torrent`) e links diretos, com progresso, pausa, retomada depois de fechar o launcher, escolha da pasta, até 3 ao mesmo tempo, limite de velocidade e escolha dos arquivos de um torrent. Links que são páginas abrem no navegador.
-- **Extração à sua escolha**: `.zip`, `.7z` e `.rar` pelo 7-Zip 25.01 ou mais novo instalado no PC (o arquivo continua inteiro) ou pelo [HatchZip](https://github.com/xevrion/hatchzip) (vai apagando o arquivo enquanto extrai e só precisa de espaço para o jogo). O launcher explica a vantagem e a desvantagem de cada um na hora.
-- **Descobrir**: listas públicas e busca da loja Steam, com preço, descrição e imagens. O botão de baixar só aparece para o que existir nas suas fontes.
-- **Do download à biblioteca**: após concluir o download, permite adicionar à biblioteca, escolher um executável ou atalho instalado (`.exe`/`.lnk`), abrir a pasta ou clicar em **Jogar agora** direto da tela de Downloads. Nenhum arquivo baixado é executado sem a sua confirmação.
+Acessível direto no menu principal de todos os temas:
+
+- **Catálogo offline com 99.510 jogos de PC e 32.551 registros de console**: explore jogos de PC e clássicos de console (montado com dados públicos da Steam, Wikidata CC0 e libretro CC BY-SA 4.0) com filtros combinados por gênero, tag, período, estúdio, publicadora, recursos, **Jogos de sofá (2, 3, 4 ou mais)** e botão **Surpreenda-me**.
+- **Sua biblioteca Steam**: veja os jogos da sua conta e dispare a instalação pelo cliente oficial da Steam (`steam://install`) — a Steam faz o download e o progresso aparece no launcher.
+- **Recomps e mods**: encontre e instale **32 projetos open source de recompilação e descompilação para PC** direto das GitHub Releases oficiais (com conferência de origem e digest SHA-256 quando disponível), gerencie mods opcionais do **Thunderstore** e aponte a sua própria cópia legal (ROM/disco). O Friendo não distribui ROMs, ISOs nem arquivos protegidos.
+- **Fila de downloads própria**: aceita listas JSON do usuário (o mesmo formato que o Hydra lê; adicione as suas em *Ajustes → Fontes de download*), torrents (magnet e `.torrent`) e links diretos com pausa, retomada após reiniciar, escolha de pasta, até 3 simultâneos, limite de velocidade, seleção de arquivos no torrent e extração via **7-Zip 25.01+** ou **[HatchZip](https://github.com/xevrion/hatchzip)**. O launcher não traz nem indica fontes de download, e nenhum arquivo baixado é executado sem a sua confirmação.
 
 ### 💾 Backup dos saves
 
-- **Por jogo**: em **Opções do jogo › Backup dos saves**, o launcher sugere onde o jogo guarda os saves (ignorando pastas e arquivos de cache por padrão), mostra prévia antes de confirmar e aceita exclusões personalizadas por jogo. Guarda sozinho quando o jogo fecha, só se algo mudou, e mantém os 5 últimos.
-- **Google Drive em 1 clique** (opcional): conecte em **Ajustes › Contas** clicando em **Entrar com o Google** (ou use uma chave própria no modo avançado). O launcher usa a permissão `drive.file`, que só dá acesso aos arquivos que ele mesmo criou.
-- **Restaurar com segurança**: se os saves deste PC forem mais novos que o backup, o launcher avisa e pergunta de novo. Os saves atuais sempre são guardados antes da troca e itens excluídos manualmente são preservados.
+- **Cartas empilhadas**: em **Opções do jogo › Backup dos saves** (ou direto pelo atalho em **Antes de jogar**), os backups aparecem em cartas empilhadas navegáveis por controle, com data legível e selo **Mais recente**.
+- **Detecção inteligente por jogo**: sugere onde o jogo guarda os saves (ignorando pastas e arquivos de cache por padrão), mostra prévia antes de confirmar, aceita exclusões personalizadas por jogo, salva sozinho quando o jogo fecha se algo mudou e mantém os 5 últimos.
+- **Google Drive em 1 clique** (opcional): conecte em **Ajustes › Contas** clicando em **Entrar com o Google** (ou use uma chave própria no modo avançado). Usa a permissão restrita `drive.file`, que só acessa arquivos criados pelo próprio launcher.
+- **Restaurar com segurança**: pede confirmação antes de restaurar, avisa novamente se os saves deste PC forem mais novos que o backup, guarda uma cópia de segurança dos arquivos atuais antes da troca e preserva itens excluídos manualmente.
 
 ### ⏸️ Standby, HUD e Resumo da Sessão
 
 - **Standby**: ao abrir um jogo, o launcher pausa animações e música e retoma no segundo exato em que parou.
 - **Modo Gamer** (opcional): lista os programas gerenciados com uso de memória antes de pausar, permite desmarcar qualquer app, protege processos essenciais do sistema e do Friendo Voice, pede confirmação e restaura tudo ao desligar ou fechar o jogo.
-- **HUD sobre o jogo** pelo botão `Guide` ou `Alt+Shift+G`: relógio, volume do jogo e do sistema, conquistas, capturas, gravação e repetição instantânea (NVIDIA App, AMD Adrenalin e Xbox Game Bar), além de pausa opcional para jogos offline. Aparece em jogos em janela sem bordas, não em tela cheia exclusiva.
-- **Resumo da Sessão**: uma tela com o que rolou, assim que você fecha o jogo.
-- **Minhas sessões**: histórico local com filtro por período, duração e acesso às capturas ainda disponíveis na Galeria. Abra em **Perfil › Minhas sessões neste PC**, em **Atividade › Minhas sessões neste PC** ou em **Opções do jogo › Histórico de sessões**. Não exige conta nem mistura dados do Friendo Voice.
-- **Capturas HDR nativas** via D3D11/DXGI, com notificação imediata e gravação em segundo plano (AVIF HDR10 ou PNG como fallback SDR).
-- **Boot e bandeja**: tela de loading desde o primeiro quadro, inicialização independente da sincronização social e música pausada ao ocultar a janela na bandeja, quando disponível.
+- **HUD sobre o jogo** pelo botão `Guide` ou `Alt+Shift+G`: relógio, volume do jogo e do sistema, conquistas, capturas, gravação e repetição instantânea (NVIDIA App, AMD Adrenalin e Xbox Game Bar), além de pausa opcional para jogos offline. Mantém a escala integral 10-foot mesmo quando o tema **Mesa** está ativo. Aparece em jogos em janela sem bordas, não em tela cheia exclusiva.
+- **Resumo da Sessão e Minhas sessões**: resumo imediato ao fechar o jogo e histórico local por período, duração e capturas na Galeria — sem exigir conta.
+- **Capturas HDR nativas** via D3D11/DXGI (AVIF HDR10 ou PNG como fallback SDR).
 
 ### 🏆 Conquistas, mídia e social
 
@@ -447,8 +445,8 @@ Tudo opcional e local-first:
 | Área | O que tem |
 |---|---|
 | **Conquistas** | Steam + RetroAchievements unificados (hash `rcheevos`, modo hardcore) |
-| **Música** | Player local com letras sincronizadas e controle pelo SMTC do Windows; 9 trilhas originais de menu e 122 efeitos sonoros no conjunto dos temas |
-| **Prévias** | Música do jogo selecionado: um arquivo seu ou a busca automática (veja [Programas opcionais](#-programas-opcionais)) |
+| **Música** | Player local com letras sincronizadas (LRCLIB) e controle pelo SMTC do Windows; trilhas originais de menu e efeitos sonoros nos 10 temas |
+| **Prévias** | Música do jogo selecionado: um arquivo seu ou busca automática (veja [Programas opcionais](#-programas-opcionais)) |
 | **Galeria** | Capturas e vídeos com miniaturas, inclusive de arquivos HDR |
 | **Notícias** | Leitor de feeds RSS de games |
 | **Netplay** | Salas para emuladores via Tailscale, com convite por código |
@@ -459,16 +457,14 @@ Tudo opcional e local-first:
 ### 🎧 Friendo Voice: só para convidados
 
 > [!IMPORTANT]
-> Somente pessoas convidadas podem testar o Friendo Voice. **Sem convite, não é possível testar essa função dentro do Friendo Launcher.** As telas do Friendo Voice aparecem no launcher, mas pedem uma conta.
+> O Friendo Voice está em testes e é **só para convidados** ([@binhoc no X](https://x.com/binhoc)). **Sem convite, não é possível entrar nessa área dentro do Friendo Launcher.** As telas do Friendo Voice continuam visíveis com aviso de convite, e todo o restante do launcher funciona normalmente sem ele.
 
 | Precisa de convite para o Friendo Voice | Funciona sem o Friendo Voice |
 |---|---|
-| Lista de amigos, chat, servidores e salas de voz | Biblioteca, lojas, emuladores, temas, HDR e controle |
-| Transmitir o seu jogo e assistir à transmissão de amigos | HUD sobre o jogo, capturas, gravação e Modo Gamer |
+| Lista de amigos, chat, servidores e salas de voz | Biblioteca, lojas, emuladores, catálogo Baixar jogos, biblioteca Steam, Recomps, temas, HDR e controle |
+| Transmitir o seu jogo e assistir à transmissão de amigos | HUD sobre o jogo, capturas, gravação, Backup dos saves e Modo Gamer |
 | Enviar o convite de netplay pelo chat | Netplay copiando o código da sala e mandando por onde quiser |
 | Troféus e tempo de jogo das contas vinculadas no Friendo Voice, como Xbox e Nintendo | Conquistas da Steam e do RetroAchievements e o histórico de sessões deste PC |
-
-Para quem tem convite, a conta continua opcional: ela só se conecta quando você escolhe entrar ou importar a sessão do app já instalado.
 
 ### 🧩 Programas opcionais
 
@@ -481,24 +477,26 @@ O launcher funciona sem eles. Cada um libera uma parte a mais:
 | [7-Zip](https://www.7-zip.org) 25.01 ou mais novo | Extrair downloads sem apagar o arquivo original |
 | [Tailscale](https://tailscale.com) | Netplay entre dois PCs |
 
-### 🧭 Assistente de configuração inicial
+### 🧭 Primeira abertura, configuração inicial e tutorial
 
-Cinco passos e você está no sofá:
+Uma animação inicial (que pode ser pulada) abre a configuração em 6 passos, seguida por um tutorial interativo opcional de 5 paradas:
 
-1. **Perfil, idioma e tela**
+1. **Onde você vai jogar** (Na mesa com teclado e mouse vs. No sofá com TV e controle) e idioma
 2. **Tema**, escolhido com prévia ao vivo
-3. **Teste de controle** e ícones dos botões
-4. **Varredura** de bibliotecas e ROMs
-5. **Contas opcionais**
+3. **Você** (nome e avatar)
+4. **Jogos** (varredura automática de lojas, emuladores e pastas)
+5. **Friendo Voice** (aviso de testes por convite)
+6. **Contas opcionais** (RetroAchievements, Google Drive, SteamGridDB/IGDB)
 
 ---
 
 ## ✦ Temas e layouts
 
-Nove temas completos, apoiados em sete layouts. Cada tema muda **layout, proporção de capa, tipografia, pacote de sons originais, fundo e animação**. Em **Ajustes › Aparência** você também troca a cor e usa o layout de um tema com o visual de outro.
+Dez temas completos, apoiados em oito layouts. Cada tema muda **layout, proporção de capa, tipografia, pacote de sons originais, fundo e animação**. Em **Ajustes › Aparência** você também troca a cor e usa o layout de um tema com o visual de outro.
 
 | Tema | Estilo | Destaques |
 |---|---|---|
+| **Mesa** | Base neutra `#0A0B0E`, teclado e mouse | Grade ou lista completa, barra lateral, `Ctrl+K`, `Ctrl+F`, 4 paletas (Carmim, Cobre, Sálvia, Aço) |
 | **Cristal** | Claro, vidro | Grade + Dock, capas quadradas |
 | **Palco** | Escuro carmim e creme | Capas retrato, arte do jogo em tela cheia, shader WebGL de seda |
 | **Onda** | Barra Cruzada (XMB) | 18 paletas, shader WebGL animado |
@@ -506,17 +504,15 @@ Nove temas completos, apoiados em sete layouts. Cada tema muda **layout, propor�
 | **Capas** | Carrossel portátil | Capas retrato grandes + dock, arte em tela cheia |
 | **Fliperama** | Arcade CRT retrô | Cantos retos, pacote de som chiptune |
 | **Órbita** | Home de console estilo Xbox Series | Papel de parede de mapa estelar + rotação dinâmica de artes |
-| **Lúmen** | Home de console estilo PS5 | Trilho superior de jogos, destaque em tela cheia, painel Boas-vindas |
-| **Nuke** | Escuro, reator | Explosão 3D em tempo real atrás da fila de jogos, 4 cores |
-
-No **Nuke**, o fundo "Automático" gasta menos, o modo "Desempenho" usa uma imagem parada, e tudo é desligado quando um jogo abre.
+| **Lúmen** | Home de console estilo PS5 | Trilho superior de jogos, destaque em tela cheia + clipe de gameplay em silêncio, painel Boas-vindas |
+| **Nuke** | Escuro, reator | Explosão 3D em tempo real atrás da fila de jogos, 4 cores (imagem parada com Movimento reduzido; desliga ao jogar) |
 
 <details>
 <summary><b>Importar temas <code>.zip</code></b></summary>
 
 <br />
 
-Além dos nove temas nativos, o Friendo importa temas em `.zip` compatíveis com o formato `COLOR.txt`. Use **Ajustes › Aparência › Importar tema (.zip)**: o tema importado entra na lista de cores.
+Além dos dez temas nativos, o Friendo importa temas em `.zip` compatíveis com o formato `COLOR.txt`. Use **Ajustes › Aparência › Importar tema (.zip)**: o tema importado entra na lista de cores.
 
 </details>
 
@@ -524,18 +520,20 @@ Além dos nove temas nativos, o Friendo importa temas em `.zip` compatíveis com
 
 ## ✦ Visual
 
+| Tema **Mesa** (teclado e mouse) | **Baixar jogos** (99.510 jogos de PC, Steam e Recomps) |
+|---|---|
+| ![Tema Mesa](./docs/screenshots/mesa.png) | ![Baixar jogos](./docs/screenshots/baixar-jogos.png) |
+
+| **Ficha do jogo** (gameplay ao fundo + Antes de jogar) | **Configuração inicial** (6 passos: Na mesa ou No sofá) |
+|---|---|
+| ![Ficha do jogo](./docs/screenshots/ficha-jogo.png) | ![Configuração inicial](./docs/screenshots/onboarding.png) |
+
 | Tema **Lúmen** (home de console) | Tema **Órbita** (mapa estelar + faixa inferior) |
 |---|---|
 | ![Tema Lúmen](./docs/screenshots/lumen.png) | ![Tema Órbita](./docs/screenshots/orbita.png) |
 
 <p align="center">
   <img src="./docs/screenshots/nuke.png" alt="Tema Nuke: explosão 3D em tempo real atrás da fila de jogos" width="78%" />
-</p>
-
-<p align="center">
-  <img src="./docs/screenshots/onboarding.png" alt="Assistente de configuração inicial" width="78%" />
-  <br />
-  <sub>Assistente de configuração inicial em 5 passos, feito para controle e TV.</sub>
 </p>
 
 ---
@@ -548,10 +546,10 @@ Baixe a versão mais recente na página de **[Releases](https://github.com/creac
 
 | Arquivo | Para que serve |
 |---|---|
-| `Friendo-Launcher_1.3.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
-| `Friendo-Launcher_1.3.0_x64-setup.zip` | O mesmo instalador, compactado |
+| `Friendo-Launcher_1.4.0_x64-setup.exe` | Instalador para Windows 10/11 (x64) |
+| `Friendo-Launcher_1.4.0_x64-setup.zip` | O mesmo instalador, compactado |
 | `SHA256SUMS.txt` | Hashes SHA-256 para conferir os arquivos |
-| `latest.json` + `Friendo-Launcher_1.3.0_x64-setup.exe.sig` | Metadados assinados da atualização automática |
+| `latest.json` + `Friendo-Launcher_1.4.0_x64-setup.exe.sig` | Metadados assinados da atualização automática |
 
 ### Atualização automática
 
@@ -571,7 +569,7 @@ Cada release passa por duas camadas de verificação criptográfica.
 Prova que o instalador foi gerado pelo CI deste repositório, a partir do código público. Para conferir, com o [GitHub CLI](https://cli.github.com):
 
 ```powershell
-gh attestation verify Friendo-Launcher_1.3.0_x64-setup.exe -R creachec/friendo-launcher
+gh attestation verify Friendo-Launcher_1.4.0_x64-setup.exe -R creachec/friendo-launcher
 ```
 
 **2. Assinatura do updater**
@@ -581,7 +579,7 @@ Cada pacote de atualização é assinado. O launcher recusa qualquer atualizaç�
 **Conferência manual do hash**
 
 ```powershell
-Get-FileHash .\Friendo-Launcher_1.3.0_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Friendo-Launcher_1.4.0_x64-setup.exe -Algorithm SHA256
 ```
 
 Compare o resultado com a linha correspondente em `SHA256SUMS.txt`.
@@ -608,7 +606,7 @@ Isso não indica que o arquivo foi alterado. Confira a atestação ou o hash aci
 | **Telemetria** | Nenhuma |
 | **Contas obrigatórias** | Nenhuma |
 
-Integrações externas (conquistas, Discord e Friendo Voice) dependem de suas configurações. O proxy compartilhado vem ativado por padrão. Com a busca automática após o scan ativa (também padrão), a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores, sem ação adicional do usuário. Quando falta arte ou descrição, o launcher também consulta fontes públicas, como a loja da Steam e a Wikipedia. A tela Descobrir consulta a loja pública da Steam, sem a sua conta. As letras de música vêm do LRCLIB, com o título e o artista da faixa. Se o yt-dlp e o FFmpeg estiverem instalados, a música do jogo selecionado é procurada no YouTube pelo título; para desligar, use **Ajustes › Som › Baixar músicas automaticamente**. Os backups de saves ficam na pasta de dados do launcher neste PC e, se você ligar o Google Drive, vão só para o seu Drive, com o nome do PC; a ligação fica cifrada com o DPAPI. Fontes de download ficam só neste PC, e o launcher fala direto com o endereço delas e dos arquivos; num torrent, o seu endereço IP fica visível para quem participa dele, como em qualquer programa de torrent. Chaves pessoais têm prioridade; para desativar o proxy, use Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
+Integrações externas (conquistas, Discord e Friendo Voice) dependem de suas configurações. O proxy compartilhado vem ativado por padrão; com a busca automática após o scan ativa, a busca de artes e metadados envia o título do jogo, o identificador Steam e a plataforma ao proxy ou aos provedores. Quando faltam arte, prévia ou descrição, o launcher consulta fontes públicas como a loja da Steam, miniaturas do libretro e Wikipedia, sem usar sua conta. O catálogo **Baixar jogos** roda localmente a partir de um índice embutido (montado com dados públicos da Steam, Wikidata CC0 e libretro CC BY-SA 4.0); **Recomps** consulta pacotes oficiais no GitHub Releases e mods opcionais no Thunderstore apenas quando você abre ou instala. Letras de música vêm do LRCLIB pelo título e artista. Se yt-dlp e FFmpeg estiverem instalados, a música do jogo selecionado é procurada no YouTube pelo título (desligue em **Ajustes › Som › Baixar músicas automaticamente**). Backups de saves ficam na pasta local do launcher e, se você conectar o Google Drive, sincronizam apenas com o seu Drive sob a permissão restrita `drive.file` (cifrada com DPAPI). Listas de download adicionadas pelo usuário ficam apenas neste PC; em torrents, o seu endereço IP fica visível para os participantes como em qualquer cliente torrent. Chaves pessoais têm prioridade e o proxy pode ser desativado em Ajustes. Consulte a [documentação do proxy](./workers/metadata-proxy/README.md).
 
 ---
 
@@ -641,9 +639,9 @@ Mudanças entram via branch + Pull Request para `main`, passando pelo **CI no Wi
 
 Criado por **Binho** ([@creachec](https://github.com/creachec)).
 
-O Friendo Launcher se inspira em XOrA, iiSU, nos dashboards de PlayStation e Xbox e no Playnite, **sem redistribuir nenhum ativo proprietário**. As fontes Sora, Newsreader e Antonio seguem a SIL OFL 1.1, e sons, papéis de parede e ícone são originais.
+O Friendo Launcher se inspira em XOrA, iiSU, nos dashboards de PlayStation e Xbox e no Playnite, **sem redistribuir nenhum ativo proprietário**. As fontes Sora, Newsreader e Antonio seguem a SIL OFL 1.1; sons, papéis de parede, artes editoriais e ícone são originais; o catálogo usa APIs públicas da Steam, Wikidata (CC0 1.0), libretro (CC BY-SA 4.0), Thunderstore e 32 projetos open source de recompilação.
 
-A lista completa de inspirações, fontes, bibliotecas e serviços está em **[CREDITS.md](./CREDITS.md)**.
+A lista completa de inspirações, fontes, bibliotecas, recomps e serviços está em **[CREDITS.md](./CREDITS.md)**.
 
 ---
 

@@ -11,8 +11,8 @@ import { BUILTIN_THEME_PRESETS, hexToRgba } from "./presets";
 // and Palco (dark ones).
 // ============================================================================
 
-export type LayoutKind = "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen" | "nuke";
-export const LAYOUTS: LayoutKind[] = ["grade-dock", "barra-cruzada", "bolhas", "capas", "orbita", "lumen", "nuke"];
+export type LayoutKind = "grade-dock" | "barra-cruzada" | "bolhas" | "capas" | "orbita" | "lumen" | "nuke" | "mesa";
+export const LAYOUTS: LayoutKind[] = ["grade-dock", "barra-cruzada", "bolhas", "capas", "orbita", "lumen", "nuke", "mesa"];
 export type TileShape = "square" | "portrait" | "landscape";
 export type FocusStyle = "ring" | "glow" | "underline";
 export type SurfaceKind = "glass" | "solid";
@@ -606,7 +606,46 @@ export const NUKE: ThemeManifest = {
   motion: "spring",
   boot: "curtain",
 };
-export const FACTORY_THEMES: ThemeManifest[] = [CRISTAL, PALCO, ONDA, BOLHAS, CAPAS, FLIPERAMA, ORBITA, LUMEN, NUKE];
+// ----------------------------------------------------------------------------
+// Mesa: for who sits close, with a keyboard and a mouse (src/views/games/DeskHome.tsx)
+// ----------------------------------------------------------------------------
+const desk = (id: string, name: string, accent: string, ui: Partial<ThemePalette> = {}): ThemePalette => ({
+  id, name, isLight: false, bg: "#0a0b0e", bgDeep: "#050608",
+  surface: "rgba(21, 22, 27, 0.86)", surfaceStrong: "rgba(27, 28, 34, 0.97)", border: "rgba(243, 230, 209, 0.11)",
+  text: "#f3e6d1", textDim: "#beb5a9", accent, accentText: "#ffffff", focus: "#f3e6d1", glow: hexToRgba(accent, 0.4),
+  artA: "#29242a", artB: accent, artC: "#f3e6d1", particle: "#f3e6d1", ...ui,
+});
+export const MESA: ThemeManifest = {
+  id: "mesa",
+  name: "Mesa",
+  description: "Para teclado e mouse: a biblioteca inteira de uma vez, clique duplo para jogar e Ctrl+K para tudo.",
+  layout: "mesa",
+  tiles: "portrait",
+  palettes: [
+    desk("mesa-carmim", "Carmim", "#d8304b"),
+    desk("mesa-cobre", "Cobre", "#e0813c", { accentText: "#190c02" }),
+    desk("mesa-salvia", "Sálvia", "#7fae86", { accentText: "#07130a" }),
+    desk("mesa-aco", "Aço", "#6f9fd8", { accentText: "#04101f" }),
+  ],
+  defaultPalette: "mesa-carmim",
+  typography: {
+    display: '"Newsreader", "Georgia", serif',
+    body: '"Sora", "Segoe UI Variable Text", "Segoe UI", sans-serif',
+    label: '"Sora", "Segoe UI", sans-serif',
+    displayWeight: 500,
+    displayStyle: "normal",
+    labelCase: "none",
+    labelTracking: "0",
+  },
+  shape: { radiusTile: "0.4rem", radiusPanel: "0.75rem", radiusPill: "0.5rem", surface: "solid", blur: "0px", shadow: "0 1rem 2.5rem rgba(0, 0, 0, 0.42)" },
+  focusStyle: "ring",
+  background: { kind: "wallpaper", heroArt: true },
+  sounds: "desk",
+  icons: "line",
+  motion: "fade",
+  boot: "curtain",
+};
+export const FACTORY_THEMES: ThemeManifest[] = [CRISTAL, PALCO, ONDA, BOLHAS, CAPAS, FLIPERAMA, ORBITA, LUMEN, NUKE, MESA];
 
 /** Localized display name for a factory theme (falls back to raw `.name` for custom themes). */
 export function themeName(theme: Pick<ThemeManifest, "id" | "name">): string {

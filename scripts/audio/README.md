@@ -13,6 +13,7 @@ A partitura, os instrumentos, os ruídos de contato e os gestos estão nestes sc
 | Fliperama | Crédito extra | 104 | Pulsos digitais e teclas |
 | Cristal | Sol na janela | 88 | Vidro e madeira |
 | Nuke | Massa crítica | 90 | Sintetizador grave, cordas com arco e contador |
+| Mesa | Abajur aceso | 80 | Piano com feltro e violão de nylon |
 
 Cada faixa tem 32 compassos. As caudas de notas, ecos e reverberação atravessam a emenda. A frase Fá♯, Lá, Mi, Ré acompanha a abertura, com ataques aos 650 e 1450 ms. As seis ações de navegação de cada tema compartilham o material sonoro da respectiva faixa.
 

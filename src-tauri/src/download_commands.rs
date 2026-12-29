@@ -6,6 +6,7 @@ use crate::downloads::manager::{FileChoice, Hooks, Manager, NewDownload, Saved, 
 use crate::downloads::matcher::GameKey;
 use crate::downloads::net::Net;
 use crate::downloads::sources::{OptionView, SourceInfo, Sources};
+use crate::scrapers::catalog_index::{self, Catalog, Filters, Found, StoreCard};
 use crate::scrapers::catalog::{self, CatalogDetails, CatalogGame, Shelf};
 use crate::models::{GameProviderId, GameRecord};
 use crate::{providers, system, AppState};
@@ -24,6 +25,7 @@ fn err_str(e: impl std::fmt::Display) -> String {
 pub struct Downloads {
     pub manager: Arc<Manager>,
     sources: Arc<Sources>,
+    catalog: Arc<Catalog>,
     app: Arc<OnceLock<AppHandle>>,
 }
 
@@ -77,7 +79,7 @@ impl Downloads {
             }),
         };
         let runtime = tauri::async_runtime::handle().inner().clone();
-        Ok(Self { manager: Manager::new(saved, data_dir, net, hooks, runtime), sources: Arc::new(sources), app })
+        Ok(Self { manager: Manager::new(saved, data_dir, net, hooks, runtime), sources: Arc::new(sources), catalog: Arc::new(Catalog::new(data_dir)), app })
     }
 
     /// Continues what was running when the launcher closed.
@@ -243,11 +245,50 @@ pub async fn catalog_details(state: State<'_, AppState>, app_id: u32) -> Result<
     catalog::details(app_id, locale).await.map_err(err_str)
 }
 
+/// The games of the catalogue that pass the filters, with the counts of the panel.
+#[tauri::command]
+pub async fn catalog_browse(state: State<'_, AppState>, filters: Filters) -> Result<Found, String> {
+    let locale = crate::i18n::resolve_locale(&state.db.get_settings().language);
+    let (catalog, sources) = (state.downloads.catalog.clone(), state.downloads.sources.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let index = catalog.index()?;
+        let presence = catalog.presence(&index, filters.mode, sources.all());
+        Ok::<_, anyhow::Error>(index.find(&filters, locale, &presence))
+    })
+    .await
+    .map_err(err_str)?
+    .map_err(err_str)
+}
+
+/// Art, price and gameplay loop of the games on screen.
+#[tauri::command]
+pub async fn catalog_cards(state: State<'_, AppState>, app_ids: Vec<u32>) -> Result<Vec<StoreCard>, String> {
+    let locale = crate::i18n::resolve_locale(&state.db.get_settings().language);
+    // Offline the games stay on screen without them: nothing to tell the user.
+    Ok(catalog_index::store_cards(&app_ids, locale).await.unwrap_or_else(|e| {
+        eprintln!("store cards: {e}");
+        vec![]
+    }))
+}
+
+/// Adds the store's new games to the catalogue, once a day. True when something changed.
+#[tauri::command]
+pub async fn catalog_refresh(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.downloads.catalog.refresh().await.unwrap_or_else(|e| {
+        eprintln!("catalogue not updated: {e}");
+        false
+    }))
+}
+
 /// What the user's own sources have for a game of the catalogue.
 #[tauri::command]
-pub async fn catalog_download_options(state: State<'_, AppState>, app_id: u32, title: String) -> Result<Vec<OptionView>, String> {
+pub async fn catalog_download_options(state: State<'_, AppState>, app_id: Option<u32>, title: String, platform: Option<String>) -> Result<Vec<OptionView>, String> {
     let sources = state.downloads.sources.clone();
-    tauri::async_runtime::spawn_blocking(move || sources.for_game(&GameKey::pc(&title, Some(&app_id.to_string())))).await.map_err(err_str)
+    let key = match platform {
+        Some(platform) => GameKey::console(&title, &platform),
+        None => GameKey::pc(&title, app_id.map(|id| id.to_string()).as_deref()),
+    };
+    tauri::async_runtime::spawn_blocking(move || sources.for_game(&key)).await.map_err(err_str)
 }
 
 /// Adds the program the user picked to the library. It is not opened.

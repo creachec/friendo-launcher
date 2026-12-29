@@ -22,7 +22,7 @@ const OPTS = { safeAreaPercent: 5, reduceMotion: false };
 
 describe("theme manifest v2", () => {
   it("ships Cristal (light) and Palco (dark) with different layouts of the same grid", () => {
-    expect(FACTORY_THEMES.map((t) => t.id)).toEqual(["cristal", "palco", "onda", "bolhas", "capas", "fliperama", "orbita", "lumen", "nuke"]);
+    expect(FACTORY_THEMES.map((t) => t.id)).toEqual(["cristal", "palco", "onda", "bolhas", "capas", "fliperama", "orbita", "lumen", "nuke", "mesa"]);
     expect(CRISTAL.palettes[0].isLight).toBe(true);
     expect(PALCO.palettes[0].isLight).toBe(false);
     // A theme changes more than colour.

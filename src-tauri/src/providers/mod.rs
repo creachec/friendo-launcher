@@ -3,6 +3,7 @@ pub mod epic;
 pub mod loose;
 pub mod extra_stores;
 pub mod steam;
+pub mod steam_install;
 pub mod xbox;
 
 use crate::db::Database;

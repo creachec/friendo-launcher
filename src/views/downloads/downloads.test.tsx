@@ -2,20 +2,24 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import * as api from "../../api/tauri";
-import { applyLanguageSetting } from "../../i18n";
+import { applyLanguageSetting, localizeError } from "../../i18n";
 import { initRouter, topScreen } from "../../nav/router";
 import { Outlet } from "../../shell/Outlet";
 import { games } from "../../state/appStore";
 import { downloadDetail, downloadPercent, downloads, downloadSources, formatBytes, startDownloads } from "../../state/downloads";
-import type { DownloadItem, DownloadOption, DownloadsSnapshot, GameRecord } from "../../types";
+import { recomps } from "../../state/steam";
+import type { CatalogCard, DownloadItem, DownloadOption, DownloadsSnapshot, GameRecord, Recomp } from "../../types";
 import { MenuSheet } from "../../ui/MenuSheet";
 import { dismissToast, toasts } from "../../ui/toast";
 import { settleText } from "../../ui/keyboard";
 import { ConfirmDialog } from "../system/ConfirmDialog";
+import { SettingsScreen } from "../system/SettingsScreen";
 import { GamePage } from "../games/GamePage";
 import { DownloadFilesScreen, DownloadOptionsScreen, DownloadsScreen } from "./DownloadsScreen";
-import { CatalogGameScreen, ownedGame } from "./CatalogScreens";
+import { CatalogGameScreen } from "./CatalogScreens";
+import { ownedGame } from "./catalogUi";
 import { ExtractDialog } from "./ExtractDialog";
+import { RecompScreen } from "./RecompViews";
 import { TorrentFilesScreen } from "./TorrentFilesScreen";
 
 const root = document.createElement("div");
@@ -33,6 +37,7 @@ const option: DownloadOption = {
     { kind: "page", label: "gofile.io", parts: 1, url: "https://gofile.io/d/x" },
   ],
 };
+const card: CatalogCard = { key: "7", appId: 7, title: "Nave Livre", year: 2026, image: "x.jpg", platform: null, platformName: null, players: 2, score: 80, reviews: 10, features: [], genres: ["Ação"], developer: "Estúdio", publisher: null, sources: [] };
 const source = { id: "s1", url: "https://example.org/f.json", name: "Livres", count: 2, addedAt: 1, updatedAt: 1, error: null };
 const game = { id: "g1", title: "Nave Livre", provider: "manual", platformLabel: "PC", genres: [], screenshots: [], scrapeState: "scraped", addedAt: 1 } as unknown as GameRecord;
 
@@ -54,6 +59,8 @@ async function show(route: string, params: Record<string, unknown> = {}) {
   await act(async () => render(<Outlet screens={{
     downloads: DownloadsScreen, "download-options": DownloadOptionsScreen, "download-files": DownloadFilesScreen,
     "torrent-files": TorrentFilesScreen, extract: ExtractDialog, "catalog-game": CatalogGameScreen,
+    recomp: RecompScreen,
+    settings: SettingsScreen,
     game: GamePage, menu: MenuSheet, confirm: ConfirmDialog, keyboard: () => null,
   }} />, root));
   await settle();
@@ -74,6 +81,7 @@ afterEach(() => {
   games.value = [];
   downloads.value = snapshot([]);
   downloadSources.value = [];
+  recomps.value = null;
   for (const t of toasts.peek()) dismissToast(t.id);
   vi.restoreAllMocks();
 });
@@ -145,6 +153,23 @@ it("começa sem nenhuma fonte, avisa da responsabilidade e adiciona a do usuári
   await type(" https://example.org/f.json ");
   expect(add).toHaveBeenCalledExactlyOnceWith("https://example.org/f.json");
   expect(button("dl:s:s1")?.textContent).toContain("Livres");
+});
+
+it("adiciona e remove uma fonte também pelos Ajustes", async () => {
+  const add = vi.spyOn(api, "addDownloadSource").mockResolvedValue(source);
+  const remove = vi.spyOn(api, "removeDownloadSource").mockResolvedValue([]);
+  await show("settings", { section: "fontes" });
+  expect(root.textContent).toContain("Fontes de download");
+  expect(root.textContent).toContain("não oferece nem indica fontes");
+  await click("dl:add");
+  vi.mocked(api.listDownloadSources).mockResolvedValue([source]);
+  await type("https://example.org/f.json");
+  expect(add).toHaveBeenCalledExactlyOnceWith("https://example.org/f.json");
+  await click("dl:s:s1");
+  await click("menu:remove");
+  await click("confirm:ok");
+  expect(remove).toHaveBeenCalledExactlyOnceWith("s1");
+  expect(button("dl:s:s1")).toBeNull();
 });
 
 it("procura nas fontes e mostra a última busca", async () => {
@@ -249,15 +274,25 @@ it("guarda o limite de velocidade sem mexer no resto", async () => {
 it("o catálogo só oferece baixar o que está nas fontes do usuário", async () => {
   downloadSources.value = [source];
   games.value = [];
-  vi.spyOn(api, "catalogShelves").mockResolvedValue([{ id: "top", title: "Mais vendidos", games: [{ appId: 7, title: "Nave Livre", image: "x.jpg", price: "R$ 10,00", discount: 0 }] }]);
   vi.spyOn(api, "catalogDetails").mockResolvedValue({ appId: 7, title: "Nave Livre", description: "Uma nave.", hero: null, genres: ["Ação"], developer: "Estúdio", release: "2026", price: "R$ 10,00", score: 80, screenshots: [] });
   const options = vi.spyOn(api, "catalogDownloadOptions").mockResolvedValue([]);
-  await show("downloads", { section: "discover" });
-  await click("cat:top:7");
-  expect(options).toHaveBeenCalledWith(7, "Nave Livre");
+  await show("catalog-game", { card });
+  expect(options).toHaveBeenCalledWith(7, "Nave Livre", null);
   expect(root.textContent).toContain("Uma nave.");
   expect(root.textContent).toContain("Nenhuma das suas fontes tem este jogo");
   expect(button("cg:store")).not.toBeNull();
+});
+
+it("os filtros de sofá pedem 2, 3 ou 4 jogadores ao catálogo e limpam de volta", async () => {
+  downloadSources.value = [];
+  const browse = vi.spyOn(api, "catalogBrowse").mockImplementation(async (f) => ({ total: 1, page: f.page, pageSize: 60, items: [card], facets: { years: [], genres: [], tags: [], features: [], players: [9, 5, 3], platforms: [], sources: [], developers: [], developersTotal: 0, publishers: [], publishersTotal: 0 } }));
+  await show("downloads", { section: "discover" });
+  for (const players of [2, 3, 4]) {
+    await click(`ff:players:${players}`);
+    await vi.waitFor(() => expect(browse.mock.lastCall?.[0].players).toBe(players));
+  }
+  await click("ff:players:0");
+  await vi.waitFor(() => expect(browse.mock.lastCall?.[0].players).toBe(0));
 });
 
 it("reconhece no catálogo o jogo que já está na biblioteca", () => {
@@ -323,7 +358,7 @@ it("diferencia falha de consulta nas fontes de ausência de resultados no catál
     .spyOn(api, "catalogDownloadOptions")
     .mockRejectedValueOnce(new Error("falha interna"))
     .mockResolvedValueOnce([option]);
-  await show("catalog-game", { appId: 7, title: "Nave Livre", image: "x.jpg" });
+  await show("catalog-game", { card });
   expect(root.textContent).not.toContain("Nenhuma das suas fontes tem este jogo");
   expect(button("cg:retry-sources")).not.toBeNull();
   await click("cg:retry-sources");
@@ -444,4 +479,93 @@ it("item concluído já vinculado exibe Jogar agora e permite vincular executáv
   await type("OpenTTD");
   expect(link).toHaveBeenCalledExactlyOnceWith("d-inst", "C:\\Program Files\\OpenTTD\\openttd.exe", "OpenTTD");
   expect(button("dlf:play")?.textContent).toContain("Jogar agora");
+});
+
+it("lista de mods mantém mods locais, mostra erro localizado PT/EN ao falhar rede e permite tentar de novo", async () => {
+  const recomp: Recomp = {
+    id: "zelda64-recomp",
+    title: "Zelda 64: Recompiled",
+    game: "Majora's Mask",
+    platform: "n64",
+    year: 2000,
+    genres: ["Action"],
+    developer: "Nintendo",
+    publisher: "Nintendo",
+    steamAppId: null,
+    repo: "Zelda64Recomp/Zelda64Recomp",
+    license: "GPL-3.0",
+    needs: "rom",
+    needsText: null,
+    modsDir: "C:\\recomps\\zelda\\mods",
+    modExtensions: [".nrm"],
+    thunderstore: "zelda-64-recompiled",
+    gamebanana: null,
+    homepage: null,
+    installed: true,
+    installedVersion: "v1.2.2",
+    latestVersion: "v1.2.2",
+    updateAvailable: false,
+    gameId: null,
+    romPath: null,
+    romVerified: null,
+  };
+  recomps.value = [recomp];
+
+  const modsSpy = vi
+    .spyOn(api, "recompMods")
+    .mockResolvedValueOnce({
+      dir: "C:\\recomps\\zelda\\mods",
+      installed: [{ file: "local_hd.nrm", name: "Local HD", version: "1.0.0", enabled: true }],
+      online: [],
+      onlineError: "@@i18n:err.mods.online_fetch_failed",
+    })
+    .mockResolvedValueOnce({
+      dir: "C:\\recomps\\zelda\\mods",
+      installed: [{ file: "local_hd.nrm", name: "Local HD", version: "1.0.0", enabled: true }],
+      online: [
+        {
+          name: "HD_Textures",
+          owner: "AuthorB",
+          version: "2.0.0",
+          description: "HD pack",
+          icon: null,
+          downloads: 1200,
+          url: "https://thunderstore.io/c/zelda-64-recompiled/p/AuthorB/HD_Textures/",
+          dependencies: [],
+        },
+      ],
+      onlineError: null,
+    });
+
+  await show("recomp", { id: "zelda64-recomp" });
+  // Local mods remain usable even when Thunderstore fails.
+  expect(button("rc:mod:local_hd.nrm")).not.toBeNull();
+  expect(button("rc:mods:add")).not.toBeNull();
+  // Online error is surfaced in PT-BR with retry button.
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Não deu para carregar os mods online agora");
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Não foi possível carregar os mods do Thunderstore.");
+
+  // Switching locale to EN shows the English retry & error message.
+  await act(async () => {
+    applyLanguageSetting("en");
+  });
+  await settle();
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Could not load online mods right now. Try again");
+  expect(button("rc:mods:online-retry")?.textContent).toContain("Couldn't load mods from Thunderstore.");
+
+  // Clicking retry reloads and shows online mods while clearing the error row.
+  await click("rc:mods:online-retry");
+  expect(modsSpy).toHaveBeenCalledTimes(2);
+  expect(button("rc:mods:online-retry")).toBeNull();
+  expect(button("rc:on:AuthorB/HD_Textures")).not.toBeNull();
+
+  // Also verify localized missing-dependency error (#37) in both PT-BR and EN.
+  applyLanguageSetting("pt-BR");
+  expect(localizeError('@@i18n:err.mods.missing_dependency|{"dep":"AuthorX-MissingLib-2.1.0"}')).toBe(
+    "Falta uma dependência necessária no Thunderstore: AuthorX-MissingLib-2.1.0.",
+  );
+  applyLanguageSetting("en");
+  expect(localizeError('@@i18n:err.mods.missing_dependency|{"dep":"AuthorX-MissingLib-2.1.0"}')).toBe(
+    "Missing required dependency on Thunderstore: AuthorX-MissingLib-2.1.0.",
+  );
 });

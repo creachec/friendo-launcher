@@ -12,12 +12,20 @@ const MEDIA_EXT: &[&str] = &[
     "m4a", "opus", "pdf", "txt",
 ];
 
-/// Steam links only with a numeric app id: `steam://rungameid/570`, `steam://store/570`.
+/// Steam links only with a numeric app id: `steam://rungameid/570`, `steam://store/570`, `steam://install/570`.
 fn steam_link_ok(lower: &str) -> bool {
-    for prefix in ["steam://rungameid/", "steam://store/", "steam://nav/games/details/"] {
+    for prefix in [
+        "steam://rungameid/",
+        "steam://store/",
+        "steam://nav/games/details/",
+        "steam://install/",
+    ] {
         if let Some(rest) = lower.strip_prefix(prefix) {
             let id = rest.trim_end_matches('/');
-            return !id.is_empty() && id.len() <= 12 && id.bytes().all(|b| b.is_ascii_digit());
+            return !id.is_empty()
+                && id.len() <= 12
+                && id.bytes().all(|b| b.is_ascii_digit())
+                && id.bytes().any(|b| b != b'0');
         }
     }
     false
@@ -123,6 +131,11 @@ mod tests {
     fn opens_known_links_and_refuses_programs_and_odd_schemes() {
         assert!(check_target("https://tailscale.com/download?a=1&b=2").is_ok());
         assert!(check_target("steam://rungameid/570").is_ok());
+        assert!(check_target("steam://install/570").is_ok());
+        assert!(check_target("steam://install/0").is_err(), "zero app id is invalid");
+        assert!(check_target("steam://install/abc").is_err());
+        assert!(check_target("steam://install/570 -evil").is_err());
+        assert!(check_target("steam://install/").is_err());
         assert!(check_target("steam://run/570//-console +exec evil").is_err(), "no launch options through steam://");
         assert!(check_target("steam://rungameid/570 -x").is_err());
         assert!(check_target("javascript:alert(1)").is_err());

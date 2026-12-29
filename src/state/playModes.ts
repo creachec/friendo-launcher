@@ -16,6 +16,9 @@ const MULTI: PlayModeTag[] = [
   "multiplayer", "coop", "coop_local", "coop_online", "shared_screen", "pvp", "pvp_local", "pvp_online", "mmo", "remote_play",
 ];
 
+/** Two or more people on the same PC. */
+export const hasLocalPlay = (g: GameRecord): boolean => (g.maxLocalPlayers ?? 0) >= 2 || (g.playModes ?? []).some((m) => (LOCAL as string[]).includes(m));
+
 export interface PlayModeFilter {
   id: string;
   labelKey: TranslationKey;

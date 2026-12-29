@@ -26,7 +26,7 @@ export type Bubble =
 
 const APP_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: Icon; color: string; open: () => void }> = [
   { id: "voice", labelKey: "nav.voice", icon: Headphones, color: "#6c7bff", open: () => pushScreen("friends") },
-  { id: "downloads", labelKey: "nav.downloads", icon: Download, color: "#22a6b3", open: () => pushScreen("downloads") },
+  { id: "downloads", labelKey: "nav.getGames", icon: Download, color: "#22a6b3", open: () => pushScreen("downloads", { section: "discover" }) },
   { id: "trofeus", labelKey: "nav.trophies", icon: Trophy, color: "#3b8de0", open: () => pushScreen("achievements") },
   { id: "galeria", labelKey: "nav.gallery", icon: Images, color: "#e0478f", open: () => pushScreen("gallery") },
   { id: "musica", labelKey: "nav.music", icon: Music, color: "#2fb6c9", open: () => pushScreen("music") },

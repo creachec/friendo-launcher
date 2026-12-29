@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import {
   AppWindow,
   Bell,
   BookOpen,
+  Compass,
   Download,
   Gamepad2,
   Headphones,
   Images,
+  Joystick,
+  Layers,
   LibraryBig,
   MonitorPlay,
   Music,
@@ -14,10 +17,12 @@ import {
   Palette,
   RefreshCw,
   Settings,
+  Sofa,
   Trophy,
   UserRound,
   Users,
   Volume2,
+  WandSparkles,
   Wrench,
 } from "lucide-preact";
 import type { GameRecord } from "../../types";
@@ -25,7 +30,7 @@ import type { ScreenProps } from "../../shell/Outlet";
 import { compareLocale, locale, t, type TranslationKey } from "../../i18n";
 import { useScreenActions } from "../../nav/dispatch";
 import { focusById, focusedId, useFocusable } from "../../nav/focus";
-import { pushScreen } from "../../nav/router";
+import { pushScreen, topScreen } from "../../nav/router";
 import { soundEngine } from "../../audio/soundEngine";
 import {
   achievements,
@@ -40,9 +45,12 @@ import { stageGameId } from "../../shell/stage";
 import { connected, friendsOnline, guilds, loadGuilds } from "../../social/socialService";
 import { TopBar } from "../../ui/TopBar";
 import { activeDownloadsCount } from "../../state/downloads";
+import { presetFilters } from "../../state/catalog";
+import { steamActive } from "../../state/steam";
 import { iconStroke } from "../../ui/controls";
 import { useHints } from "../../ui/hints";
 import { openEditMedia, openGameOptions, playGame, scanLibraries } from "./gameActions";
+import { Clip, useGameClip } from "../downloads/catalogUi";
 import { homeSection } from "./HomeScreen";
 import { achievementPct, lastPlayed, playTime } from "../../state/gameStats";
 
@@ -73,6 +81,7 @@ interface XbCategory {
 
 const XB_CATEGORY_DEFS: Array<{ id: string; labelKey: TranslationKey; icon: Icon }> = [
   { id: "inicio", labelKey: "nav.games", icon: Gamepad2 },
+  { id: "baixar", labelKey: "nav.getGames", icon: Download },
   { id: "conquistas", labelKey: "nav.achievements", icon: Trophy },
   { id: "voice", labelKey: "nav.voice", icon: Headphones },
   { id: "midia", labelKey: "nav.media", icon: Images },
@@ -93,8 +102,9 @@ export function crossBarCategory(section: string): string {
   return XB_CATEGORIES.some((c) => c.id === section) ? section : "inicio";
 }
 
-/** Last item focused in each category, to come back to it. */
+/** Last item focused and scroll position in each category, to come back to it. */
 const lastInCategory = new Map<string, string>();
+const scrollByCategory = new Map<string, number>();
 
 function gameMeta(g: GameRecord): string {
   const parts = [g.platformLabel || providerDisplayName(g.provider)];
@@ -120,9 +130,10 @@ function itemsFor(category: string): XbItem[] {
         (a, b) => (lastPlayed(b) ?? 0) - (lastPlayed(a) ?? 0) || compareLocale(a.sortKey, b.sortKey),
       );
       const activeDownloads = activeDownloadsCount.value;
+      const getRow: XbItem = { id: "xb:get", title: t("nav.getGames"), meta: t("getGames.body"), icon: Download, hintConfirm: t("common.open"), onConfirm: () => (homeSection.value = "baixar") };
       const downloadsRow: XbItem = {
         id: "xb:downloads",
-        title: activeDownloads ? t("home.downloadsCount", { count: activeDownloads }) : t("nav.downloads"),
+        title: t("home.downloadsCount", { count: activeDownloads }),
         meta: t("home.downloadsMeta"),
         icon: Download,
         hintConfirm: t("common.open"),
@@ -137,10 +148,10 @@ function itemsFor(category: string): XbItem[] {
             icon: RefreshCw,
             onConfirm: () => void scanLibraries(),
           },
-          downloadsRow,
+          getRow,
         ];
       }
-      return [downloadsRow, ...list.map((g) => ({
+      return [...(activeDownloads ? [downloadsRow] : []), ...list.map((g) => ({
         id: `xb:g:${g.id}`,
         title: g.title,
         meta: gameMeta(g),
@@ -150,6 +161,25 @@ function itemsFor(category: string): XbItem[] {
         hintConfirm: t("common.play"),
         onConfirm: () => void playGame(g),
       }))];
+    }
+    case "baixar": {
+      const go = (id: string, title: string, meta: string, icon: Icon, section: string, before?: () => void): XbItem => ({
+        id: `xb:get:${id}`, title, meta, icon, hintConfirm: t("common.open"),
+        onConfirm: () => {
+          before?.();
+          pushScreen("downloads", { section });
+        },
+      });
+      const running = activeDownloadsCount.value + steamActive.value.length;
+      return [
+        go("explore", t("getGames.explore"), t("getGames.body"), Compass, "discover"),
+        go("couch", t("explore.couch"), t("getGames.couch"), Sofa, "discover", () => presetFilters({ players: 2 })),
+        go("steam", t("getGames.steamTitle"), t("getGames.steam"), LibraryBig, "steam"),
+        go("recomps", t("recomp.title"), t("getGames.recomp"), WandSparkles, "recomps"),
+        go("classics", t("getGames.classicsTitle"), t("getGames.classics"), Joystick, "discover", () => presetFilters({ mode: "consoles" })),
+        go("queue", running ? t("home.downloadsCount", { count: running }) : t("downloads.nav.queue"), t("home.downloadsMeta"), Download, "queue"),
+        go("sources", t("downloads.mySources"), t("downloads.mySourcesDesc"), Layers, "sources"),
+      ];
     }
     case "conquistas": {
       const summaries = [...achievements.value].filter((s) => s.total > 0).sort((a, b) => b.completionPct - a.completionPct);
@@ -249,6 +279,7 @@ function itemsFor(category: string): XbItem[] {
         settingsItem("som", t("settings.section.som"), t("home.settingsSoundMeta"), Volume2),
         settingsItem("controle", t("settings.section.controle"), t("home.settingsControllerMeta"), Gamepad2),
         settingsItem("bibliotecas", t("settings.section.bibliotecas"), t("home.settingsLibrariesMeta"), LibraryBig),
+        settingsItem("fontes", t("settings.section.fontes"), t("home.settingsSourcesMeta"), Layers),
         settingsItem("contas", t("settings.section.contas"), t("home.settingsAccountsMeta"), UserRound),
         settingsItem("notificacoes", t("settings.section.notificacoes"), t("home.settingsNotifsMeta"), Bell),
         settingsItem("sistema", t("settings.section.sistema"), t("home.settingsSystemMeta"), Wrench),
@@ -292,9 +323,10 @@ function XbRow({ item, category, autoFocus }: { item: XbItem; category: string; 
   );
 }
 
-export function CrossBarHome({ entry: _entry }: ScreenProps) {
+export function CrossBarHome({ entry }: ScreenProps) {
   const category = crossBarCategory(homeSection.value);
   const index = XB_CATEGORIES.findIndex((c) => c.id === category);
+  const active = topScreen.value.key === entry.key;
   const items = useMemo(() => itemsFor(category), [
     category,
     locale.value,
@@ -306,6 +338,7 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     friendsOnline.value,
     isScanning.value,
     activeDownloadsCount.value,
+    steamActive.value,
   ]);
   const focusedItem = items.find((i) => i.id === focusedId.value) ?? null;
   const listRef = useRef<HTMLDivElement>(null);
@@ -314,16 +347,18 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     if (connected.value && guilds.value.length === 0) void loadGuilds();
   }, [connected.value]);
 
-  // Coming to a category: its last item, or the first game (keeping Downloads one tap up).
+  // Coming to a category: restore its last item and scroll position.
   const want = lastInCategory.get(category);
   const startId =
     want && items.some((i) => i.id === want)
       ? want
       : (category === "inicio" ? items.find((i) => i.game)?.id : undefined) ?? items[0]?.id;
+  useLayoutEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = scrollByCategory.get(category) ?? 0;
+  }, [category]);
   useEffect(() => {
     const id = startId;
-    if (id) window.requestAnimationFrame(() => focusById(id, { silent: true }));
-    listRef.current?.scrollTo?.({ top: 0 });
+    if (id) window.requestAnimationFrame(() => focusById(id, { silent: true, scroll: false }));
   }, [category]);
 
   const go = (delta: number) => {
@@ -359,7 +394,9 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
     { action: "start", label: t("common.menu") },
   ]);
 
-  const preview = focusedItem?.game ? resolveGameArtwork(focusedItem.game, "hero") : undefined;
+  const previewGame = category === "inicio" ? focusedItem?.game ?? null : null;
+  const preview = previewGame ? resolveGameArtwork(previewGame, "hero") : undefined;
+  const clip = useGameClip(previewGame, { active: active && category === "inicio", delayMs: 650 });
   return (
     <div class="home xb" data-category={category}>
       <TopBar
@@ -367,7 +404,11 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
         onOpenFriends={() => pushScreen("friends")}
         onOpenNotifications={() => pushScreen("profile", { section: "notificacoes" })}
       />
-      {preview && <div class="xb-preview" key={preview} style={{ backgroundImage: `url("${preview}")` }} aria-hidden="true" />}
+      {(preview || clip) && (
+        <div class="xb-preview" key={previewGame?.id ?? preview} style={preview ? { backgroundImage: `url("${preview}")` } : undefined} aria-hidden="true">
+          {clip && <Clip key={`${previewGame?.id}:${clip}`} src={clip} paused={!active} class="xb-preview-clip" />}
+        </div>
+      )}
       <nav class="xb-bar" aria-label={t("nav.categories")} style={{ "--xb-index": String(index) }}>
         {XB_CATEGORIES.map((c, i) => {
           const I = c.icon;
@@ -390,7 +431,16 @@ export function CrossBarHome({ entry: _entry }: ScreenProps) {
           );
         })}
       </nav>
-      <div class="xb-list" ref={listRef} key={category} data-focus-region="content" data-scroll-pad-y="9rem">
+      <div
+        class="xb-list"
+        ref={listRef}
+        key={category}
+        data-focus-region="content"
+        data-scroll-pad-y="9rem"
+        onScroll={(e) => {
+          scrollByCategory.set(category, e.currentTarget.scrollTop);
+        }}
+      >
         {items.map((it) => (
           <XbRow key={it.id} item={it} category={category} autoFocus={it.id === startId} />
         ))}

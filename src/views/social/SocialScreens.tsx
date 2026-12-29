@@ -74,6 +74,7 @@ import {
 } from "../../social/socialService";
 import { Button, Chip, iconStroke } from "../../ui/controls";
 import { ActionRow, FormSection, PickerRow, TextRow } from "../../ui/form";
+import { VoiceGate } from "../../social/VoiceGate";
 import { useHints } from "../../ui/hints";
 import { askText } from "../../ui/keyboard";
 import { openMenu } from "../../ui/MenuSheet";
@@ -178,20 +179,6 @@ function focusAfterRender(id: string): void {
   window.setTimeout(() => focusById(id, { silent: true }), 0);
 }
 
-function NotConnected(p: { text?: string }) {
-  return (
-    <section class="empty glass">
-      <Headphones class="big" strokeWidth={iconStroke()} />
-      <h1 class="t-section">{t("nav.voice")}</h1>
-      <p class="t-body" style={{ margin: 0, color: "var(--text-dim)" }}>
-        {p.text ?? t("social.notConnectedDesc")}
-      </p>
-      <div class="hero-actions">
-        <Button id="fv:login" label={t("common.enter")} icon={LogIn} variant="primary" onConfirm={() => pushScreen("settings", { section: "contas" })} />
-      </div>
-    </section>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // The room the user is in (dock section, server page, overlay all show it)
@@ -251,7 +238,7 @@ export function VoiceSection() {
     if (connected.value || !api.isTauriRuntime()) void loadGuilds();
   }, [connected.value]);
 
-  if (!connected.value && api.isTauriRuntime()) return <NotConnected />;
+  if (!connected.value && api.isTauriRuntime()) return <VoiceGate autoFocus />;
   const online = friendsOnline.value;
   return (
     <div class="section-pad voice-section">
@@ -855,7 +842,7 @@ export function FriendsScreen() {
   if (!connected.value && api.isTauriRuntime()) {
     return (
       <Page kicker={t("nav.voice")} title={t("nav.friends")}>
-        <NotConnected />
+        <VoiceGate autoFocus />
       </Page>
     );
   }
